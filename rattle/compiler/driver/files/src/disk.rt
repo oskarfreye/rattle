@@ -3,6 +3,7 @@
 
 use crate::Files;
 use std::collections::BTreeMap;
+use std::env::consts;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -14,8 +15,9 @@ static READ: Mutex<BTreeMap<String, Option<(u64, u64, usize)>>> = Mutex::new(BTr
 /// A path that two reads saw differently.
 static CHANGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Which of the character devices `/dev/null` is.
+/// Which of the character devices `/dev/null` is, as `rdev` gives it: 1 and 3 on Linux, 3 and 2 on a Mac.
 const NULL_DEVICE: u64 = 0x103;
+const MAC_NULL_DEVICE: u64 = 0x300_0002;
 
 /// The operating system's files. A proof knows nothing about what they hold.
 #[derive(Clone, Copy)]
@@ -115,7 +117,8 @@ fn is_stream(path: &str) -> bool {
     let Ok(it) = fs::metadata(path) else {
         return false;
     };
-    let is_null = it.file_type().is_char_device() && it.rdev() == NULL_DEVICE;
+    let null_device = if consts::OS == "macos" { MAC_NULL_DEVICE } else { NULL_DEVICE };
+    let is_null = it.file_type().is_char_device() && it.rdev() == null_device;
     !it.is_file() && !it.is_dir() && !is_null
 }
 

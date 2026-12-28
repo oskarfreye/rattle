@@ -80,6 +80,11 @@ step contracts lib "${logic[@]}" --checked-logic "$work/lib.logic" --untracked "
 printf '%s\n' "$text" | step interface lib /dev/stdin || { echo "a source on standard input was refused"; exit 1; }
 step interface lib <(printf '%s\n' "$text") || { echo "a source in <(..) was refused"; exit 1; }
 
+# `/dev/null` is a device, but it is empty each time, so it is read again like a file.
+ln -s /dev/null "$work/null.rt"
+step interface lib /dev/null || { echo "/dev/null as a source was refused"; exit 1; }
+step interface lib "$work/null.rt" || { echo "a link to /dev/null as a source was refused"; exit 1; }
+
 # refuses FILE STEP ARGUMENT...: the step ends by itself, with 4, says that FILE is a pipe now, and writes nothing.
 refuses() {
   local status=0

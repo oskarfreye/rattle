@@ -1182,6 +1182,7 @@ files:
   - {"path": "rattle/compiler/cli/rattle/src/hosted.rt", "change": "edited", "why": "Remove the old .axioms file before the new one is written, and name the executable in it"}
   - {"path": "rattle/compiler/cli/rattle/src/proved.rt", "change": "edited", "why": "Remove the old .axioms file before the new one is written, and name the executable in it"}
   - {"path": "rattle/compiler/driver/files/src/disk.rt", "change": "edited", "why": "Read each file again before answering, so that an edit during a step gives no answer"}
+  - {"path": "rattle/compiler/driver/files/src/disk.rt", "change": "edited", "why": "The number of `/dev/null` on a Mac, which is not Linux's"}
   - {"path": "rattle/tests/deep/BUILD.bazel", "change": "edited", "why": "Builds a program from three folders with 1 and 16 threads and compares the bytes"}
   - {"path": "rattle/tests/config/effort.sh", "change": "edited", "why": "A step that meets a limit ends with status 3, which is no refusal"}
   - {"path": "rattle/tests/language/macros/asked_modules/edited.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}

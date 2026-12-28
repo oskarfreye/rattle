@@ -604,6 +604,27 @@ def check_many_imports(compiler, folder, args):
     print(f'many_imports {args[0]} OK', flush=True)
 
 
+def check_device_inputs(compiler, folder):
+    """A step reads its inputs again before it answers. `/dev/null` is empty each time, but a pipe gives no answer."""
+    link, pipe, output = folder / 'null.rt', folder / 'pipe.rt', folder / 'device_input'
+    link.symlink_to('/dev/null')
+    os.mkfifo(pipe)
+    for source, status in (('/dev/null', 0), (link, 0), (pipe, 4)):
+        output.unlink(missing_ok=True)
+        # The shell waits until the compiler opens the pipe.
+        writer = sp.Popen(['/bin/sh', '-c', 'echo "pub fn one() -> u8 { 1 }" > "$0"', pipe]) if source == pipe else None
+        try:
+            run = sp.run([compiler, 'interface', '--crate-name', 'app', '--output', output, source], cwd=folder,
+                         capture_output=True, text=True, stdin=sp.DEVNULL, timeout=30)
+        finally:
+            if writer:
+                writer.kill()
+                writer.wait()
+        if (run.returncode, output.exists()) != (status, status == 0):
+            raise SystemExit(f'input {source}: exit={run.returncode}, {run.stderr!r}')
+    print('device inputs OK', flush=True)
+
+
 def check_debug_info(compiler, folder):
     """The ARM64 backend writes no line tables, so `-g` has to fail and not be ignored."""
     source = folder / 'debug_info.rt'
@@ -625,6 +646,7 @@ def main():
     compiler = parser.parse_args().compiler.resolve()
     with tempfile.TemporaryDirectory() as temp:
         check_compiler_path(compiler, Path(temp))
+        check_device_inputs(compiler, Path(temp))
         check_debug_info(compiler, Path(temp))
         for args in (['--baseline'], ['-O3', '--whole-program', '--no-fallback']):
             check(compiler, Path(temp), 'smoke', args, 55, b'Hello from native Rattle ARM64 on macOS!\n')
