@@ -3,13 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests of how build_rattle.py builds libantt_facade.dylib and the optimized compiler, and of its errors. They need no Rattle compiler."""
 
-import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
@@ -214,7 +214,7 @@ for word; do echo "$word" >> '{self.temp}/words'; [ "$last" != --output ] || ech
 
     def test_warnings_reach_the_caller_even_when_the_build_succeeds(self):
         self.compiler_that("echo 'warning: --unproved --unchecked' >&2")
-        with mock.patch.object(sys, "stderr", new_callable=io.StringIO) as errors:
+        with mock.patch.object(sys, "stderr", new_callable=StringIO) as errors:
             self.run_main()
         self.assertIn("warning: --unproved --unchecked", errors.getvalue())
 
