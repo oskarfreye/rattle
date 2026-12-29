@@ -443,12 +443,16 @@ def build_optimized(compiler: Path, out_dir: Path, threads: int, variables: list
     out_bin.unlink(missing_ok=True)
     if not facade.is_file():
         raise RuntimeError(f"{facade} is missing: the compiler and its library belong together")
+    out_facade = out_dir / facade.name
+    if out_facade.is_dir():
+        raise IsADirectoryError(f"{out_facade} is a directory")
     t0 = time.monotonic()
     try:
         res = subprocess.run(optimized_command(compiler, out_bin, threads, variables or []), cwd=RATTLE_DIR, capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"build -O3 failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
-        shutil.copy2(facade, out_dir / facade.name)
+        sys.stderr.write(res.stderr)
+        shutil.copy2(facade, out_facade)
     except BaseException:
         out_bin.unlink(missing_ok=True)
         raise

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests of how build_rattle.py builds libantt_facade.dylib and the optimized compiler, and of its errors. They need no Rattle compiler."""
 
+import io
 import json
 import os
 import subprocess
@@ -202,6 +203,20 @@ for word; do echo "$word" >> '{self.temp}/words'; [ "$last" != --output ] || ech
         self.run_main()
         self.assertEqual((self.out / "rattle").read_text(encoding="utf-8"), "made\n")
         self.assertEqual((self.out / "libantt_facade.dylib").read_bytes(), b"library")
+
+    def test_a_directory_cannot_take_the_place_of_the_library(self):
+        destination = self.out / self.facade.name
+        destination.mkdir(parents=True)
+        with self.assertRaisesRegex(IsADirectoryError, self.facade.name):
+            self.run_main()
+        self.assertEqual(list(destination.iterdir()), [])
+        self.assertFalse((self.out / "rattle").exists())
+
+    def test_warnings_reach_the_caller_even_when_the_build_succeeds(self):
+        self.compiler_that("echo 'warning: --unproved --unchecked' >&2")
+        with mock.patch.object(sys, "stderr", new_callable=io.StringIO) as errors:
+            self.run_main()
+        self.assertIn("warning: --unproved --unchecked", errors.getvalue())
 
     def test_a_failure_leaves_no_compiler_not_even_an_older_one(self):
         self.run_main()
