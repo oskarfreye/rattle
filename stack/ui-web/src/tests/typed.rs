@@ -201,3 +201,17 @@ fn contacts_reach_the_app_as_the_gesture_they_make() {
     assert_eq!(contact(2.0, 2.1), nothing);
     crate::ui_stop();
 }
+
+#[test]
+fn a_drag_with_many_kinds_is_read_in_time() {
+    let kinds: Vec<String> = (0..200_000).map(|i| format!("kind/{i}")).collect();
+    let texts: Vec<&str> = kinds.iter().flat_map(|kind| [kind.as_str(), ""]).collect();
+    let sent = typed(&[], DragKind::ALL[0].name(), &fields(&[0.0; 4], &texts));
+    let started = std::time::Instant::now();
+    let read = read(&sent, |_, event| match event {
+        Event::Drag(_, drag) => drag.transfer.types().len(),
+        _ => 0,
+    });
+    assert_eq!(read, Some(kinds.len()));
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+}

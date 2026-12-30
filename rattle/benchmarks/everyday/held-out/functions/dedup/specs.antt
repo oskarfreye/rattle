@@ -1,0 +1,16 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌
+
+-- How many numbers at the front are x.
+abbrev pub leading : (x : ℕ) (values : List ℕ) → ℕ
+leading _ [] = 0
+leading x (y ∷ rest) = cond (eqb y x) (1 + leading x rest) 0
+
+abbrev pub dedup : (values : List ℕ) → List ℕ
+dedup [] = []
+dedup (x ∷ rest) = cond (eqb (leading x rest) 0) [ x ] [] ++ dedup rest

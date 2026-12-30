@@ -4,6 +4,7 @@
 //! Rattle's declarations for a header, and what the C compiler has to agree
 //! with before they are used.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::lex::{Source, Token};
@@ -26,6 +27,10 @@ const KEYWORDS: [&str; 52] = [
     "override", "priv", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
     "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
 ];
+
+/// The most types that a pointer to a function is written with. A longer one is a pointer to nothing
+/// known: a few typedefs, each of which takes the one before twice, would be written without end.
+const MAX_SPREAD: u64 = 1000;
 
 /// Names that this module uses itself, so that a typedef can't take them.
 const TAKEN: [&str; 29] = [
@@ -51,6 +56,11 @@ struct Writer<'a> {
     done: BTreeSet<Item>,
     types: String,
     check: String,
+    /// What is already known of a tag or a typedef. Each is asked for wherever it is used, and one that
+    /// uses another twice, which uses a third twice, and so on, would double the work at each step.
+    refusals: RefCell<BTreeMap<usize, Option<String>>>,
+    unions: RefCell<BTreeMap<usize, bool>>,
+    spreads: RefCell<BTreeMap<String, u64>>,
 }
 
 /// The names of all tags. One without a name in C is named after what holds it, as bindgen does.
@@ -119,7 +129,14 @@ impl<'a> Writer<'a> {
                 Body::Unknown => Some(format!("`{}` isn't defined", self.names[*index])),
                 Body::Refused(reason) => Some(format!("`{}` has {reason}", self.names[*index])),
                 Body::Constants { .. } => None,
-                Body::Fields(fields) => fields.iter().find_map(|(_, field)| self.refusal(field)),
+                Body::Fields(fields) => {
+                    if let Some(known) = self.refusals.borrow().get(index) {
+                        return known.clone();
+                    }
+                    let reason = fields.iter().find_map(|(_, field)| self.refusal(field));
+                    self.refusals.borrow_mut().insert(*index, reason.clone());
+                    reason
+                }
             },
         }
     }
@@ -131,7 +148,14 @@ impl<'a> Writer<'a> {
             Type::Tag(index) => {
                 let tag = &self.header.tags[*index];
                 match &tag.body {
-                    Body::Fields(fields) => tag.kind == Kind::Union || fields.is_empty() || fields.iter().any(|(_, field)| self.has_union(field)),
+                    Body::Fields(fields) => {
+                        if let Some(known) = self.unions.borrow().get(index) {
+                            return *known;
+                        }
+                        let found = tag.kind == Kind::Union || fields.is_empty() || fields.iter().any(|(_, field)| self.has_union(field));
+                        self.unions.borrow_mut().insert(*index, found);
+                        found
+                    }
                     _ => false,
                 }
             }
@@ -219,9 +243,30 @@ impl<'a> Writer<'a> {
         matches!(target, Type::Tag(index) if self.header.tags[*index].name.as_deref() == Some(name))
     }
 
+    /// How many types a type is written as, where a pointer to a function is written out each time.
+    fn spread(&self, kind: &Type) -> u64 {
+        match kind {
+            Type::Named(name) => {
+                if let Some(known) = self.spreads.borrow().get(name) {
+                    return *known;
+                }
+                let spread = self.header.typedefs.get(name).map_or(1, |target| self.spread(target));
+                self.spreads.borrow_mut().insert(name.clone(), spread);
+                spread
+            }
+            Type::Pointer { to, .. } | Type::Array(to, _) => self.spread(to),
+            Type::Function(signature) => self.spread_of(signature),
+            _ => 1,
+        }
+    }
+
+    fn spread_of(&self, signature: &Signature) -> u64 {
+        signature.parameters.iter().fold(self.spread(&signature.result).saturating_add(1), |all, (_, kind)| all.saturating_add(self.spread(kind)))
+    }
+
     /// C's pointers to functions can be null, and Rattle's can't.
     fn function_pointer(&mut self, signature: &Signature) -> String {
-        if self.signature_refusal(signature).is_some() {
+        if self.signature_refusal(signature).is_some() || self.spread_of(signature) > MAX_SPREAD {
             return format!("*const {}", self.scalar("c_void"));
         }
         let parameters: Vec<String> = signature.parameters.iter().map(|(_, kind)| self.kind(kind)).collect();
@@ -260,6 +305,7 @@ impl<'a> Writer<'a> {
                 Body::Unknown => "The header doesn't define it".to_string(),
                 _ => format!("Rattle can't lay it out, since {reason}"),
             };
+            let reason = in_comment(&reason);
             self.types.push_str(&format!("/// {reason}, so only pointers to it are of use.\n#[repr(C)]\npub struct {name} {{\n    _private: [u8; 0],\n}}\n\n"));
             return;
         }
@@ -385,7 +431,9 @@ fn in_c(value: Value) -> String {
 }
 
 /// The macros whose text is an integer or a string: each name with its line in Rattle and its assertion in C.
-fn macros(source: &Source, header: Header, files: &BTreeSet<usize>) -> (Vec<(String, &'static str, String, String)>, Header) {
+/// The last is the first macro that was not looked at, if one was not.
+fn macros(source: &Source, header: Header, files: &BTreeSet<usize>) -> (Vec<(String, &'static str, String, String)>, Header, Option<String>) {
+    let (mut all, mut unread) = (MAX_ALL_GROWTH, None);
     let bodies: BTreeMap<&str, &Vec<Token>> = source.macros.iter().map(|one| (one.name.as_str(), &one.body)).collect();
     let mut found = Vec::new();
     let mut header = header;
@@ -393,7 +441,15 @@ fn macros(source: &Source, header: Header, files: &BTreeSet<usize>) -> (Vec<(Str
         if !files.contains(&one.file) || header.constants.contains_key(&one.name) || header.functions.contains_key(&one.name) {
             continue;
         }
-        let Some(tokens) = expand(&one.body, &bodies, &mut vec![one.name.as_str()]) else { continue };
+        if all == 0 {
+            unread = Some(one.name.clone());
+            break;
+        }
+        let most = all.min(MAX_GROWTH);
+        let mut left = most;
+        let tokens = expand(&one.body, &bodies, &mut vec![one.name.as_str()], &mut left);
+        all -= most - left;
+        let Some(tokens) = tokens else { continue };
         if tokens.is_empty() {
             continue;
         }
@@ -428,7 +484,7 @@ fn macros(source: &Source, header: Header, files: &BTreeSet<usize>) -> (Vec<(Str
             found.push((one.name.clone(), of, line, format!("_Static_assert(({}) == {}, \"{}\");\n", one.name, in_c(value), one.name)));
         }
     }
-    (found, header)
+    (found, header, unread)
 }
 
 /// `1.5`, `-1.5` or `(1.5f)`: its type, and how Rattle writes it.
@@ -464,13 +520,28 @@ fn float_literal(number: &str) -> Option<(&'static str, String)> {
 /// The most tokens that a macro may grow to.
 const MAX_MACRO: usize = 1000;
 
+/// The most that reading one macro may take, and all of them: a step for each token that is looked at,
+/// and one for each byte of it. A macro that names others which grow to nothing adds no token to count.
+const MAX_GROWTH: usize = 1 << 20;
+const MAX_ALL_GROWTH: usize = 1 << 25;
+
 /// A macro's tokens with the macros in them replaced, as the preprocessor does it.
-fn expand<'a>(body: &[Token], bodies: &BTreeMap<&'a str, &'a Vec<Token>>, inside: &mut Vec<&'a str>) -> Option<Vec<Token>> {
+fn expand<'a>(body: &[Token], bodies: &BTreeMap<&'a str, &'a Vec<Token>>, inside: &mut Vec<&'a str>, left: &mut usize) -> Option<Vec<Token>> {
     if inside.len() > 50 {
         return None;
     }
     let mut out = Vec::new();
     for token in body {
+        let length = match token {
+            Token::Word(word) | Token::Number(word) => word.len(),
+            Token::Text(text) => text.len(),
+            _ => 0,
+        };
+        let Some(rest) = left.checked_sub(1 + length) else {
+            *left = 0;
+            return None;
+        };
+        *left = rest;
         let known = match token {
             Token::Word(word) => bodies.get_key_value(word.as_str()).filter(|(name, _)| !inside.contains(*name)),
             _ => None,
@@ -478,7 +549,7 @@ fn expand<'a>(body: &[Token], bodies: &BTreeMap<&'a str, &'a Vec<Token>>, inside
         match known {
             Some((name, body)) => {
                 inside.push(*name);
-                let more = expand(body, bodies, inside);
+                let more = expand(body, bodies, inside, left);
                 inside.pop();
                 out.extend(more?);
             }
@@ -489,6 +560,22 @@ fn expand<'a>(body: &[Token], bodies: &BTreeMap<&'a str, &'a Vec<Token>>, inside
         }
     }
     Some(out)
+}
+
+/// Text from the header, or its name, for a `//` comment. A line break would end the comment, and what
+/// follows would be code of the module. rustc also refuses a bare `\r` in a comment, and the marks that
+/// turn the direction of text. Each of them is written as its escape.
+fn in_comment(text: &str) -> String {
+    let mut out = String::new();
+    for letter in text.chars() {
+        let turns = matches!(letter, '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if (letter.is_control() && letter != '\t') || turns {
+            out.extend(letter.escape_unicode());
+        } else {
+            out.push(letter);
+        }
+    }
+    out
 }
 
 /// The stack for reading and writing a header. The types are walked by recursion, as deep as a header
@@ -503,7 +590,8 @@ pub fn module(source: &Source, wanted: &(dyn Fn(&str) -> bool + Sync), title: &s
     });
     match spawned {
         Ok(Ok(written)) => written,
-        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        // The panic was already reported. Not `resume_unwind`, which Rattle cannot type: a panic aborts there.
+        Ok(Err(_)) => panic!("bindgen: writing the module panicked"),
         // No address space for the stack: the thread of the caller will have to do.
         Err(_) => module_here(source, wanted, title),
     }
@@ -512,7 +600,7 @@ pub fn module(source: &Source, wanted: &(dyn Fn(&str) -> bool + Sync), title: &s
 fn module_here(source: &Source, wanted: &dyn Fn(&str) -> bool, title: &str) -> Written {
     let header = parse::read(source);
     let files: BTreeSet<usize> = (0..source.files.len()).filter(|index| wanted(&source.files[*index])).collect();
-    let (macros, header) = macros(source, header, &files);
+    let (macros, header, unread_macro) = macros(source, header, &files);
     let underscore = source
         .macros
         .iter()
@@ -525,6 +613,9 @@ fn module_here(source: &Source, wanted: &dyn Fn(&str) -> bool, title: &str) -> W
         done: BTreeSet::new(),
         types: String::new(),
         check: String::new(),
+        refusals: RefCell::default(),
+        unions: RefCell::default(),
+        spreads: RefCell::default(),
     };
     let mut left_out: Vec<(String, String)> = Vec::new();
     let mut functions = String::new();
@@ -566,6 +657,9 @@ fn module_here(source: &Source, wanted: &dyn Fn(&str) -> bool, title: &str) -> W
             Item::Variable(name) => left_out.push((name.clone(), "Rattle can't name a variable of foreign code".to_string())),
         }
     }
+    if let Some(name) = unread_macro {
+        left_out.push((name, "it and the macros after it are not read, since those before grow to more than is read".to_string()));
+    }
     for (file, line, reason) in &header.unread {
         if files.contains(file) {
             left_out.push((format!("line {line}"), reason.clone()));
@@ -579,11 +673,11 @@ fn module_here(source: &Source, wanted: &dyn Fn(&str) -> bool, title: &str) -> W
         writer.check.push_str(check);
     }
 
-    let mut rattle = format!("//! Made by bindgen from `{title}`. Change the header, and not this file.\n");
+    let mut rattle = format!("//! Made by bindgen from `{}`. Change the header, and not this file.\n", in_comment(title));
     if !left_out.is_empty() {
         rattle.push_str("//!\n//! Left out:\n");
         for (name, reason) in &left_out {
-            rattle.push_str(&format!("//! - `{name}`: {reason}.\n"));
+            rattle.push_str(&format!("//! - `{}`: {}.\n", in_comment(name), in_comment(reason)));
         }
     }
     rattle.push_str("\n#![allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]\n\n");

@@ -3303,6 +3303,16 @@ fixtures/accept/cubical/CofibrationLogic.core.antt	argument	0	a6929958c04c55c8	r
 fixtures/accept/cubical/CofibrationLogic.core.antt	argument	1	1054539806552b04	accept	accept	accept
 fixtures/accept/cubical/CofibrationLogic.core.antt	argument	2	52235a4fa42090d6	reject ExpectedFunction	reject ExpectedFunction three	reject ExpectedFunction three
 fixtures/accept/cubical/CofibrationLogic.core.antt	argument	3	851bb42d9c0de1f8	reject UnboundName	reject UnboundName comm	reject UnboundName comm
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	level	0	2168b2b62ab9cbc0	accept	accept	accept
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	level	1	9ea97e8514b0e924	accept	accept	accept
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	names	0	91203713f8e15e47	reject UnboundName	reject UnboundName joinReordered	reject UnboundName joinReordered
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	names	1	b2930c18b764b140	reject TypeMismatch	reject TypeMismatch joinReordered	reject TypeMismatch joinReordered
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	names	2	165cc792fe25ff69	reject UnboundName	reject UnboundName meetReordered	reject UnboundName meetReordered
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	names	3	b6c70d541cbaba48	reject IllSorted	reject IllSorted meetReordered	reject IllSorted meetReordered
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	endpoint	0	2f43e0c9e93f48e1	reject TypeMismatch	reject TypeMismatch meetReordered	reject TypeMismatch meetReordered
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	endpoint	1	f4b370628c420aaa	reject TypeMismatch	reject TypeMismatch meetReordered	reject TypeMismatch meetReordered
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	endpoint	2	4c845e7e2e4ec39d	reject TypeMismatch	reject TypeMismatch meetReordered	reject TypeMismatch meetReordered
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	endpoint	3	af27cc27f34d4529	reject TypeMismatch	reject TypeMismatch joinReordered	reject TypeMismatch joinReordered
 fixtures/accept/cubical/CofibrationsAsArgumentsTwin.core.antt	level	0	179d7f5daf7d2ccf	accept	accept	accept
 fixtures/accept/cubical/CofibrationsAsArgumentsTwin.core.antt	names	0	4ac45d03e05975e2	reject UnboundName	reject UnboundName ok	reject UnboundName ok
 fixtures/accept/cubical/CofibrationsAsArgumentsTwin.core.antt	names	1	2185c65e3f633e7c	accept	accept	accept

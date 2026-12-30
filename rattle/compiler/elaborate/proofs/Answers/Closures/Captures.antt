@@ -21,7 +21,7 @@ from Rattle.elaborate.crate.needs {𝓁} use
     closures-captures-find_captures-collect_captures-requires-clause-places-goal,
     closures-captures-find_captures-loop-it-init-goal,
     closures-captures-find_captures-loop-it-preserved-goal,
-    closures-captures-find_captures-usage-requires-clause-place-goal,
+    closures-captures-find_captures-usage-used-requires-clause-place-goal,
     closures-captures-impl-Captures-types-loop-ty-preserved-goal,
     closures-captures-parts_in_order-loop-index-init-goal,
     closures-captures-parts_in_order-loop-index-preserved-goal,
@@ -234,9 +234,9 @@ closures-captures-find_captures-loop-it-init known =
     let it-same : known.into_iter.result ≡ known.captured.result.now = grind_qf in
     record { index = 0; fits = omega; rest_is = refl; holds = grind bounds }
 
-pub closures-captures-find_captures-usage-requires-clause-place :
-    closures-captures-find_captures-usage-requires-clause-place-goal
-closures-captures-find_captures-usage-requires-clause-place known =
+pub closures-captures-find_captures-usage-used-requires-clause-place :
+    closures-captures-find_captures-usage-used-requires-clause-place-goal
+closures-captures-find_captures-usage-used-requires-clause-place known =
     let it-same : known.into_iter.result ≡ known.captured.result.now = grind_qf in
     let it-loop = known.loop-it.invariant in
     let it-holds = it-loop.holds in

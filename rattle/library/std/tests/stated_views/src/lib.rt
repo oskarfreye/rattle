@@ -1,0 +1,84 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Callers whose proofs need what indexing a `Vec`, the borrows of paths and C strings, and
+//! `encode_utf8` promise.
+
+#![total]
+
+ghost { from native.List use get_elem?, set };
+
+use core::ops::DerefUnsized;
+use std::borrow::Cow;
+use std::boxed::Box;
+use std::ffi::{CString, CowCStr, OsString};
+use std::ops::{Index, IndexMut};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::vec::Vec;
+
+pub fn element(items: &Vec<u8>) -> u8
+    requires { 0 < length items.now }
+    ensures { get_elem? items.now 0 ≡ Some result }
+{
+    *Index::index(items, 0)
+}
+
+pub fn first_becomes_seven(items: &mut Vec<u8>)
+    requires { 0 < length items.old }
+    ensures { items.new ≡ set items.old 0 7 }
+{
+    *IndexMut::index_mut(items, 0) = 7;
+}
+
+pub fn path_buf_keeps<'a>(path: &'a PathBuf) -> &'a Path
+    ensures { result.bytes.now ≡ path.now.bytes }
+{
+    DerefUnsized::deref(path)
+}
+
+pub fn os_string_keeps(text: &OsString) -> usize
+    ensures { result ≡ length text.now }
+{
+    DerefUnsized::deref(text).as_bytes().len()
+}
+
+pub fn c_string_keeps(text: &CString) -> usize
+    ensures { result + 1 ≡ length text.now }
+{
+    DerefUnsized::deref(text).to_bytes().len()
+}
+
+pub fn box_path_keeps(path: &Box<Path>) -> usize
+    ensures { result ≡ length path.now }
+{
+    DerefUnsized::deref(path).as_os_str().as_bytes().len()
+}
+
+pub fn cow_path_keeps(path: &Path) -> usize
+    ensures { result ≡ length path.bytes.now }
+{
+    let cow = Cow::Borrowed(path);
+    DerefUnsized::deref(&cow).as_os_str().as_bytes().len()
+}
+
+pub fn cow_c_string_keeps(text: &CString) -> usize
+    ensures { result + 1 ≡ length text.now }
+{
+    let cow = CowCStr::from(text);
+    DerefUnsized::deref(&cow).to_bytes().len()
+}
+
+pub fn rc_path_keeps(path: &Rc<Path>) -> usize
+    ensures { result ≡ length path.now }
+{
+    DerefUnsized::deref(path).as_os_str().as_bytes().len()
+}
+
+pub fn last_byte_stays() -> bool
+    ensures { result ≡ true }
+{
+    let mut buffer = [7u8; 4];
+    'a'.encode_utf8(&mut buffer);
+    buffer[3] == 7
+}

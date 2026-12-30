@@ -1,0 +1,109 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Callers whose proofs need what a `Command` keeps and what `as_ref` of a counted pointer gives.
+
+ghost { from Rattle.std.specs.Borrow use IsMarked };
+
+use std::collections::BinaryHeap;
+use std::convert::AsRef;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::borrow::CowStr;
+use std::string::String;
+use std::thread::Builder;
+use std::sync::Arc;
+
+pub fn program_is_kept() -> usize
+    ensures { result ≡ 2 }
+{
+    let mut command = Command::new("ls");
+    command.arg("-la");
+    command.get_program().as_bytes().len()
+}
+
+pub fn first_argument() -> usize
+    ensures { result ≡ 3 }
+{
+    let mut command = Command::new("ls");
+    command.arg("-la");
+    let mut arguments = command.get_args();
+    match arguments.next() {
+        Some(argument) => argument.as_bytes().len(),
+        None => 0,
+    }
+}
+
+pub fn directory() -> usize
+    ensures { result ≡ 4 }
+{
+    let mut command = Command::new("ls");
+    command.current_dir("/tmp");
+    match command.get_current_dir() {
+        Some(path) => path.as_os_str().as_bytes().len(),
+        None => 0,
+    }
+}
+
+pub fn through_rc(value: &Rc<u32>) -> u32
+    ensures { result ≡ value.now }
+{
+    *value.as_ref()
+}
+
+pub fn through_arc(value: &Arc<u32>) -> u32
+    ensures { result ≡ value.now }
+{
+    *value.as_ref()
+}
+
+pub fn program_after_args() -> usize
+    ensures { result ≡ 2 }
+{
+    let mut command = Command::new("ls");
+    command.args(["-l", "-a"]);
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped()).stderr(Stdio::inherit());
+    command.get_program().as_bytes().len()
+}
+
+pub fn nothing_after_clear() -> bool
+    ensures { result ≡ false }
+{
+    let mut command = Command::new("ls");
+    command.env_clear();
+    let mut changes = command.get_envs();
+    changes.next().is_some()
+}
+
+pub fn named(builder: Builder, name: String) -> Builder
+    ensures { result ≡ builder }
+{
+    builder.name(name)
+}
+
+pub fn viewed<P: AsRef<u32>>(pointer: &P) -> u32
+    ensures { P-AsRef.as_ref_gives pointer.now result }
+{
+    *pointer.as_ref()
+}
+
+pub fn viewed_rc(value: &Rc<u32>) -> u32
+    ensures { result ≡ value.now }
+{
+    viewed(value)
+}
+
+pub fn lossy<'a>(path: &'a Path) -> CowStr<'a>
+    ensures { IsMarked path.bytes.now result }
+{
+    path.to_string_lossy()
+}
+
+pub fn nothing_is_kept(heap: &mut BinaryHeap<u32>)
+    requires { heap.old ≡ [] }
+    ensures { length heap.new ≡ 0 }
+{
+    heap.retain(|_| true);
+}

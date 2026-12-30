@@ -1,0 +1,21 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stated_views.crate.needs use last_byte_stays-returns-goal
+from RattleGenerated.Prelude use Some, ℕ, ◌≡◌, ◌∷◌, []
+from native.List use get_elem?
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+pub last_byte_stays-returns {𝓁} : last_byte_stays-returns-goal {𝓁}
+unfolding native.List.replicate
+last_byte_stays-returns known =
+    let new : known.borrow-encode_utf8.new ≡ [ 97, 7, 7, 7 ] = known.encode_utf8.ensures.buffer in
+    let found : get_elem? [ 97, 7, 7, 7 ] 3 ≡ Some known.element-buffer.value =
+      ap (λ items. get_elem? items 3) (sym new) ∙ known.element-buffer.is in
+    grind only (found)

@@ -1,0 +1,12 @@
+{
+  "name": "x509",
+  "version": "0.1.0",
+  "crates": {
+    "x509": {"path": ".", "deps": ["std", "crypto", "tls"]}
+  },
+  "packages": {
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "tls": {"version": "0.1.0", "path": "../tls"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"}
+  }
+}

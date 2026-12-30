@@ -13,7 +13,7 @@
 $ cargo rattle prove
 error: `reading` has goals that its tactic doesn't prove
     goal in_bounds-readings, line 9 : args.index < (length args.readings.now)
-error: the theorem of `lookup` failed, so nothing is proved
+error: the proof of `lookup` failed, so nothing is proved
 ```
 
 **Exercise.** Write `reading_or(readings, index, default)`. It returns the reading, or `default` if there is none. Promise both cases.

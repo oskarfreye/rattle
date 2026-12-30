@@ -1,0 +1,2 @@
+#[total]
+fn main() -> u8 ensures { result ≡ 44 } { 200u8.wrapping_add(100) }

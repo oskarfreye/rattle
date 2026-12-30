@@ -11,9 +11,11 @@ Run: python3 -m unittest discover -s tests -v
 """
 
 import argparse
+import errno
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -48,6 +50,20 @@ def warning(line, name="x", what="warning"):
             "  |         ^\n\n" % (what, name, line, line, name))
 
 
+def lint_inputs(command):
+    """The inputs of a `lint` command: the words that are no option and no option's value. The first is the
+    crate's own root; each `NAME=ROOT` after it is another crate whose source the step reads."""
+    inputs, skip = [], False
+    for word in command[2:]:
+        if skip:
+            skip = False
+        elif word.startswith("--"):
+            skip = True
+        else:
+            inputs.append(word)
+    return inputs
+
+
 class Lints(Typo):
     """Its `lint` finds a warning on each line that says UNUSED, and an error on each that says DENIED. Like the real
     step, it writes to its output what it prints, and nothing when it fails."""
@@ -60,7 +76,7 @@ class Lints(Typo):
         self.calls.append((list(command), Path(cwd)))
         if self.refuses:
             return 1, "", self.refuses
-        lines = (Path(cwd) / command[-1]).read_text(encoding="utf-8").splitlines()
+        lines = (Path(cwd) / lint_inputs(command)[0]).read_text(encoding="utf-8").splitlines()
         said = "".join(warning(n, what="error" if "DENIED" in l else "warning")
                        for n, l in enumerate(lines, 1) if "UNUSED" in l or "DENIED" in l)
         if "DENIED" in "".join(lines):
@@ -88,6 +104,13 @@ class Case(Base):
 
     def edit(self, text, path=None):
         (path or self.main).write_bytes(text.encode("utf-8"))
+
+    def until(self, true):
+        """Wait for a thread of the watch, 20 seconds at most."""
+        end = time.monotonic() + 20
+        while not true():
+            self.assertLess(time.monotonic(), end, "a thread of the watch did not end")
+            time.sleep(0.01)
 
     def watch(self, script, **more):
         """Run a session. `script` is a list of actions, one for each look at the files; the session ends after the
@@ -266,6 +289,43 @@ class WarningTests(Case):
             self.assertEqual(code, 0, err)
             self.assertEqual([c[c.index("--crate-name") + 1] for c in self.fake.commands("lint")], looked_at)
 
+    def with_extra(self):
+        """A project whose crate `hello` uses the crate `extra` of a package beside it, with features of its own."""
+        extra = self.work / "extra"
+        write(extra / "Rattle.json", json.dumps({
+            "name": "extra", "version": "1.2.3",
+            "crates": {"extra": {"path": ".", "deps": ["std"]}},
+            "features": {"default": ["fast"], "fast": []}}))
+        write(extra / "src/lib.rt", "pub fn e() {}\n")
+        manifest = json.loads((self.folder / "Rattle.json").read_text(encoding="utf-8"))
+        manifest["packages"] = {"extra": {"version": "1.2.3", "path": "../extra"}}
+        manifest["crates"]["hello"]["deps"] = ["std", "extra"]
+        write(self.folder / "Rattle.json", json.dumps(manifest))
+        return extra
+
+    def test_a_dependency_crate_gets_its_root_after_the_own_and_its_features(self):
+        extra = self.with_extra()
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+        command, = [c for c in self.fake.commands("lint") if c[c.index("--crate-name") + 1] == "hello"]
+        self.assertEqual(lint_inputs(command),
+                         ["src/main.rt", "extra=" + str(extra / "src/lib.rt")])
+        self.assertEqual([command[i + 1] for i, w in enumerate(command) if w == "--feature"],
+                         ["extra/default", "extra/fast"])
+
+    def test_a_change_in_a_dependency_runs_lint_again_and_nothing_changed_runs_no_lint(self):
+        extra = self.with_extra()
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+        ran = len(self.fake.commands("lint"))
+        self.assertEqual(ran, 2)  # `extra` and `hello`
+        self.check()  # nothing changed: both are fresh, and no lint runs
+        self.assertEqual(len(self.fake.commands("lint")), ran)
+        write(extra / "src/lib.rt", "pub fn e() { }\n")  # the dependency's source changes
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.fake.commands("lint")), ran + 2)  # both run again
+
     def test_json_has_a_line_for_each_with_the_name_of_the_lint(self):
         code, out, _ = self.check("--message-format", "json")
         self.assertEqual(code, 0)
@@ -290,13 +350,38 @@ class WarningTests(Case):
 
 
 class WatchTests(Case):
+    def test_watch_rechecks_a_restored_error(self):
+        self.folder = self.two_crates()
+        main = write(self.folder / "src/main.rt", "fn main() { BAD }\n")
+        saved = write(self.tmp / "saved", main.read_text())
+
+        def saving(cmd, cwd):
+            step, name = cmd[1], cmd[cmd.index("--crate-name") + 1]
+            if (step, name) == ("interface", "app_a") and saved.exists():
+                write(main, "fn main() {}\n")
+            result = self.fake(cmd, cwd)
+            if (step, name) == ("bodies", "app") and saved.exists():
+                saved.replace(main)
+            return result
+
+        with mock.patch.object(cargo_rattle, "run_compiler", saving), \
+                mock.patch.object(cargo_rattle, "check_once", wraps=cargo_rattle.check_once) as checks:
+            w, shown, _ = self.watch([], warnings="allow")
+        self.assertEqual(checks.call_count, 2)
+        self.assertIn("check  1 error", shown)
+        self.assertFalse(w.result.ok)
+
     def test_the_first_screen_says_check_and_never_says_proved(self):
         w, shown, code = self.watch([])
         self.assertEqual(code, 0)
         self.assertIn("check  ok", shown)
         self.assertIn("not a proof", shown)
         self.assertIn("proof  ", shown)
-        self.assertNotIn("PROVED", shown.replace("NOT PROVED", ""))
+        # The state of the proofs is read in a thread: on a busy machine it is on the first screen, else on the next one.
+        deadline = time.time() + 10
+        while w.proof["state"] == "looking" and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertNotIn("PROVED", "\n".join([shown] + w.screen()).replace("NOT PROVED", ""))
         self.assertIn("stopped", shown)
 
     def test_an_error_shows_where_and_then_a_fix_shows_ok(self):
@@ -369,6 +454,15 @@ class WatchTests(Case):
             first.close()
             cargo_rattle.watch_lock(self.ns()).close()  # the lock went with the file; nothing was removed by hand
 
+    @unittest.skipIf(os.name == "nt", "flock is not on Windows")
+    def test_a_file_system_without_locks_is_not_said_to_have_another_watch(self):
+        import fcntl
+        with _cwd(self.folder), self.assertRaises(SystemExit) as caught, \
+             mock.patch.object(fcntl, "flock", side_effect=OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))):
+            cargo_rattle.watch_lock(self.ns())
+        self.assertIn("watch.lock cannot be locked: " + os.strerror(errno.ENOLCK), str(caught.exception))
+        self.assertNotIn("is running", str(caught.exception))
+
     def test_a_link_or_a_pipe_in_the_place_of_the_lock_is_told(self):
         lock, elsewhere = self.folder / "target/watch.lock", self.tmp / "elsewhere"
         lock.parent.mkdir(exist_ok=True)
@@ -427,7 +521,9 @@ class WatchTests(Case):
         self.assertEqual(ran.count("extra"), 2)  # once for the new dependency, once for the edit that was saved in it
 
     def test_ctrl_c_in_the_middle_of_a_check_ends_cleanly_and_leaves_no_thread(self):
-        before = threading.active_count()
+        # A scan from a previous test can finish during the interrupt. A leaked
+        # worker must still be detected even if the total thread count is unchanged.
+        before = set(threading.enumerate())
         self.fake.fail_on = None
         original = self.fake.__call__
 
@@ -439,7 +535,7 @@ class WatchTests(Case):
             code = w.run()
         self.assertEqual(code, 0)
         self.assertIn("stopped", out.getvalue())
-        self.assertEqual(threading.active_count(), before)
+        self.assertEqual(set(threading.enumerate()) - before, set())
 
     def test_without_a_terminal_there_are_no_colors_and_no_clearing(self):
         with mock.patch.dict(os.environ):
@@ -483,6 +579,36 @@ class WatchTests(Case):
         self.assertTrue(all(l["proved"] is False for l in finished))
         self.assertEqual(lines[-1]["reason"], "watch-stopped")
         self.assertIn("error", [l["reason"] for l in lines])
+
+    def test_json_tells_no_state_of_the_proof_for_code_that_does_not_check(self):
+        """The files are read, all proved, and a save breaks the code before that is told."""
+        report = {"summary": {"proved": 3, "proved-up-to": 0, "unproved": 0}, "crates": [], "assumptions": []}
+        out = io.StringIO()
+        w = cargo_rattle.Watch(self.ns(message_format="json"), out)
+
+        def proved():
+            self.until(lambda: w.proof["state"] == "proved")
+
+        def broken_after():
+            proved()
+            self.assertTrue(w.dirty)  # nobody was told yet
+            self.edit("BAD\n")
+        steps = [broken_after, lambda: self.edit("fn main() {}\n// mended\n"), proved]
+
+        def sleep(seconds):
+            if seconds == cargo_rattle._WATCH_SETTLE:
+                return
+            if not steps:
+                raise KeyboardInterrupt
+            steps.pop(0)()
+        w.sleep = sleep
+        with mock.patch.object(cargo_rattle, "status_report", lambda *_, **__: report), \
+                mock.patch.object(cargo_rattle, "_function_hashes", lambda *_: {}), _cwd(self.folder):
+            w.run()
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        said = [(line["cycle"], line.get("verdict") or line["state"]) for line in lines if "state" in line or "verdict" in line]
+        self.assertEqual([s for s in said if s[0] == 2], [(2, "refused")])
+        self.assertEqual([s for s in said if s[0] == 3], [(3, "checks"), (3, "proved")])
 
     def test_the_proof_line_says_not_proved_for_a_package_that_was_never_proved(self):
         w, shown, _ = self.watch([])
@@ -630,6 +756,36 @@ class PhaseTests(Case):
         self.assertIn("run    ended with status 0", shown)
         self.assertIn("hello from the program", shown)
 
+    def test_prove_starts_by_itself_after_the_quiet_seconds(self):
+        """With the options as the command line gives them: nothing there says how many seconds."""
+        given = []
+        with mock.patch.object(cargo_rattle.Watch, "run", lambda watch: given.append(watch.args) or 0):
+            code, _, err = self.run_in(self.folder, "watch", "--prove", "--color", "never", "--compiler", str(self.compiler))
+        self.assertEqual(code, 0, err)
+        now, started = [0.0], []
+        w = cargo_rattle.Watch(given[0], io.StringIO(), clock=lambda: now[0])
+        says = json.dumps({"reason": "prove-finished", "verdict": "proved"})
+        w._command = lambda *words, flags=True: [sys.executable, "-c", "print(%r)" % says]
+        steps = [cargo_rattle._PROVE_AFTER - 0.1, cargo_rattle._PROVE_AFTER, None]
+
+        def sleep(seconds):
+            if seconds == cargo_rattle._WATCH_SETTLE:
+                return
+            started.append("prove" in w.phases)
+            if not steps:
+                raise KeyboardInterrupt
+            now[0] = steps.pop(0) or now[0]
+            if "prove" in w.phases:
+                self.assertTrue(w.phases["prove"].done.wait(20))
+
+        w.sleep = sleep
+        asked = []  # no proof kit here, so the files hold no proof: only that the watch asks them is looked at
+        with _cwd(self.folder), mock.patch.object(w, "_scan", lambda scan_id, project, passed=None: asked.append(passed)):
+            w.run()
+            self.until(lambda: len(asked) > 1)
+        self.assertEqual(started, [False, False, True, True])
+        self.assertEqual([type(passed) for passed in asked], [type(None), float])  # after the check, and after the proof
+
     def test_nothing_is_left_running_after_ctrl_c(self):
         out = io.StringIO()
         w = cargo_rattle.Watch(self.ns(run=True), out)
@@ -735,13 +891,65 @@ class ProofWordsTests(Case):
         self.assertNotIn("assumptions", line)
 
     def test_after_the_proof_of_the_watch_itself_the_counts_come_from_the_files(self):
+        w = self.after_its_own_proof([{"name": "one", "state": "proved", "why": ""}], self.SUMMARY)
+        self.assertEqual((w.proof["functions"], w.proof["seconds"]), (5, 1.0))
+        self.assertIn("proof  PROVED  5 functions", w._proof_line())
+
+    def test_each_line_on_a_proof_names_its_target_on_windows(self):
+        """There `build` makes an `.exe`, and no proof is about that."""
+        w = self.after_its_own_proof([{"name": "one", "state": "proved", "why": ""}], dict(self.SUMMARY, **{"proved": 5, "proved-up-to": 0}))
+        open_ = self.scanned(dict(self.SUMMARY, unproved=1))
+        for windows, proved, asks in ((True, "PROVED  5 functions for x86_64-linux, not for Windows", " for x86_64-linux"), (False, "PROVED  5 functions", "")):
+            with self.subTest(windows=windows), mock.patch.object(cargo_rattle, "IS_WINDOWS", windows):
+                self.assertRegex(w._proof_line(), re.escape(proved) + r"(  \d|$)")
+                self.assertRegex(open_._proof_line(), r"`cargo rattle prove` proves (it|them)%s$" % asks)
+                self.assertTrue(cargo_rattle.not_checked_note().endswith("`cargo rattle prove` proves them%s." % asks))
+
+    def test_the_proof_of_one_program_of_two_is_not_called_the_proof_of_the_package(self):
+        """`watch --prove --bin one`: `prove` found nothing open, and nothing vouches for `two`."""
+        why = "the last proof made no verdict of this program"
+        for unproved in (1, 0):  # `two` states a contract, or none
+            w = self.after_its_own_proof([{"name": "one", "state": "proved", "why": ""},
+                                          {"name": "two", "state": "unproved", "why": why}],
+                                         dict(self.SUMMARY, unproved=unproved))
+            self.open_since(w, "the proof found nothing open, but `two`: " + why)
+
+    def test_the_proof_of_a_library_alone_is_no_verdict_and_the_line_says_both(self):
+        why = "no verdict covers this library (a library alone is not enough)"
+        w = self.after_its_own_proof([{"name": "tiny", "state": "unproved", "why": why}],
+                                     dict(self.SUMMARY, proved=0, unproved=1, **{"proved-up-to": 0}))
+        self.open_since(w, "the proof found nothing open, but " + why)
+
+    def test_a_function_that_the_proof_does_not_name_is_no_change_of_the_files(self):
+        """Every program has its verdict, and the proof does not name each function with a contract."""
+        w = self.after_its_own_proof([{"name": "one", "state": "proved", "why": ""}], dict(self.SUMMARY, unproved=1))
+        self.open_since(w, "the proof found nothing open, but 1 function with a contract is not in it: "
+                           "`cargo rattle status` says which")
+
+    def open_since(self, w, why):
+        self.assertIn(w.proof["state"], ("never", "stale"))  # the line says NOT PROVED in both
+        self.assertTrue(w._proof_line().endswith("PROVED  " + why), w._proof_line())
+
+    def after_its_own_proof(self, crates, summary):
+        """A watch whose own `prove` has just found nothing open, where `status` says CRATES and SUMMARY."""
         w = self.scanned(self.SUMMARY)
-        w.proof = {"state": "proved", "functions": None, "up_to": 0, "seconds": 1.0}
-        report = {"summary": self.SUMMARY, "crates": [], "assumptions": []}
-        with mock.patch.object(cargo_rattle, "status_report", lambda *a, **k: report), \
-                mock.patch.object(cargo_rattle, "target_dir", lambda *a: self.folder / "target"):
-            w._count_proved(w.scan_id, None)
-        self.assertEqual((w.proof["functions"], w.proof["up_to"]), (5, 2))
+        report = {"summary": summary, "crates": crates, "assumptions": []}
+        phase = mock.Mock(lines=[json.dumps({"reason": "prove-finished", "verdict": "proved"})], seconds=1.0, hashes={})
+        held = threading.Event()
+
+        def status_report(*_args, **_named):
+            held.wait(20)
+            return report
+
+        with mock.patch.object(cargo_rattle, "status_report", status_report), \
+                mock.patch.object(cargo_rattle, "target_dir", lambda *a: self.folder / "target"), \
+                mock.patch.object(cargo_rattle, "_function_hashes", lambda *a: {}):
+            w._prove_done(phase)
+            before = w._proof_line()  # until the files have been read, nothing is called proved
+            held.set()
+            self.until(lambda: w.proof["state"] != "looking")
+        self.assertEqual(before, "proof  looking at the files...")
+        return w
 
 
 class ClockTests(Case):

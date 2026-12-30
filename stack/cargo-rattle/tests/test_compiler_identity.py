@@ -4,9 +4,9 @@
 """What a build takes the compiler to be: its content, not its path, size and time.
 
 A compiler package is reproducible, so its files have fixed times, and an install that keeps the path of
-the last one keeps its size too. The key of a build holds the SHA-256 of `rattle` and of `std/std.rti` and the
-line that `rattle --version` prints (version and commit), and the sums are kept in the user's folder, so that a
-start does not read the compiler again.
+the last one keeps its size too. The key of a build holds the SHA-256 of `rattle`, one over every file of `std/` and
+the line that `rattle --version` prints (version and commit), and the sums are kept in the user's folder, so that
+a start does not read the compiler again.
 
 Run: python3 -m unittest discover -s tests -v
 """
@@ -57,6 +57,18 @@ class Identity(Base):
         self.build(self.folder)
         self.assertEqual(self.built(), 2)
 
+    def test_each_other_file_of_std_that_changes_alone_builds_again(self):
+        self.build(self.folder)
+        for name in ("core.rti", "core.rtb", "core.rtg", "alloc.rts"):
+            file = self.compiler / "std" / name
+            if not file.exists():
+                file.write_bytes(b"x")  # a new file of std/ counts too
+                self.build(self.folder)
+            before = self.built()
+            same_size_and_time(file, b"y" * file.stat().st_size)
+            self.build(self.folder)
+            self.assertEqual(self.built(), before + 1, name)
+
     @unittest.skipUnless(POSIX, "the stand-in compiler is a shell script")
     def test_a_compiler_that_tells_another_version_or_commit_builds_again(self):
         self.exe.write_text('#!/bin/sh\nread line < "${0%/*}/said"\necho "$line"\n', encoding="utf-8")
@@ -70,6 +82,9 @@ class Identity(Base):
         self.build(self.folder)  # the same bytes of `rattle` and of `std.rti`, and another commit
         self.assertEqual(self.built(), 2)
 
+    @unittest.skipIf(os.name == "nt", "the change time of a file on Windows is its creation time, and the test rewrites the "
+                     "file in place: windows_package.py gives each release's files the time of its commit, so unpacking "
+                     "one release over another moves the key anyway")
     def test_the_sums_are_kept_for_an_old_compiler_and_read_anew_when_it_changes(self):
         old = mock.patch.object(cargo_rattle, "_COMPILER_FACTS_AGE_NS", -10**9)  # every file is old
         old.start()
@@ -80,7 +95,8 @@ class Identity(Base):
         with mock.patch.object(cargo_rattle, "_hash_file", lambda p: hashed.append(str(p)) or real(p)):
             self.build(self.folder)
             first = len(hashed)
-            self.assertEqual(first, 2, hashed)  # `rattle` and `std.rti`, once
+            std = [p for p in (self.compiler / "std").iterdir() if p.is_file()]
+            self.assertEqual(first, 1 + len(std), hashed)  # `rattle` and each file of std/, once
             cargo_rattle._compiler_facts_memory.clear()  # another process
             self.build(self.folder, "--release")
             self.assertEqual(len(hashed), first, "the second start read the compiler again")
@@ -91,7 +107,11 @@ class Identity(Base):
             cargo_rattle._compiler_facts_memory.clear()
             same_size_and_time(self.exe, b"not a compilex")  # its change time moves
             self.build(self.folder, "--release")
-            self.assertEqual(len(hashed), first + 2)
+            self.assertEqual(len(hashed), 2 * first)
+            cargo_rattle._compiler_facts_memory.clear()
+            same_size_and_time(self.compiler / "std" / "core.rti", b"y")  # and that of a file of std/
+            self.build(self.folder, "--release")
+            self.assertEqual(len(hashed), 3 * first)
 
     def test_a_young_compiler_is_not_kept(self):
         cargo_rattle._compiler_facts_memory.clear()

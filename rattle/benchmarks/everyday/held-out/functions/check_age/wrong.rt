@@ -1,0 +1,25 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Why an age was refused.
+#[derive(Clone, Copy, Debug)]
+pub enum AgeError {
+    Negative,
+    TooOld,
+}
+
+/// Wrong on purpose: `<=` refuses a newborn.
+#[total]
+pub fn check_age(age: i32) -> Result<u8, AgeError>
+    ensures good { pos 0 ≤ℤ age → age ≤ℤ pos 150 → (n : ℕ) × (result ≡ Ok n) × (age ≡ pos n) }
+    ensures negative { age <ℤ pos 0 → result ≡ Err types.Negative }
+    ensures old { pos 150 <ℤ age → result ≡ Err types.TooOld }
+{
+    if age <= 0 {
+        Err(AgeError::Negative)
+    } else if age > 150 {
+        Err(AgeError::TooOld)
+    } else {
+        Ok(age as u8)
+    }
+}

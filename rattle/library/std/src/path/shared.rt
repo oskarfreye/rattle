@@ -69,6 +69,8 @@ macro_rules! shared_path {
         impl<'a> DerefUnsized<'a> for $Path {
             type Ref = RefPath<'a>;
 
+            ghost lends = { λ it lent. lent.bytes.now ≡ it };
+
             #[inline]
             fn deref(&'a self) -> RefPath<'a> {
                 RefPath::of(self.bytes())

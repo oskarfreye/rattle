@@ -504,6 +504,14 @@ impl Context<'_> {
     }
 
     #[inline]
+    pub(crate) fn unbound(&mut self, part: Ty) -> Ty
+        requires { HasTy self.old part }
+        ensures { Makes self.old self.new result }
+    {
+        self.inference.unbound(part)
+    }
+
+    #[inline]
     pub(crate) fn bind_elided(&mut self, ty: Ty, count: &mut u32) -> Ty
         requires { HasTy self.old ty }
         ensures { Makes self.old self.new result }

@@ -1,0 +1,11 @@
+{
+  "name": "X86Compare",
+  "src": "X86Compare",
+  "mounts": {
+    "X86": "../../x86/antt",
+    "X86User": "../../x86-user/antt",
+    "std": "../../antt.lib",
+    "native": "../../antt.lib/native"
+  },
+  "native-extensions": ["nat"]
+}

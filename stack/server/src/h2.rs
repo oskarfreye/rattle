@@ -29,8 +29,9 @@
 //!
 //! What a response is made of: the status and the fields in lower case
 //! without the connection-specific ones, `content-length` where the length
-//! is known, the body in DATA frames within the client's windows. A `101` is
-//! answered 501 (there is no upgrade in HTTP/2). A streamed body that fails,
+//! is known, the body in DATA frames within the client's windows. A status
+//! under 200 becomes a 501 (HTTP/2 has no upgrade, and an interim answer can't
+//! be the last one). A streamed body that fails,
 //! or is not as long as it promised, ends the stream with RST_STREAM
 //! INTERNAL_ERROR, never with END_STREAM, so the client sees a cut body, never
 //! a wrong one that looks whole. A handler that panics gets 500 and the
@@ -56,7 +57,7 @@ use http2::hpack::Header;
 use http2::stream::State;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -287,31 +288,35 @@ impl<S: Read + Write> Session<'_, S> {
     /// Looks at one thing the client did.
     fn take(&mut self, event: Event) -> io::Result<()> {
         match event {
-            Event::Request { stream, headers, end_stream } => match request_of(headers) {
-                Err(Bad::Malformed) => self.conn.reset(stream, ErrorCode::PROTOCOL_ERROR),
-                Err(Bad::Answer(response)) => self.todo.push_back(Task::Send { stream, response, head: false, stop_body: !end_stream }),
-                Ok((_, declared)) if declared.is_some_and(|n| n > MAX_BODY) => {
-                    let response = Response::text(413, "body too large");
-                    self.todo.push_back(Task::Send { stream, response, head: false, stop_body: !end_stream });
-                }
-                Ok((request, declared)) => {
-                    let open = Open { request, declared, body: Vec::new(), since: Instant::now() };
-                    if end_stream {
-                        self.finish(stream, open);
-                    } else {
-                        self.open.insert(stream, open);
+            Event::Request { stream, headers, end_stream } => {
+                let head = headers.iter().any(|it| it.name == b":method" && it.value == b"HEAD");
+                match request_of(headers) {
+                    Err(Bad::Malformed) => self.conn.reset(stream, ErrorCode::PROTOCOL_ERROR),
+                    Err(Bad::Answer(response)) => self.todo.push_back(Task::Send { stream, response, head, stop_body: !end_stream }),
+                    Ok((_, declared)) if declared.is_some_and(|n| n > MAX_BODY) => {
+                        let response = Response::text(413, "body too large");
+                        self.todo.push_back(Task::Send { stream, response, head, stop_body: !end_stream });
+                    }
+                    Ok((request, declared)) => {
+                        let open = Open { request, declared, body: Vec::new(), since: Instant::now() };
+                        if end_stream {
+                            self.finish(stream, open);
+                        } else {
+                            self.open.insert(stream, open);
+                        }
                     }
                 }
-            },
+            }
             Event::Data { stream, data, end_stream } => {
                 // The bytes are taken now, so the client may send more.
                 self.conn.release(stream, data.len() as u32).map_err(broken)?;
                 let Some(open) = self.open.get_mut(&stream) else { return Ok(()) };
                 open.body.extend_from_slice(&data);
                 if open.body.len() > MAX_BODY {
+                    let head = open.request.method == "HEAD";
                     self.open.remove(&stream);
                     let response = Response::text(413, "body too large");
-                    self.todo.push_back(Task::Send { stream, response, head: false, stop_body: true });
+                    self.todo.push_back(Task::Send { stream, response, head, stop_body: true });
                 } else if open.declared.is_some_and(|n| open.body.len() > n) {
                     self.open.remove(&stream);
                     self.conn.reset(stream, ErrorCode::PROTOCOL_ERROR);
@@ -362,10 +367,9 @@ impl<S: Read + Write> Session<'_, S> {
     }
 
     /// The router and the handler, as `answer` in `lib.rs` has them:
-    /// `HEAD` is a `GET` whose body is not sent.
+    /// `respond` leaves the body out for HEAD whichever handler ran.
     fn call(&self, request: &Request, body: &[u8]) -> Response {
-        let method = if request.method == "HEAD" { "GET" } else { request.method.as_str() };
-        let (found, params) = match self.router.find(method, &request.path) {
+        let (found, params) = match self.router.find_request(request) {
             Found::Route(handler, params) => (handler, params),
             Found::NotFound => return Response::text(404, "not found"),
             Found::NotAllowed(methods) => {
@@ -374,14 +378,15 @@ impl<S: Read + Write> Session<'_, S> {
             }
         };
         let call = Call { request, params, body, peer: self.life.peer };
-        catch_unwind(AssertUnwindSafe(|| found(&call))).unwrap_or_else(|_| Response::text(500, "internal server error"))
+        crate::caught(AssertUnwindSafe(|| found(&call))).unwrap_or_else(|_| Response::text(500, "internal server error"))
     }
 
     /// Sends `response` on `stream`. A stream that the client has reset on
     /// the way is dropped without a word.
     fn respond(&mut self, stream: u32, response: Response, head: bool) -> io::Result<()> {
-        // There is no upgrade in HTTP/2 (RFC 9113 section 8.6).
-        let response = if response.is_switching() { Response::text(501, "this connection cannot switch protocols") } else { response };
+        // HTTP/2 has no 101, and no other status under 200 ends an answer (RFC 9113 sections 8.1 and 8.6).
+        let response = if response.status < 200 { Response::text(501, "this connection cannot switch protocols") } else { response };
+        let response = crate::dated(response);
         let streamed = response.is_streamed();
         let has_body = !head && response.has_body();
         // As for HTTP/1.1, the first piece is read before the head is sent,
@@ -566,8 +571,13 @@ fn request_of(headers: Vec<Header>) -> Result<(Request, Option<usize>), Bad> {
             _ => fields.push((name, value)),
         }
     }
-    // `CONNECT` has no `:scheme` or `:path` (section 8.5): it is turned away before they are asked for.
+    // `CONNECT` has no `:scheme` or `:path`, and its `:authority` is the host and port (section 8.5). A malformed
+    // one is a stream error, not the answer that a well-formed one gets.
     if method.as_deref() == Some("CONNECT") {
+        let Some(authority) = authority.as_deref() else { return Err(Bad::Malformed) };
+        if scheme.is_some() || path.is_some() || !http::request::is_host_value(authority.as_bytes()) {
+            return Err(Bad::Malformed);
+        }
         return Err(Bad::Answer(Response::text(501, "CONNECT is not supported")));
     }
     let (Some(method), Some(_scheme), Some(path)) = (method, scheme, path) else { return Err(Bad::Malformed) };

@@ -80,6 +80,11 @@ impl CiDeploy {
     ///
     /// Defaults to the `"production"` GitHub Actions environment and the
     /// `"main"` branch.
+    ///
+    /// The workflows of Google Cloud and AWS deploy to the region of `app`. An
+    /// [`App`] starts in `iad`, a region that only Fly.io has, so give it one of
+    /// the cloud's own with [`App::region`] first, such as `us-central1` or
+    /// `us-east-1`.
     pub fn new(
         app: App,
         registry_host: &str,
@@ -138,15 +143,24 @@ impl CiDeploy {
     }
 }
 
-/// The first steps of each workflow: the code, and the image made of it.
+/// The first steps of each workflow: the branch, the code, and the image made of it.
+///
+/// The `if` of the job compares with `==`, which in a workflow expression takes no notice of the case: a branch
+/// `Main` passes it where `main` is meant. So the first step compares once more in the shell, before anything of
+/// the branch is read.
 ///
 /// The image is built before the job has any credential of the cloud, and the
 /// token of the checkout is not left in `.git`. `docker build .` sends the
 /// whole folder to the build, where a `COPY . .` puts it into the image, and
 /// `google-github-actions/auth` writes its credentials file into that folder.
-fn checkout_and_build() -> String {
+fn checkout_and_build(branch: &str) -> String {
     format!(
         "    steps:\n\
+         \x20     - name: \"Check the branch\"\n\
+         \x20       env:\n\
+         \x20         DEPLOY_REF: \"refs/heads/{branch}\"\n\
+         \x20       run: |\n\
+         \x20         test \"$GITHUB_REF\" = \"$DEPLOY_REF\"\n\
          \x20     - name: \"Checkout\"\n\
          \x20       uses: {ACTION_CHECKOUT}\n\
          \x20       with:\n\
@@ -209,7 +223,7 @@ pub fn gcp_workflow_yaml(cfg: &CiDeploy) -> String {
         Some(sa) => format!("          service_account: \"{sa}\"\n"),
         None => String::new(),
     };
-    out.push_str(&checkout_and_build());
+    out.push_str(&checkout_and_build(&cfg.branch));
     out.push_str(&format!(
         "      - name: \"Authenticate to Google Cloud\"\n\
          \x20       uses: {gcp_auth}\n\
@@ -247,7 +261,7 @@ pub fn aws_workflow_yaml(cfg: &CiDeploy) -> String {
     let mut out = workflow_header("AWS", "aws", cfg);
     let cluster = cfg.target.as_deref().unwrap_or(&cfg.app.name);
     out.push_str(&format!("      ECS_CLUSTER: \"{cluster}\"\n"));
-    out.push_str(&checkout_and_build());
+    out.push_str(&checkout_and_build(&cfg.branch));
     out.push_str(&format!(
         "      - name: \"Configure AWS credentials\"\n\
          \x20       uses: {aws_creds}\n\
@@ -298,7 +312,7 @@ pub fn azure_workflow_yaml(cfg: &CiDeploy) -> String {
     let mut out = workflow_header("Azure", "azure", cfg);
     let resource_group = cfg.target.as_deref().unwrap_or(&cfg.app.name);
     out.push_str(&format!("      AZURE_RESOURCE_GROUP: \"{resource_group}\"\n"));
-    out.push_str(&checkout_and_build());
+    out.push_str(&checkout_and_build(&cfg.branch));
     out.push_str(&format!(
         "      - name: \"Log in to Azure via OIDC\"\n\
          \x20       uses: {azure_login}\n\

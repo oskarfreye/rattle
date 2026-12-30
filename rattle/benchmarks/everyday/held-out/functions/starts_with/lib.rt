@@ -1,0 +1,23 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Says whether a line begins with a mark such as `//`.
+///
+/// The contract in words: the answer is yes if the first bytes of the text, as many as the prefix has, are the prefix, and only then.
+#[total]
+pub fn starts_with(text: &[u8], prefix: &[u8]) -> bool
+    ensures yes { result ≡ true → take (length prefix.now) text.now ≡ prefix.now }
+    ensures no { result ≡ false → take (length prefix.now) text.now ≢ prefix.now }
+{
+    if prefix.len() > text.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < prefix.len() {
+        if text[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}

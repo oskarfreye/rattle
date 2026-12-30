@@ -1,0 +1,11 @@
+{
+  "name": "ws",
+  "version": "0.1.0",
+  "crates": {
+    "ws": {"path": ".", "deps": ["std", "http", "compress"]}
+  },
+  "packages": {
+    "http": {"version": "0.1.0", "path": "../http"},
+    "compress": {"version": "0.2.0", "path": "../compress"}
+  }
+}

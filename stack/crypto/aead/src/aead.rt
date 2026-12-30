@@ -63,7 +63,7 @@ impl std::error::Error for Error {}
 #[total]
 fn check_length(text: u64) -> Result<(), Error>
     ensures within { text ≤ specs.max_plaintext → specs.is_ok result ≡ true }
-    ensures beyond { specs.max_plaintext < text → specs.is_ok result ≡ false }
+    ensures beyond { specs.max_plaintext < text → result ≡ Err types.TooLong }
 {
     if text > MAX_PLAINTEXT {
         return Err(Error::TooLong);
@@ -120,7 +120,7 @@ pub fn seal_in_place(
 ) -> Result<(), Error>
     ensures refused {
         specs.max_plaintext < length buf.old →
-            (specs.is_ok result ≡ false) × (buf.new ≡ buf.old)
+            (result ≡ Err types.TooLong) × (buf.new ≡ buf.old)
     }
     ensures sealed {
         length buf.old ≤ specs.max_plaintext →
@@ -150,7 +150,7 @@ pub fn seal(
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, Error>
-    ensures refused { specs.max_plaintext < length plaintext.now → specs.is_ok result ≡ false }
+    ensures refused { specs.max_plaintext < length plaintext.now → result ≡ Err types.TooLong }
     ensures sealed {
         length plaintext.now ≤ specs.max_plaintext →
             (specs.is_ok result ≡ true) × (specs.payload result ≡ specs.sealed key.now nonce.now aad.now plaintext.now)
@@ -191,6 +191,15 @@ pub fn open_in_place(
             (specs.mac key.now nonce.now aad.now (take (length buf.old - 16) buf.old) ≡ drop (length buf.old - 16) buf.old) →
             (specs.is_ok result ≡ true)
               × (buf.new ≡ specs.crypt key.now nonce.now (take (length buf.old - 16) buf.old))
+    }
+    ensures too_short { length buf.old < 16 → result ≡ Err types.TooShort }
+    ensures too_long {
+        16 ≤ length buf.old → specs.max_plaintext < length buf.old - 16 → result ≡ Err types.TooLong
+    }
+    ensures forged_tag {
+        16 ≤ length buf.old → length buf.old - 16 ≤ specs.max_plaintext →
+            (specs.mac key.now nonce.now aad.now (take (length buf.old - 16) buf.old) ≢ drop (length buf.old - 16) buf.old) →
+            result ≡ Err types.Forged
     }
 {
     let text_len = match buf.len().checked_sub(TAG_LEN) {
@@ -235,6 +244,15 @@ pub fn open(
             (specs.mac key.now nonce.now aad.now (take (length sealed.now - 16) sealed.now) ≡ drop (length sealed.now - 16) sealed.now) →
             (specs.is_ok result ≡ true)
               × (specs.payload result ≡ specs.crypt key.now nonce.now (take (length sealed.now - 16) sealed.now))
+    }
+    ensures too_short { length sealed.now < 16 → result ≡ Err types.TooShort }
+    ensures too_long {
+        16 ≤ length sealed.now → specs.max_plaintext < length sealed.now - 16 → result ≡ Err types.TooLong
+    }
+    ensures forged_tag {
+        16 ≤ length sealed.now → length sealed.now - 16 ≤ specs.max_plaintext →
+            (specs.mac key.now nonce.now aad.now (take (length sealed.now - 16) sealed.now) ≢ drop (length sealed.now - 16) sealed.now) →
+            result ≡ Err types.Forged
     }
 {
     let mut buf = sealed.to_vec();

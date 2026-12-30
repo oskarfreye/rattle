@@ -117,8 +117,9 @@ def main(argv=None):
             print(f"wrote {RUST.relative_to(ROOT)}")
     errors += [f"samples: {e}" for e in checker().problems(TEMPLATES, SAMPLES)]
     errors += yaml_problems()
+    shown = checker().shown
     for e in errors:
-        print(e, file=sys.stderr)
+        print(shown(e), file=sys.stderr)
     if errors:
         return 1
     count = len(list(TEMPLATES.glob("*.yaml")))

@@ -1,0 +1,26 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// The phase of a traffic light.
+#[derive(Clone, Copy, Debug)]
+pub enum Light {
+    Red,
+    Yellow,
+    Green,
+}
+
+/// The next phase of a traffic light.
+///
+/// The contract in words: after red comes green, after green yellow, after yellow red.
+#[total]
+pub fn next_light(light: Light) -> Light
+    ensures red { light ≡ types.Red → result ≡ types.Green }
+    ensures green { light ≡ types.Green → result ≡ types.Yellow }
+    ensures yellow { light ≡ types.Yellow → result ≡ types.Red }
+{
+    match light {
+        Light::Red => Light::Green,
+        Light::Green => Light::Yellow,
+        Light::Yellow => Light::Red,
+    }
+}

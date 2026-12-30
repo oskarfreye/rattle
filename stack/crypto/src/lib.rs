@@ -1,12 +1,13 @@
-//! SHA-2 (256, 384, 512), HMAC with the three, SHA-1 and HMAC-SHA-1 (for one-time codes only), RSA and P-384 signature verification, HKDF, PBKDF2, ChaCha20-Poly1305, AES-GCM, X25519, ECDSA P-256,
+//! SHA-2 (256, 384, 512), HMAC with the three, SHA-1 and HMAC-SHA-1 (for one-time codes only), RSA and P-384 signature verification, HKDF, PBKDF2, ChaCha20-Poly1305, AES-GCM, X25519, ML-KEM-768, SHA-3 and SHAKE, ECDSA P-256,
 //! random bytes of the operating system and constant-time compare.
 //!
 //! Plain Rust, tested: each module is checked against the published test
 //! vectors and, for the larger sets, against Python's `hashlib` and `hmac`.
 //! Only SHA-256, SHA-384, SHA-512, HMAC-SHA-256, HKDF-SHA-256,
-//! PBKDF2-HMAC-SHA-256, ChaCha20, Poly1305 and the AEAD built from them are proved,
-//! equal to FIPS 180-4, FIPS 198-1, RFC 5869, RFC 8018 and RFC 8439 (the README says what that
-//! covers); no theorem covers the rest. It has had no outside review, and
+//! PBKDF2-HMAC-SHA-256, ChaCha20, Poly1305, the AEAD built from them, AES-GCM and the function
+//! `x25519(k, u)` (not `public_key` or `shared_secret` around it) are proved, against FIPS 180-4,
+//! FIPS 198-1, RFC 5869, RFC 8018, RFC 8439, NIST SP 800-38D and RFC 7748 (the README says what
+//! that covers); no theorem covers the rest. It has had no outside review, and
 //! nothing checks by machine that the running time is independent of secrets.
 //! Do not put it in front of the internet on the strength of these tests. The
 //! tests are in a `mod tests` at the bottom of each source file.
@@ -24,6 +25,8 @@ pub mod aes;
 pub mod ghash;
 pub mod gcm;
 pub mod random;
+pub mod sha3;
+pub mod mlkem768;
 pub mod x25519;
 mod mont;
 pub mod p256;

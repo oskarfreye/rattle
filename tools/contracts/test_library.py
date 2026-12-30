@@ -1,4 +1,5 @@
 # Copyright 2026 Open Rattle contributors
+# Modified by the Rattle Foundation contributors, 2026.
 # SPDX-License-Identifier: Apache-2.0
 """Tests of library.py: python3 -B tools/contracts/test_library.py"""
 
@@ -191,11 +192,88 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.lacks["core::macros::numbers!::<$T>::least"], [])
         self.assertEqual(self.lacks["core::macros::numbers!::$name"], ["result"])
 
+    def test_methods_of_a_supertrait_in_a_private_module(self):
+        source = """
+mod hidden {
+    pub trait Base { fn tag() -> usize; }
+    pub trait Other { fn missing() -> usize; }
+}
+use hidden::Base;
+pub trait Visible: Base {}
+"""
+        with tempfile.TemporaryDirectory() as root:
+            make(root, {"core/src/lib.rt": source})
+            rows = library.survey(root)
+            self.assertEqual(library.silent_lines(rows), ["core::hidden::Base::tag: result"])
+            self.assertEqual(len(library.compare(rows, [])[0]), 1)
+
+    def test_types_reached_through_a_signature(self):
+        source = """
+mod inner {
+    pub struct Ticket;
+    impl Ticket { pub fn id(&self) -> u8 { 8 } }
+}
+"""
+        for signature, visible in [
+            ("pub fn take(t: inner::Ticket) {}", True),
+            ("pub fn take(t: inner::Ticket, n: u8) -> u8 { n }", True),
+            ("pub struct S { #[doc = \"the ticket\"] pub t: inner::Ticket }", True),
+            ("pub struct S(pub (inner::Ticket, u8));", True),
+            ("pub struct S(pub (crate::inner::Ticket, u8));", True),
+            ("pub struct S<F> where F: Fn(u8) { pub t: inner::Ticket, f: F }", True),
+            ("pub enum E { A, B { t: inner::Ticket } }", True),
+            ("pub enum E { A, B(inner::Ticket) }", True),
+            ("pub struct S { t: &inner::Ticket }", False),
+            ("pub struct S(pub(crate) inner::Ticket);", False),
+            ("pub struct S { pub(in crate) t: inner::Ticket }", False),
+            ("pub struct S(inner::Ticket);", False),
+            ("use inner::Ticket; pub fn take(Ticket: u8) {}", False),
+        ]:
+            with self.subTest(signature=signature), tempfile.TemporaryDirectory() as root:
+                make(root, {"core/src/lib.rt": source + signature})
+                silent = library.silent_lines(library.survey(root))
+                self.assertEqual("core::inner::Ticket::id: result" in silent, visible)
+
     def test_an_impl_is_silent_where_it_leaves_a_ghost_member_empty(self):
         silent = [path for path in self.lacks if " as " in path]
         self.assertEqual(silent, ["alloc::<Boxes as Iterator>::next", "core::iter::<Silent<T> as Iterator>::next"])
         self.assertEqual(self.lacks["core::iter::Iterator::size_hint"], ["result"])
         self.assertEqual(self.lacks["core::iter::Iterator::next"], [])
+
+    def test_grouping_cannot_hide_an_empty_ghost_or_discard_a_real_promise(self):
+        source = """
+pub trait Read {
+    ghost gives: { Self → ℕ → Self → Type 0 } = { (λ _ _ _. (Unit {0})) };
+    fn get(&mut self) -> u8
+        ensures { ((gives self.old result self.new) × (self.new ≡ self.old)) };
+}
+pub struct Missing;
+impl Read for Missing { fn get(&mut self) -> u8 { 0 } }
+pub struct Specified;
+impl Read for Specified {
+    ghost gives = { λ _ n _. n ≡ 1 };
+    fn get(&mut self) -> u8 { 1 }
+}
+"""
+        with tempfile.TemporaryDirectory() as root:
+            make(root, {"core/src/lib.rt": source})
+            rows = library.survey(root)
+            self.assertEqual(library.silent_lines(rows), ["core::<Missing as Read>::get: result"])
+            self.assertEqual(len(library.compare(rows, [])[0]), 1)
+
+    def test_a_default_with_one_real_factor_is_not_empty(self):
+        def empty(body):
+            return library.is_vacuous([word for word, _ in library.rt_tokens(body)])
+
+        self.assertTrue(empty("λ _. (⊤ × Unit {l})"))
+        self.assertFalse(empty("λ x. (Unit {l} × P x {l})"))
+
+    def test_only_the_empty_part_of_a_nested_product_is_ignored(self):
+        source = ITER.replace("next_gives self.old result self.new",
+                              "(result ≡ None) × ((next_gives self.old result self.new) × ⊤)")
+        with tempfile.TemporaryDirectory() as root:
+            make(root, {"core/src/lib.rt": source})
+            self.assertIn("core::<Silent<T> as Iterator>::next: self", library.silent_lines(library.survey(root)))
 
     def test_a_row_says_where_the_function_is(self):
         row = next(r for r in self.rows if r.name == "clear").as_dict()
@@ -259,6 +337,31 @@ class LibraryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             make(folder, {"core/src/lib.rt": "pub mod a;", "core/src/a.rt": "../../other/a.rt", "other/a.rt": "pub fn one() -> u8 { 1 }"})
             self.assertEqual([row.path for row in library.survey(folder)], ["core::a::one"])
+
+
+class Expansion(unittest.TestCase):
+    """Each `mod` declaration loads its file again: two on each level double the work with each level."""
+
+    def test_modules_that_double_on_each_level_are_refused(self):
+        files = {"core/src/lib.rt": '#[path = "l1.rt"]\nmod a;\n#[path = "l1.rt"]\nmod b;\n'}
+        for i in range(1, 9):
+            files["core/src/l%d.rt" % i] = '#[path = "l%d.rt"]\nmod a;\n#[path = "l%d.rt"]\nmod b;\n' % (i + 1, i + 1)
+        files["core/src/l9.rt"] = ""
+        with tempfile.TemporaryDirectory() as root:
+            make(root, files)
+            self.assertEqual(len(library.Library(root, ("core",)).modules), 1023)
+            with mock.patch.object(library, "MOST_MODULES", 100), self.assertRaisesRegex(ValueError, "more than 100 modules"):
+                library.Library(root, ("core",))
+            with mock.patch.object(library, "MOST_DEPTH", 4), self.assertRaisesRegex(ValueError, "deep"):
+                library.Library(root, ("core",))
+            with mock.patch.object(library, "MOST_CHARS", 1000), self.assertRaisesRegex(ValueError, "characters"):
+                library.Library(root, ("core",))
+
+    def test_a_module_that_declares_itself_ends(self):
+        with tempfile.TemporaryDirectory() as root:
+            make(root, {"core/src/lib.rt": '#[path = "lib.rt"]\nmod a;\n'})
+            with self.assertRaisesRegex(ValueError, "deep"):
+                library.Library(root, ("core",))
 
 
 if __name__ == "__main__":

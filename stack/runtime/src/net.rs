@@ -52,7 +52,7 @@ impl Future for Ready {
 impl Ready {
     fn forget(&mut self) {
         if let Some(key) = self.key.take() {
-            with_current(|core| core.reactor.borrow_mut().forget(key));
+            with_current(|core| core.reactor.borrow_mut().forget(self.fd, key));
         }
     }
 }
@@ -198,6 +198,11 @@ impl TcpStream {
         self.inner.peer_addr()
     }
 
+    /// As `set_nodelay` of `std`.
+    pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        self.inner.set_nodelay(nodelay)
+    }
+
     /// Reads what has arrived, waiting until something has; `Ok(0)` at
     /// the end of the stream.
     pub async fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -246,5 +251,18 @@ impl TcpStream {
     /// Shuts down reading, writing or both; does not block.
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         self.inner.shutdown(how)
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) struct TestSocket(pub(crate) std::os::unix::net::UnixStream);
+
+#[cfg(all(test, unix))]
+impl TestSocket {
+    pub(crate) async fn read(&self, bytes: &mut [u8]) -> io::Result<usize> {
+        retry(raw(&self.0), Interest::Read, || (&self.0).read(bytes)).await
+    }
+    pub(crate) async fn write(&self, bytes: &[u8]) -> io::Result<usize> {
+        retry(raw(&self.0), Interest::Write, || (&self.0).write(bytes)).await
     }
 }

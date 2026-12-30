@@ -3,16 +3,21 @@
 
 use crate::Files;
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::{self, ErrorKind};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::sync::Mutex;
 
-/// What each path held when it was first read (`None` if it wasn't there), as two 64-bit hashes and the length.
-static READ: Mutex<BTreeMap<String, Option<(u64, u64, usize)>>> = Mutex::new(BTreeMap::new());
+// Both start as `None`: the reference front end, which builds the first compiler, can't compute an empty map or
+// `Vec` for a static.
 
-/// A path that two reads saw differently.
-static CHANGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What the first read of each path gave: the bytes, `None` if there was no file, or `Err` if it failed otherwise.
+/// The bytes themselves are kept: they are compared many times faster than a digest of them is computed, and no
+/// other text passes for them.
+static READ: Mutex<Option<BTreeMap<String, Result<Option<Vec<u8>>, ()>>>> = Mutex::new(None);
+
+/// The paths that two reads saw differently.
+static CHANGED: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 /// The operating system's files. A proof knows nothing about what they hold.
 #[derive(Clone, Copy)]
@@ -32,26 +37,48 @@ impl Files for Disk {
     }
 }
 
+/// Reads the file like `Disk`, but gives `None` if it has more than `limit` bytes. It stops reading there, so it ends
+/// for a path like `/dev/zero` too.
+#[partial]
 #[unconfined]
-fn sums(bytes: &[u8]) -> (u64, u64, usize) {
-    // FNV-1a from two starting points: this catches an edit, and doesn't stand against a forger.
-    let (mut first, mut second) = (0xcbf2_9ce4_8422_2325_u64, 0x8422_2325_cbf2_9ce4_u64);
-    for byte in bytes {
-        first = (first ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
-        second = (second ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5);
+pub fn read_up_to(path: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let outcome = start_of(path, limit).map_err(simplify);
+    if matches!(&outcome, Ok(bytes) if bytes.len() > limit) {
+        return Ok(None);
     }
-    (first, second, bytes.len())
+    note(path, &outcome);
+    outcome.map(|bytes| Some(bytes))
+}
+
+#[partial]
+#[unconfined]
+fn start_of(path: &str, limit: usize) -> io::Result<Vec<u8>> {
+    let (mut file, mut bytes, mut part) = (File::open(path)?, Vec::new(), vec![0; 1 << 16]);
+    while bytes.len() <= limit {
+        let count = match file.read(&mut part) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            answer => answer?,
+        };
+        match part.get(..count) {
+            Some(read) if count > 0 => bytes.extend_from_slice(read),
+            _ => break,
+        }
+    }
+    Ok(bytes)
 }
 
 #[partial]
 #[unconfined]
 fn note(path: &str, outcome: &io::Result<Vec<u8>>) {
     let seen = match outcome {
-        Ok(bytes) => Some(sums(bytes)),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(_) => return,
+        Ok(bytes) => Ok(Some(bytes.clone())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        // Some callers take this as there being no file, so it counts if the path reads otherwise later.
+        Err(_) => Err(()),
     };
     let (mut all, mut changed) = (READ.lock(), CHANGED.lock());
+    let all = all.get_or_insert_with(|| BTreeMap::new());
+    let changed = changed.get_or_insert_with(|| Vec::new());
     match all.get(path) {
         Some(earlier) if *earlier != seen => changed.push(String::from(path)),
         Some(_) => {}
@@ -66,8 +93,12 @@ fn note(path: &str, outcome: &io::Result<Vec<u8>>) {
 #[unconfined]
 pub fn forget(path: &str) {
     let (mut all, mut changed) = (READ.lock(), CHANGED.lock());
-    all.remove(path);
-    changed.retain(|it| it.as_str() != path);
+    if let Some(all) = &mut *all {
+        all.remove(path);
+    }
+    if let Some(changed) = &mut *changed {
+        changed.retain(|it| it.as_str() != path);
+    }
 }
 
 /// What is another now than when it was read, or what two reads saw differently: the start of a message that goes
@@ -80,19 +111,25 @@ pub fn forget(path: &str) {
 #[unconfined]
 pub fn edited() -> Option<String> {
     let (all, changed) = (READ.lock(), CHANGED.lock());
-    if let Some(path) = changed.first() {
-        return Some(path.clone());
+    if let Some(changed) = &*changed {
+        if let Some(path) = changed.first() {
+            return Some(path.clone());
+        }
     }
+    let Some(all) = &*all else {
+        return None;
+    };
     for (path, seen) in all.iter() {
         if is_stream(path.as_str()) {
-            if seen.is_none() || !is_descriptor(path.as_str()) {
+            if !matches!(seen, Ok(Some(_))) || !is_descriptor(path.as_str()) {
                 return Some(format!("{path}, which is a pipe or a device now, may have"));
             }
         } else {
             let now = fs::read(path.as_str()).map_err(simplify);
             let same = match (&now, seen) {
-                (Ok(bytes), Some(sum)) => sums(bytes) == *sum,
-                (Err(error), None) => error.kind() == ErrorKind::NotFound,
+                (Ok(bytes), Ok(Some(kept))) => bytes == kept,
+                (Err(error), Ok(None)) => error.kind() == ErrorKind::NotFound,
+                (Err(error), Err(())) => error.kind() != ErrorKind::NotFound,
                 // A file that can't be read now, as a folder or by its mode, was another one then.
                 _ => false,
             };

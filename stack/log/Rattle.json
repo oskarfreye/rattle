@@ -1,0 +1,15 @@
+{
+  "name": "log",
+  "version": "0.1.0",
+  "crates": {
+    "log": {"path": ".", "deps": ["std", "http", "json", "server", "datetime"]}
+  },
+  "packages": {
+    "http": {"version": "0.1.0", "path": "../http"},
+    "json": {"version": "0.1.0", "path": "../json"},
+    "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
+    "http2": {"version": "0.1.0", "path": "../http2"},
+    "runtime": {"version": "0.1.0", "path": "../runtime"}
+  }
+}

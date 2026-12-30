@@ -251,6 +251,10 @@ impl<'a, 'm, 'c> Writer<'a, 'm, 'c> {
         self.registers.fresh(class)
     }
 
+    pub fn fresh_half(&mut self) -> Register {
+        self.registers.fresh_half()
+    }
+
     /// `None` for a type whose values say nothing.
     pub fn class(&self, ty: Ty) -> Result<Option<Class>, String> {
         let class = match ty {
@@ -394,22 +398,41 @@ impl<'a, 'm, 'c> Writer<'a, 'm, 'c> {
         byte
     }
 
-    /// Loads a value. `space` is empty for a generic address.
-    pub fn load(&mut self, space: &str, class: Class, to: &str, address: &str) {
+    /// Formats a PTX memory operand `[base+offset]` when `offset` fits a signed 32-bit immediate,
+    /// or materializes `add.u64` otherwise.
+    pub fn mem_operand(&mut self, base: &str, offset: i64) -> String {
+        if offset == 0 {
+            return format!("[{base}]");
+        }
+        if base.starts_with('%') && offset >= i32::MIN as i64 && offset <= i32::MAX as i64 {
+            return format!("[{base}+{offset}]");
+        }
+        let address = self.sum(base, &crate::constant(Class::Pointer, offset as u64));
+        format!("[{address}]")
+    }
+
+    /// Loads a value from a formatted memory operand `[...]`. `space` is empty for a generic address.
+    pub fn load_mem(&mut self, space: &str, class: Class, to: &str, operand: &str) {
         let ty = class.memory_type();
         match class {
             Class::Bool => {
                 let byte = self.fresh(Class::Int(IntTy::U8));
-                self.instruction(&format!("ld{space}.{ty} {byte}, [{address}]"));
+                self.instruction(&format!("ld{space}.{ty} {byte}, {operand}"));
                 self.instruction(&format!("setp.ne.u32 {to}, {byte}, 0"));
             }
-            _ => self.instruction(&format!("ld{space}.{ty} {to}, [{address}]")),
+            _ => self.instruction(&format!("ld{space}.{ty} {to}, {operand}")),
         }
     }
 
+    /// Loads a value. `space` is empty for a generic address.
+    pub fn load(&mut self, space: &str, class: Class, to: &str, address: &str) {
+        self.load_mem(space, class, to, &format!("[{address}]"));
+    }
+
     pub fn load_place(&mut self, to: Register, class: Class, place: Place<'_>) -> Result<(), String> {
-        let (address, _) = self.accessed(place)?;
-        self.load("", class, &format!("{to}"), &address);
+        let (base, offset, _) = self.accessed(place)?;
+        let mem = self.mem_operand(&base, offset);
+        self.load_mem("", class, &format!("{to}"), &mem);
         Ok(())
     }
 
@@ -417,16 +440,17 @@ impl<'a, 'm, 'c> Writer<'a, 'm, 'c> {
         if !self.is_something(value)? {
             return Ok(());
         }
-        let (address, class) = self.accessed(place)?;
+        let (base, offset, class) = self.accessed(place)?;
         let value = self.value(value)?;
         let value = self.passed(value);
-        self.instruction(&format!("st.{} [{address}], {value}", class.memory_type()));
+        let mem = self.mem_operand(&base, offset);
+        self.instruction(&format!("st.{} {mem}, {value}", class.memory_type()));
         Ok(())
     }
 
-    /// The address and class of a place that a kernel reads or writes.
-    fn accessed(&mut self, place: Place<'_>) -> Result<(String, Class), String> {
-        let (address, shape, may_be_unaligned) = self.address(place)?;
+    /// The base address, constant byte offset, and class of a place that a kernel reads or writes.
+    fn accessed(&mut self, place: Place<'_>) -> Result<(String, i64, Class), String> {
+        let (base, offset, shape, may_be_unaligned) = self.address_with_offset(place)?;
         let Kind::Scalar(ty) = self.layouts.kind(shape) else {
             return Err(String::from("it reads or writes a whole struct or array at once"));
         };
@@ -434,49 +458,80 @@ impl<'a, 'm, 'c> Writer<'a, 'm, 'c> {
         if may_be_unaligned && class.size() > 1 {
             return Err(String::from("it reads or writes through a pointer that may be unaligned"));
         }
-        Ok((address, class))
+        Ok((base, offset, class))
     }
 
-    /// Where a place is, what is there, and whether its address may be of a lower alignment.
-    pub fn address(&mut self, place: Place<'_>) -> Result<(String, ShapeId, bool), String> {
+    /// Where a place is as `(base, constant_offset)`, what is there, and whether its address may have lower alignment.
+    pub fn address_with_offset(&mut self, place: Place<'_>) -> Result<(String, i64, ShapeId, bool), String> {
         let unknown = || String::from("it has a type of unknown size");
         let mut shape = self.layouts.shape(place.ty).ok_or_else(unknown)?;
-        let mut address = self.value(place.pointer)?.text;
+        let mut base = self.value(place.pointer)?.text;
+        let mut offset: i64 = 0;
         let mut may_be_unaligned = false;
         for projection in place.projections {
-            let bytes = match projection {
+            match projection {
                 Projection::Further(count) => {
                     let size = self.layouts.layout(shape).size();
-                    self.times(count, size)?
+                    if let Operand::Constant(_, value) = count {
+                        offset = offset.wrapping_add(value.wrapping_mul(size) as i64);
+                    } else {
+                        let bytes = self.times(count, size)?;
+                        base = self.sum(&base, &bytes);
+                    }
                 }
                 Projection::Element(index) => {
                     shape = self.layouts.element(shape).ok_or_else(unknown)?;
                     let size = self.layouts.layout(shape).size();
-                    self.times(index, size)?
+                    if let Operand::Constant(_, value) = index {
+                        offset = offset.wrapping_add(value.wrapping_mul(size) as i64);
+                    } else {
+                        let bytes = self.times(index, size)?;
+                        base = self.sum(&base, &bytes);
+                    }
                 }
                 Projection::Field(variant, index) => {
                     let of_struct = self.layouts.find_shape(shape).ok_or_else(unknown)?;
-                    let offset = of_struct.offset(variant, index as u64).ok_or_else(unknown)?;
+                    let field_offset = of_struct.offset(variant, index as u64).ok_or_else(unknown)?;
                     shape = self.layouts.field(shape, variant, index as u64).ok_or_else(unknown)?;
-                    crate::constant(Class::Pointer, offset)
+                    offset = offset.wrapping_add(field_offset as i64);
                 }
                 Projection::Unaligned => {
                     may_be_unaligned = true;
-                    continue;
                 }
-            };
-            address = self.sum(&address, &bytes);
+            }
         }
+        Ok((base, offset, shape, may_be_unaligned))
+    }
+
+    /// Where a place is as a single address value, what is there, and whether its address may be of a lower alignment.
+    pub fn address(&mut self, place: Place<'_>) -> Result<(String, ShapeId, bool), String> {
+        let (base, offset, shape, may_be_unaligned) = self.address_with_offset(place)?;
+        let address = if offset == 0 {
+            base
+        } else {
+            self.sum(&base, &crate::constant(Class::Pointer, offset as u64))
+        };
         Ok((address, shape, may_be_unaligned))
     }
 
     /// So many times this size.
     fn times(&mut self, count: Operand, size: u64) -> Result<String, String> {
+        if size == 0 {
+            return Ok(String::from("0"));
+        }
         if let Operand::Constant(_, count) = count {
             return Ok(crate::constant(Class::Pointer, count.wrapping_mul(size)));
         }
-        let (count, bytes) = (self.value(count)?, self.fresh(Class::Pointer));
-        self.instruction(&format!("mul.lo.u64 {bytes}, {}, {size}", count.text));
+        let count = self.value(count)?;
+        if size == 1 {
+            return Ok(count.text);
+        }
+        let bytes = self.fresh(Class::Pointer);
+        if size.is_power_of_two() {
+            self.instruction(&format!("shl.b64 {bytes}, {}, {}", count.text, size.trailing_zeros()));
+        } else {
+            self.instruction(&format!("mul.lo.u64 {bytes}, {}, {size}", count.text));
+        }
         Ok(format!("{bytes}"))
     }
 

@@ -1,0 +1,23 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: the digits are never turned round, so they come out backwards.
+#[total]
+pub fn digits(n: u32) -> Vec<u8>
+    ensures spells { specs.read 0 result ≡ n }
+    ensures small { (i d : ℕ) → get_elem? result i ≡ Some d → d < 10 }
+    ensures nonempty { result ≢ [] }
+    ensures no_leading_zero { 0 < n → get_elem? result 0 ≢ Some 0 }
+    ensures zero { n ≡ 0 → result ≡ [ 0 ] }
+{
+    let mut rest = n;
+    let mut digits = Vec::new();
+    while rest >= 10 {
+        digits.push((rest % 10) as u8);
+        rest /= 10;
+    }
+    digits.push(rest as u8);
+    digits
+}

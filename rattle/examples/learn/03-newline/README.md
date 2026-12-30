@@ -13,7 +13,7 @@
 $ cargo rattle prove
 error: `first_newline` has goals that its tactic doesn't prove
     goal loop-i-preserved, line 11 : first_newline.loop-i…
-error: the theorem of `newline` failed, so nothing is proved
+error: the proof of `newline` failed, so nothing is proved
 ```
 
 **Exercise.** Make the byte a parameter: `first_byte(data, needle)`.

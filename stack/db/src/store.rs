@@ -25,9 +25,14 @@
 //! the `Database` forgets them too, unless a COMMIT has put them into the file
 //! and could not make them durable: only ROLLBACK takes them out again then.
 //!
-//! A new database file is for its owner alone (mode 0600 on Unix). A commit
-//! gives the new file the permissions of the old one, so they can be
-//! widened or narrowed with `chmod` and stay that way.
+//! A path that is a link stands for the file behind it, as it was when the
+//! `Database` was opened: commits write that file and leave the link.
+//!
+//! A new database file is for its owner alone (mode 0600 on Unix). A commit by
+//! root keeps the owner; anyone else who commits becomes the owner. A commit
+//! gives the new file the permissions and the group of the old one, so they
+//! can be changed with `chmod` and `chgrp` and stay that way; it fails where
+//! the group may read the file and can't be given to the new one.
 //!
 //! One process at a time: two that open the same file each keep their own
 //! copy, and the last commit wins.
@@ -56,26 +61,62 @@ pub struct Database {
     unsettled: bool,
 }
 
-/// Makes an empty file at `path`, for its owner alone, or empties the one that a crash left there. Anything else
-/// in its place is removed first: a link would lead the writes to another file, and so would a second name of one.
+/// `path` with the links at its end followed, to the file that they stand for, whether it is there or not. A new
+/// file is put beside that one and renamed over it: renamed over a link, it would take the link's place, and the file
+/// behind the link would be written no more.
+fn follow_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..40 {
+        // Through the system first: `read_link` alone would get around what it refuses to follow (Linux's
+        // `protected_symlinks`: another user's link in a shared folder such as /tmp).
+        match fs::metadata(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        if !fs::symlink_metadata(&path).is_ok_and(|there| there.file_type().is_symlink()) {
+            return Ok(path);
+        }
+        let to = fs::read_link(&path)?;
+        path = match path.parent() {
+            Some(folder) => folder.join(to),
+            None => to,
+        };
+    }
+    Err(std::io::Error::other("too many links, one behind the other"))
+}
+
+/// Makes a new file at `path`, for its owner alone. Whatever is there (what a crash left, a link, a file that
+/// somebody else made and may still hold open) is removed, never opened; and if something is put there between the
+/// two steps, this fails (`create_new` follows no link and takes no file that is there).
 fn create_private(path: &Path) -> std::io::Result<fs::File> {
-    if fs::symlink_metadata(path).is_ok_and(|there| !is_plain(&there)) {
-        fs::remove_file(path)?;
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)
 }
 
-/// Whether this is a file with one name.
-fn is_plain(there: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::nlink(there) != 1 {
-        return false;
+/// Gives `new` the group of the file it takes the place of, so that the group's permissions open it to the same
+/// people. Where they give the group nothing, a group that can't be given is left.
+#[cfg(unix)]
+fn keep_group(new: &fs::File, old: &fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // The owner too, where this user may give a file away (root): else one run by root takes the file from the
+    // user it serves. Anyone else becomes the owner of what they write.
+    if new.metadata()?.uid() != old.uid() {
+        let _ = std::os::unix::fs::fchown(new, Some(old.uid()), None);
     }
-    there.is_file()
+    if new.metadata()?.gid() != old.gid() {
+        let given = std::os::unix::fs::fchown(new, None, Some(old.gid()));
+        if old.mode() & 0o070 != 0 {
+            given?;
+        }
+    }
+    Ok(())
 }
 
 impl Database {
@@ -83,6 +124,8 @@ impl Database {
     /// file yet (nothing is written until the first commit). A file that
     /// can't be read whole is refused.
     pub fn open(path: &Path) -> Result<Database, String> {
+        // Once: the file that is read is the file that every commit writes.
+        let path = &follow_links(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let tables = match fs::read(path) {
             Ok(bytes) => file::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Tables::new(),
@@ -138,10 +181,16 @@ impl Database {
                     return engine::run(working, &statement, params);
                 }
                 if !engine::writes(&statement) {
-                    return engine::run(&mut self.tables.clone(), &statement, params);
+                    return engine::read(&self.tables, &statement, params);
                 }
                 let mut next = self.tables.clone();
-                let output = engine::run(&mut next, &statement, params)?;
+                let (output, changed) = engine::run_changed(&mut next, &statement, params)?;
+                // A statement that left every table as it was has nothing to write, and learning that by comparing
+                // the two would read every table whole: the engine has said it already. So the comparison below is
+                // for a statement that changed something, and for a file that may not hold what this handle holds.
+                if !changed && !self.unsettled {
+                    return Ok(output);
+                }
                 if next != self.tables || self.unsettled {
                     Self::save(&self.path, &next, &mut self.unsettled)?;
                     self.tables = next;
@@ -171,7 +220,11 @@ impl Database {
         let partial = PathBuf::from(partial);
         let mut out = create_private(&partial).map_err(shown)?;
         match fs::metadata(path) {
-            Ok(old) => out.set_permissions(old.permissions()).map_err(shown)?,
+            Ok(old) => {
+                #[cfg(unix)]
+                keep_group(&out, &old).map_err(shown)?;
+                out.set_permissions(old.permissions()).map_err(shown)?;
+            }
             // What a crash left may have been made for others too.
             #[cfg(unix)]
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

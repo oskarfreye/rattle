@@ -11,9 +11,13 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 R, label, B = sys.argv[1:4]
 env = dict(os.environ)
 env.update(a.split("=", 1) for a in sys.argv[4:])
+refuse_links(R)
 dirs = [
     os.path.join(R, d)
     for d in sorted(os.listdir(R))

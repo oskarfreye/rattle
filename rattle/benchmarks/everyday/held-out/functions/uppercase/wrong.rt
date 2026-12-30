@@ -1,0 +1,18 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: `<` in place of `<=`, so `z` stays small.
+#[total]
+pub fn uppercase(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.uppercased text.now }
+{
+    let mut upper = Vec::new();
+    for &byte in text {
+        if byte >= b'a' && byte < b'z' {
+            upper.push(byte - 32);
+        } else {
+            upper.push(byte);
+        }
+    }
+    upper
+}

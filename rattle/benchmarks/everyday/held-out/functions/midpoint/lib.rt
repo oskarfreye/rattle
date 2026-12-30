@@ -1,0 +1,13 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// The number halfway between two, rounded down.
+///
+/// The contract in words: the caller gives `low` not above `high`. The answer is half of their sum, rounded down, also where the sum doesn't fit in 32 bits.
+#[total]
+pub fn midpoint(low: u32, high: u32) -> u32
+    requires { low ≤ high }
+    ensures { result ≡ (low + high) / 2 }
+{
+    low + (high - low) / 2
+}

@@ -304,3 +304,12 @@ fn a_fixed_block_costs_no_new_tables() {
     let blocks = (0..3).map(|_| time(&empty, 0)).min().unwrap();
     assert!(blocks < fair * 8, "{blocks:?} for empty blocks, {fair:?} for zeros");
 }
+
+#[test]
+fn every_short_length_round_trips_on_both_sides_of_the_direct_search() {
+    let words = b"tea, green tea and loose tea; ";
+    for len in 0..600 {
+        let data: Vec<u8> = words.iter().cycle().take(len).copied().collect();
+        assert_eq!(crate::inflate(&crate::deflate(&data), 1 << 20).unwrap(), data, "{len}");
+    }
+}

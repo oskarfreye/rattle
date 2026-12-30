@@ -25,6 +25,8 @@ holds "$W/sieve/z-out.txt" '^by kind of disagree \[\]$' "the sieve disagrees"
 [[ "$(grep -c '^PLANT.*rejected' "$W/sieve/z-out.txt")" -eq 9 ]] || say_red "the sieve missed a planted fault"
 sets=a7; python3 "$T/law1/gen7.py" "$W/law1/a7" > /dev/null || say_red "Law 1: the generator failed"
 if [[ -n "$YARD" ]]; then
+  # (the copy would keep a link, and a report written beside the set's text would follow it out of $W)
+  [[ -z "$(find "$YARD/" -mindepth 1 -type l -print -quit)" ]] || { echo "MATCH-LAWS RED: the yard holds a symbolic link"; exit 1; }
   cp -r "$YARD"/* "$W/law1/" || say_red "Law 1: the yard could not be copied"
   for s in "$YARD"/*/; do sets="$sets $(basename "$s")"; done
 fi

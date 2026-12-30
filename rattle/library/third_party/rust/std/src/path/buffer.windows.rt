@@ -263,6 +263,8 @@ impl FromStr for PathBuf {
 impl<'a> DerefUnsized<'a> for PathBuf {
     type Ref = RefPath<'a>;
 
+    ghost lends = { λ it lent. lent.bytes.now ≡ it.bytes };
+
     #[inline]
     fn deref(&'a self) -> RefPath<'a> {
         self.as_path()

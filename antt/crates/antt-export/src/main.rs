@@ -7,6 +7,8 @@
 //! written unless every file, or every module of the library, was admitted in full.
 #![forbid(unsafe_code)]
 
+mod publish;
+
 use antt_elab::ast::ImplicitBinder;
 use antt_elab::elab::Table;
 use antt_elab::session::kernel::Decides;
@@ -16,6 +18,7 @@ use antt_terms::globals::{DefBody, ItemRef};
 use antt_terms::store::Limits;
 use antt_terms::syntax::{ConRef, SortRef};
 use antt_text::copy::Referent;
+use publish::Folder;
 use std::process::ExitCode;
 
 #[global_allocator]
@@ -48,7 +51,7 @@ fn of_core_files(files: &[String], limits: Limits) -> Result<Made, Failed> {
     let session = antt_elab::session::kernel::core_session_over(globals, natives);
     let mut session = session.map_err(|why| (2, why))?;
     for file in files {
-        let text = std::fs::read_to_string(file).map_err(|e| (2, format!("{file}: {e}")))?;
+        let text = antt_elab::input::text(file).map_err(|e| (2, format!("{file}: {e}")))?;
         (session.load(&text)).map_err(|e| {
             use antt_text::FrontErrorKind::{Kernel, ResourceLimit};
             let at_a_limit = matches!(
@@ -268,8 +271,14 @@ fn signature_marks(g: &Globals, table: &Table, item: ItemRef) -> Vec<u8> {
     if any { out } else { Vec::new() }
 }
 
-/// OUT, the step limit, the files, and whether `--natives` and `--part` are given.
-type Asked = (String, Option<u64>, Vec<String>, [bool; 2]);
+/// OUT, its folder and its name there, the step limit, the files, and whether `--natives` and `--part` are given.
+type Asked = (
+    String,
+    (Folder, String),
+    Option<u64>,
+    Vec<String>,
+    [bool; 2],
+);
 
 /// What the command line asks for, or what is wrong with it.
 fn arguments(args: Vec<String>) -> Result<Asked, String> {
@@ -327,9 +336,13 @@ fn arguments(args: Vec<String>) -> Result<Asked, String> {
     if natives && !std::path::Path::new(&files[0]).is_dir() && !names_a_project_file(&files[0]) {
         return Err("--natives goes with a library's source root".into());
     }
-    if out.ends_with('/') {
+    // (what OUT names in its folder; `a/.` and `a/..` end in no name of a file)
+    let name = (std::path::Path::new(&out).file_name())
+        .and_then(|n| n.to_str())
+        .filter(|n| out.ends_with(n));
+    let Some(name) = name.map(String::from) else {
         return Err(format!("{out} names a directory: OUT is a file"));
-    }
+    };
     let directory = std::path::Path::new(&out)
         .parent()
         .filter(|d| !d.as_os_str().is_empty());
@@ -339,6 +352,9 @@ fn arguments(args: Vec<String>) -> Result<Asked, String> {
             d.display()
         ));
     }
+    // (remembered before the check, which may take a while: [`publish`])
+    let folder = Folder::of(directory.unwrap_or(std::path::Path::new(".")))
+        .map_err(|e| format!("{out} cannot be written: {e}"))?;
     if names_a_project_file(&out) {
         return Err(format!(
             "{out} is a project file's name, and antt would read it as one: give another OUT"
@@ -346,11 +362,11 @@ fn arguments(args: Vec<String>) -> Result<Asked, String> {
     }
     if let Some(why) = [out.clone(), partial(&out)]
         .iter()
-        .find_map(|w| in_the_way(w, &out))
+        .find_map(|w| in_the_way(std::path::Path::new(w), w, &out))
     {
         return Err(why);
     }
-    Ok((out, steps, files, [natives, part]))
+    Ok((out, (folder, name), steps, files, [natives, part]))
 }
 
 /// Whether `path` is spelled as a project file is.
@@ -376,15 +392,15 @@ fn is_under(written: &str, dir: &str) -> bool {
     }
 }
 
-/// Why `written` (OUT, or OUT.partial) may not be written, if something stands there that does not look
+/// Why `written` (OUT, or OUT.partial), which is looked at as `at`, may not be written, if something stands there that does not look
 /// like this command's work. THE COMMAND REPLACES NOTHING BUT ITS OWN OUTPUT: a name has to be free,
 /// or that of a regular file that begins as an export does. Nothing that antt takes as a source
 /// begins so: it refuses the first byte in a text, and takes nothing from a file that is no text.
 /// So the command cannot write over a source, by whatever road it comes to read it, nor through a
 /// symbolic link, nor over anything else of the user's.
-fn in_the_way(written: &str, out: &str) -> Option<String> {
+fn in_the_way(at: &std::path::Path, written: &str, out: &str) -> Option<String> {
     use std::io::Read;
-    let meta = match std::fs::symlink_metadata(written) {
+    let meta = match std::fs::symlink_metadata(at) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => return Some(format!("{written}: {e}")),
@@ -393,7 +409,7 @@ fn in_the_way(written: &str, out: &str) -> Option<String> {
     let begins = b"\0\0\0\0\0\0\0antt stored items ";
     let mut first = Vec::new();
     let ours = meta.file_type().is_file()
-        && std::fs::File::open(written)
+        && std::fs::File::open(at)
             .and_then(|f| f.take(1 + begins.len() as u64).read_to_end(&mut first))
             .is_ok()
         && matches!(first.split_first(), Some((19 | 27, rest)) if rest == begins);
@@ -444,7 +460,7 @@ fn run() -> ExitCode {
         .map(|w| w.into_string().ok())
         .collect();
     let asked = words.ok_or("a word of the command line is not UTF-8".to_string());
-    let (out, steps, files, [natives, part]) = match asked.and_then(arguments) {
+    let (out, (folder, name), steps, files, [natives, part]) = match asked.and_then(arguments) {
         Ok(asked) => asked,
         Err(why) => {
             eprintln!("antt-export: {why}\n{USAGE}");
@@ -510,38 +526,13 @@ fn run() -> ExitCode {
             }
             false => antt_export::file::write_under::<Decides>(&g, &header),
         };
-        // whole or not at all: written to OUT.partial, which is then moved onto OUT. (What bears
-        // either name is this command's own, or nothing: [`in_the_way`]. An older OUT.partial is
-        // removed and the file made anew)
-        let beside = partial(&out);
-        // (looked at again: the check may have taken a while, and something may stand there now)
-        if let Some(why) = [&out, &beside].iter().find_map(|w| in_the_way(w, &out)) {
+        // (from here on a relative path may mean something else: [`Folder::enter`])
+        let held = match folder.enter() {
+            Ok(held) => held,
+            Err(why) => return fail(2, format!("{out} is not written: {why}")),
+        };
+        if let Err(why) = publish::put(&held, &name, &out, &bytes) {
             return fail(2, why);
-        }
-        match std::fs::remove_file(&beside) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                let why = format!("the export is written to {beside}, then moved onto {out}");
-                return fail(2, format!("{why}; {beside} cannot be cleared for it: {e}"));
-            }
-            _ => {}
-        }
-        let anew = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&beside);
-        if let Err(e) = anew.and_then(|mut f| std::io::Write::write_all(&mut f, &bytes)) {
-            // (what someone else has just made there is not this command's to remove)
-            if e.kind() != std::io::ErrorKind::AlreadyExists {
-                let _ = std::fs::remove_file(&beside);
-            }
-            return fail(
-                2,
-                format!("{beside}, which would then be moved onto {out}: {e}"),
-            );
-        }
-        if let Err(e) = std::fs::rename(&beside, &out) {
-            let _ = std::fs::remove_file(&beside);
-            return fail(2, format!("{out}: {e}"));
         }
         println!(
             "antt-export: {out}: {} items, {} bytes; the kernel's trust report is {}",

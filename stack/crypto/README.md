@@ -1,16 +1,16 @@
 # rattle-crypto
 
-SHA-2 (256, 384, 512), HMAC with each of the three, SHA-1 and HMAC-SHA-1 (for one-time codes only), RSA and P-384 signature verification, HKDF, PBKDF2, ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM, X25519, ECDSA P-256,
+SHA-2 (256, 384, 512), HMAC with each of the three, SHA-1 and HMAC-SHA-1 (for one-time codes only), RSA and P-384 signature verification, HKDF, PBKDF2, ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM, X25519, ML-KEM-768, SHA-3 and SHAKE, ECDSA P-256,
 random bytes from the operating system and constant-time compare for Rattle.
 
 ## Read this first
 
-This is plain Rust, **tested**, and only these parts are **proved**: SHA-256, SHA-384, SHA-512, then
+This is plain Rust, **tested**, and only these parts are **proved**: the Montgomery arithmetic under P-256 (see [The Montgomery arithmetic of P-256 is proved](#the-montgomery-arithmetic-of-p-256-is-proved)), SHA-256, SHA-384, SHA-512, then
 HMAC-SHA-256 on top of SHA-256, HKDF-SHA-256 and PBKDF2-HMAC-SHA-256 on top of that HMAC, the ChaCha20 cipher, Poly1305, the
-ChaCha20-Poly1305 AEAD with the constant-time compare that join the last two, and AES-128-GCM and AES-256-GCM (see [SHA-256 is proved](#sha-256-is-proved),
+ChaCha20-Poly1305 AEAD with the constant-time compare that join the last two, AES-128-GCM and AES-256-GCM, and X25519 (see [SHA-256 is proved](#sha-256-is-proved),
 [SHA-512 and SHA-384 are proved](#sha-512-and-sha-384-are-proved), [HMAC-SHA-256 is proved](#hmac-sha-256-is-proved),
 [HKDF-SHA-256 is proved](#hkdf-sha-256-is-proved), [PBKDF2-HMAC-SHA-256 is proved](#pbkdf2-hmac-sha-256-is-proved),
-[ChaCha20 is proved](#chacha20-is-proved), [Poly1305 is proved](#poly1305-is-proved) and
+[ChaCha20 is proved](#chacha20-is-proved), [Poly1305 is proved](#poly1305-is-proved), [X25519 is proved](#x25519-is-proved) and
 [ChaCha20-Poly1305 is proved](#chacha20-poly1305-is-proved), whose last points are about AES-GCM), and, in `stack/tls`, the key
 schedule of TLS 1.3 and the sealing and opening of a record with ChaCha20-Poly1305 (see
 [The TLS 1.3 key schedule is proved](#the-tls-13-key-schedule-is-proved)). Each section says what the contracts promise, and
@@ -180,14 +180,19 @@ RFC 2104 with SHA-256, on top of the proved SHA-256 above. It is a crate of its 
 
 | Function | What Rattle proves |
 |---|---|
-| `HmacSha256::new(key)` | The MAC holds `key` and the empty message: its SHA-256 hasher has read K0 ⊕ ipad, and it keeps K0 ⊕ opad |
+| `HmacSha256::new(key)` | The MAC holds `key` and the empty message: its inner SHA-256 hasher has read K0 ⊕ ipad, and its outer one K0 ⊕ opad |
 | `HmacSha256::update(data)` | If the MAC held `key` and a message `m`, it now holds `key` and `m ++ data` |
 | `HmacSha256::finish()` | If the MAC holds `key` and `m`, the result is `specs.hmac key m`, the HMAC of FIPS 198-1 |
 | `hmac_sha256(key, msg)` | `result ≡ specs.hmac key msg` |
 
 "Holds" is `specs.Holds` in `hmac/specs/Lib.antt`: the inner hasher holds (K0 ⊕ ipad) || m, in the sense
-of the SHA-256 `Holds`, and the outer pad is K0 ⊕ opad. So `new`, any number of `update` calls, then
+of the SHA-256 `Holds`, and the outer hasher holds K0 ⊕ opad. So `new`, any number of `update` calls, then
 `finish` give the HMAC of the pieces put together, however the message was cut.
+
+`HmacSha256` has a type invariant, `specs.Block`: whatever its key, its outer hasher has read exactly one
+block of 64 bytes. `new` makes it, `update` keeps it, and `finish` needs it to know that the outer hasher
+can still read the 32 bytes of the inner hash, so that `finish` ends and panics only past 2^125 bytes of
+message, as before the outer hasher was kept.
 
 Check the proof with:
 
@@ -415,6 +420,47 @@ time, and trusts both compilers):
   calls it where 2.8 says is the proof of the AEAD.
 - **One key, one message** is the caller's rule; nothing here can check it. The one-time key is not wiped.
 
+## X25519 is proved
+
+Rattle proves that `x25519(k, u)` is the function X25519 of RFC 7748, section 5, for every scalar and every
+u-coordinate of 32 bytes. It is a crate of its own, `x25519/`, which uses only Rattle's `std`:
+
+- `x25519/specs/Lib.antt`: section 5 in AnTT, over natural numbers with no bound, with the names of the RFC's
+  pseudo-code: the clamped scalar, the top bit of `u` dropped, the field operations mod p = 2^255 - 19, the swap,
+  the 255 turns of the ladder, x_2 * z_2^(p-2) and the encoding. It is meant to be read beside the RFC.
+  `x25519/specs/Vectors.antt` computes the test vectors of section 5.2 (the two single cases and one iteration) and
+  of section 6.1 from it, or the specification does not check.
+- `x25519/src/x25519.rt`: the code of `src/x25519.rs` (its constants, the field functions, the ladder and
+  `x25519`), with contracts. `src/x25519.rs` has the same text without the contracts between its marks
+  `BEGIN x25519/src/x25519.rt` and `END x25519/src/x25519.rt`, and its test `x25519::proved` fails if the two
+  differ by anything but the contracts and the header. Change both together.
+- `x25519/proofs/`: the proofs of the contracts.
+
+| Function (all private) | What Rattle proves |
+|---|---|
+| `from_bytes(b)` | The value of the limbs is the bytes, read little-endian, mod 2^255 |
+| `add`, `sub`, `mul`, `square`, `mul_small` | The result is the sum, difference, product, square or small multiple mod p, and its limbs are small enough for the next operation |
+| `invert(z)` | The result is z^(p-2) mod p |
+| `freeze`, `to_bytes` | The one number below p with the same value mod p, and its 32 bytes, little-endian |
+| `cswap(bit, a, b)` | `(a, b)` for bit 0 and `(b, a)` for bit 1 |
+| `ladder_step` | The new x_2, z_2, x_3, z_3 are those of the RFC's loop body |
+| `x25519(k, u)` | `result ≡ specs.x25519 k u` |
+
+All of them are `#[total]`: they end and never panic, and no sum or product overflows.
+
+Check the proof with:
+
+    cd stack/crypto && bazel build //:x25519
+
+What the proof does not say, beyond what the SHA-256 proof leaves out:
+
+- **Nothing about the curve.** RFC 7748 defines X25519 by the ladder, and the specification follows it. That the
+  ladder computes a scalar multiple of a point on Curve25519, and so that both sides of a key exchange get the
+  same secret, is not proved.
+- **Nothing about time.** The source has no branch and no index that depends on a secret; no proof says so, and
+  none says what the compiler makes of it.
+- **`public_key`, `shared_secret` and the zero check** are outside the marks: tested, not proved.
+
 ## ChaCha20-Poly1305 is proved
 
 Rattle proves that `seal`, `open` and their `_in_place` variants compute the AEAD of RFC 8439, section 2.8, over
@@ -440,8 +486,8 @@ It is a crate of its own, `aead/`, with two modules, `ct` and `aead`. It uses th
 | `ct::eq(a, b)` | `true` exactly when `a` and `b` are the same list |
 | `poly1305_key(key, nonce)` | The first 32 bytes of `specs.block key 0 nonce` |
 | `tag(key, nonce, aad, ciphertext)` (private) | `specs.mac key nonce aad ciphertext`: Poly1305 of the string of 2.8 under the one-time key, for any lengths |
-| `seal_in_place(key, nonce, aad, buf)` | Above 2^38 − 64 bytes, an error and `buf` as it was. Otherwise `Ok`, and `buf` is `specs.sealed key nonce aad buf.old`: the ciphertext and then the tag |
-| `seal(key, nonce, aad, plaintext)` | The same, as a new vector |
+| `seal_in_place(key, nonce, aad, buf)` | Above 2^38 − 64 bytes, `TooLong` and `buf` as it was. Otherwise `Ok`, and `buf` is `specs.sealed key nonce aad buf.old`: the ciphertext and then the tag |
+| `seal(key, nonce, aad, plaintext)` | Above 2^38 − 64 bytes, `TooLong`. Otherwise the ciphertext and tag in a new vector |
 | `open_in_place(key, nonce, aad, buf)` | Fewer than 16 bytes, or a text above the limit, or a tag that is not `specs.mac` of the ciphertext: an error and `buf` as it was. Otherwise `Ok`, and `buf` is the plaintext, `specs.crypt` of the ciphertext |
 | `open(key, nonce, aad, sealed)` | The same, as a new vector |
 
@@ -476,7 +522,7 @@ What the proof does not say, beyond what the SHA-256, ChaCha20 and Poly1305 proo
   - **`Gcm` has to stay private.** `BlockCipher` is `pub` so that the `aes` crate can implement it. The theorems of `Gcm` hold for any type that keeps the contract of the trait, and nothing stops another crate from writing a type that does not; that cannot reach `Gcm` only because `Gcm` and its methods are `pub(crate)` in `gcm.rs` (they are `pub` in the Rattle text, for the crate `aesgcm`, and the test that compares the two texts reads `pub(crate)` as `pub`) and `Aes128Gcm` and `Aes256Gcm` hold it in a private field.
 
   It is also slow, about a tenth of ChaCha20-Poly1305 ([Speed](#speed-1) has the numbers). That is the price of constant time without the processor's own AES instructions.
-- **What has no crate with a `BUILD.bazel` of its own** (X25519, RSA, the curves, SHA-1) is not proved. The TLS 1.3 key schedule and record layer are, in the next section.
+- **What has no crate with a `BUILD.bazel` of its own** (RSA, the curves, SHA-1) is not proved. The TLS 1.3 key schedule and record layer are, in the next section.
 
 ## The TLS 1.3 key schedule is proved
 
@@ -504,7 +550,7 @@ this folder, since a package's `specs/` and `proofs/` belong to its one crate an
 | `expand`, `derive_secret` (private) | With a label of 1 to 249 bytes: `specs.expand_label`, if also the context has at most 255 bytes and the output at most 8160, and `specs.derive_secret` for a 32-byte hash |
 | `extract`, `empty_hash` (private) | `specs.extract salt ikm`, and `specs.sha256 []` |
 | `EarlySecret::without_psk()` | `specs.early_secret` |
-| `EarlySecret::into_handshake(shared)` | `specs.handshake_secret early shared` |
+| `EarlySecret::into_handshake(shared)` | `specs.handshake_secret early shared`, for a shared secret of any length (32 bytes for X25519 and P-256, 64 for X25519MLKEM768) |
 | `HandshakeSecret::client_traffic(hash)`, `server_traffic(hash)` | `specs.client_handshake_traffic_secret`, `specs.server_handshake_traffic_secret` |
 | `HandshakeSecret::into_main()` | `specs.main_secret handshake` |
 | `MainSecret::client_traffic(hash)`, `server_traffic(hash)` | `specs.client_application_traffic_secret_0`, `specs.server_application_traffic_secret_0` |
@@ -589,10 +635,62 @@ What the record proof does not say:
 - **A new key is a new `Sealer` or `Opener`.** That a key update makes one, with the keys of `TrafficSecret::next`,
   and that nothing keeps using the old one, is the state machine's. The proof says that every new one starts at 0
   and that no counter of one object goes down.
-- **The handshake's order, X25519 and P-256, certificates, the transcript hash, the `Finished` check,** and that the
+- **The handshake's order, X25519, ML-KEM and P-256, how the two secrets of the hybrid are joined, certificates, the transcript hash, the `Finished` check,** and that the
   peer sends the record type that it should are not proved. **Constant time and wiping** are not checked either.
 
 Every function of the record text that has a contract ends and never panics (`#[total]`), whatever bytes it is given.
+
+## The Montgomery arithmetic of P-256 is proved
+
+Rattle proves the arithmetic under the P-256 field and the group order: the Montgomery product, the sum, the
+difference and the final subtraction on four 64-bit limbs, for a modulus `m` of 256 bits. It is
+a crate of its own, `mont/`, which uses only Rattle's `std`:
+
+- `mont/specs/Lib.antt`: `value` is the number that four limbs write, `l0 + l1·2^64 + l2·2^128 + l3·2^192`, and
+  `value5` the number of five limbs, with the fifth one at `2^256`.
+- `mont/src/mont.rt`: the code of `src/mont.rs` (`mac`, `adc`, `sbb`, `add_raw`, `sub_raw`, `mask`, `select`,
+  `final_subtract`, `add`, `sub`, `round` and `mul`), with contracts. Every function is `#[total]`: it never
+  stops, whatever it is given. `src/mont.rs` has the same text without the contracts between its marks `BEGIN
+  mont/src/mont.rt` and `END mont/src/mont.rt`, and its test `mont::tests::text_is_that_of_mont_rt` fails if the
+  two differ by anything but the contracts and the header. `Modulus::mul`, `add` and `sub` call these functions.
+  Change both together.
+- `mont/proofs/`: the proofs of the contracts.
+
+| Function | What Rattle proves |
+|---|---|
+| `mac`, `adc`, `sbb` | The two result words, `lo + 2^64·hi`, are `a + b·c + d` (or `a + b + carry`, or `a − b − borrow` plus `2^64` if it borrows); `hi` is 0 or 1 where it is a carry or a borrow |
+| `add_raw`, `sub_raw` | The value of the result, plus `2^256` times the carry, is the sum of the values; for the difference, the value of `a` plus `2^256` times the borrow is the value of `b` plus the result |
+| `select(mask, a, b)` | If `mask` is 0 or `2^64 − 1`, the result is `b` or `a`, limb by limb |
+| `final_subtract(x, top, m)` | If `x + 2^256·top < 2m`, the result is `(x + 2^256·top) mod m`, so below `m` |
+| `add(a, b, m)`, `sub(a, b, m)` | If `a` and `b` are below `m`, the result is `(a + b) mod m` and `(a − b) mod m`, so below `m` |
+| `round(t, a, bi, m, n0)` | One step of the product: the result times `2^64` is `t + a·bi + q·m` for a `q` below `2^64`, and it is below `2m` |
+| `mul(a, b, m, n0)` | If `a` is below `m`, the result times `2^256`, modulo `m`, is `a·b` modulo `m`, and the result is below `m` |
+
+For `round` and `mul` the contract needs two facts about `m`, written as `requires`: `m0·n0 + 1` is divisible
+by `2^64` (`n0` is the inverse of `−m0`), and `m + 2^192 < 2^256` (the top limb of `m` is not `2^64 − 1`).
+The modulus of P-256 and the order of its group satisfy both; `Modulus::new` stops on a modulus that does not.
+The module doc of `mont.rs` said that each step stays below `m·2^64`; that bound was too large by `m − 2^64`
+and is now the proved one, `t < 2m`.
+
+Check the proof with:
+
+    cd stack/crypto && bazel build //:mont
+
+`//:mont` stands for `//mont`. It needs the compiler in `rattle/build/rattle`, as for SHA-256.
+
+What the proof does not say:
+
+- **The proof is about `mont/src/mont.rt`, not about the Rust the server runs.** The server compiles
+  `src/mont.rs` with `rustc`, and a test holds the two texts equal but for the contracts. So the step from the
+  Rust text to the Rattle text rests on both languages meaning the same by it (wrapping `u64` arithmetic, shifts,
+  array indexing), not on a theorem.
+- **Only these functions.** `pow`, `inv`, the conversions, the bytes, the points of `p256` and ECDSA have no
+  proof yet. `p256`'s own use of `Modulus` is tested, not proved.
+- **Nothing about time.** That the code has no branch and no index that depends on a value is shown by reading
+  the source and the machine code of an `-O3` build (no conditional jump in `mul`, `add`, `sub`,
+  `final_subtract`, `select` and `round`), not by a theorem. A later compiler may change it.
+- **Only P-256's moduli are used here.** `Modulus` still takes any odd modulus that satisfies the two
+  facts above; the P-384 field has its own six limbs and is not part of this.
 
 ## What is here
 
@@ -614,6 +712,8 @@ Every function of the record text that has a contract ends and never panics (`#[
 | `gcm` | `Aes128Gcm`, `Aes256Gcm`: `new`, `seal`, `open`, `seal_in_place`, `open_in_place` | SP 800-38D with a 12-byte nonce and a 16-byte tag; the same errors as `aead`; the tag is checked before anything is decrypted |
 | `random` | `fill(buf)`, `array::<N>()` | Bytes from the kernel's generator, all of them or an error: never a short fill, never a fallback. Unix and Windows |
 | `x25519` | `public_key(secret)`, `shared_secret(secret, peer) -> Result` | RFC 7748; limbs mod 2^255 - 19; an error if the result is all zeros (RFC 9846 section 7.4.2). The raw `x25519(k, u)` is private on purpose |
+| `mlkem768` | `key_pair(seed)`, `encapsulate(key, random) -> Option`, `decapsulate(key, ciphertext)` | ML-KEM-768 (FIPS 203), the post-quantum half of X25519MLKEM768; a key that fails the modulus check is refused, a wrong ciphertext is rejected implicitly. Tested, not proved |
+| `sha3` | `sha3_256`, `sha3_512`, `shake128`, `shake256`; `Shake128`, `Shake256`: `new/update/finalize`, then `squeeze` | FIPS 202; the hashes of ML-KEM |
 | `p256` | `SigningKey::from_bytes -> Result`, `public_key()`, `sign(message) -> Signature`; `Signature::to_bytes`, `to_der`, `from_bytes`, `from_der`; `VerifyingKey::from_bytes`, `verify` | ECDSA on P-256 with SHA-256 (FIPS 186-5), nonce by RFC 6979; strict DER and point checks when reading |
 | `rsa` | `PublicKey::from_components(modulus, exponent) -> Result`; `verify_pkcs1_v15(key, hash, message, signature)`, `verify_pss(key, hash, salt_len, message, signature)` | RSA **verification only** (RFC 8017), 2048 to 4096 bits, SHA-256/384/512. Public data: plain code, not constant time (see its module doc). PKCS#1 v1.5 builds the whole encoded message and compares bytes; it never parses the padding. No function panics on any input |
 | `p384` | `VerifyingKey::from_bytes(04 \|\| x \|\| y) -> Result`, `verify(hash, message, der_signature)` | ECDSA on P-384 with SHA-256, SHA-384 or SHA-512, **verification only**. Public data: plain code, not constant time. Strict DER, on-curve check, `r` and `s` in `1..n`. No function panics on any input |
@@ -762,15 +862,16 @@ the 12-byte nonce and the 16-byte tag exist: other sizes are a source of mistake
 neither. AES-192 is not offered.
 
 - **The cipher.** `aes` is bitsliced in the way of BearSSL's `aes_ct64`: the state of 4 blocks is 8
-  words of 64 bits, and every step is AND, XOR and shifts on whole words. SubBytes is the inverse in
-  GF(2^8) as `x^254` plus the affine map, straight from FIPS 197, not the shortest circuit known.
-  The key schedule uses the same code.
+  words of 64 bits, and every step is AND, XOR and shifts on whole words. SubBytes is the circuit of
+  115 gates that Boyar and Peralta found (ePrint 2009/191), proved equal to the S-box of FIPS 197 for
+  all 256 bytes. The key schedule uses the same code.
 - **The hash.** `ghash` has the carry-less multiply of BearSSL's `ghash_ctmul64`: a 64-bit integer
   product of values that keep every 4th bit cannot carry into a bit that is used. Karatsuba makes a
   128-bit product of 3 of those, and the high half of each comes from the product of the bit-reversed
   values.
-- **Written from the standards.** FIPS 197, SP 800-38D and the two designs above, not copied from
-  any code. The module docs give the argument for each step.
+- **Written from the standards.** FIPS 197, SP 800-38D and the designs above, not copied from
+  any code (the S-box circuit is the list of gates of the paper). The module docs give the argument for
+  each step.
 - **Lengths.** A message is at most 2^36 - 32 bytes, so the counter never wraps (`MAX_PLAINTEXT`); the
   additional data is below 2^61 bytes. More is `Error::TooLong`.
 - **Nonce.** It must be different for every message under one key; nothing here can check it. A repeat
@@ -812,18 +913,25 @@ key sizes) and 150 copies with one flipped bit; all agree.
 
 `seal_in_place` of a 16 KiB record, built with `rustc -O` (opt-level 3), on one core of an AMD EPYC
 9B45: AES-128-GCM about 63 MiB/s, AES-256-GCM about 48 MiB/s, and ChaCha20-Poly1305 about 641 MiB/s in
-the same run. That is a tenth: the S-box is the plain definition, not a minimal circuit, and
-there is no SIMD. A shorter S-box circuit is the first thing to try when this is too slow.
+the same run. That is a tenth: there is no SIMD.
 
-These numbers are of the code before the proved one. Side by side on a busy machine, the proved code took about
-18% less time than that code for the same record (32.9 against 40.3 ns per byte with AES-128, 45.2 against 55.4
-with AES-256). It has not been measured on a quiet machine yet.
+`gcm::tests::speed` measures the three:
+
+    STACK_OUT=$PWD/out STACK_RUSTFLAGS="-C opt-level=3" stack/test.sh crypto
+    out/crypto-tests --ignored gcm::tests::speed --nocapture
+
+At `ca179581d`, on an x86-64 desktop (6 cores, 16 GB, Windows 11, rustc 1.97.1) that was in use, two runs:
+AES-128-GCM 82 MiB/s, AES-256-GCM 66 to 68, ChaCha20-Poly1305 359 to 422.
+
+These numbers are of the code before the proved one, whose S-box was the plain definition. Side by side on a busy
+machine, the proved code took about 18% less time than that code for the same record (32.9 against 40.3 ns per byte
+with AES-128, 45.2 against 55.4 with AES-256), and the circuit of 115 gates made it 3.3 times as fast again.
 
 ## X25519 (RFC 7748)
 
 Step 4 of [the HTTPS plan](../../rfcs/0000-https.md): the key exchange that TLS
-1.3 will use. Plain Rust, `std` only, no `unsafe`. Tested and not proved, and no
-outside review. Each side makes a fresh secret of 32 random bytes (the caller
+1.3 will use. Plain Rust, `std` only, no `unsafe`. `x25519(k, u)` is
+[proved](#x25519-is-proved), the rest is tested; no outside review. Each side makes a fresh secret of 32 random bytes (the caller
 supplies them; the plan's `random` module is step 2), sends `public_key(secret)`,
 and gets the same 32 bytes from `shared_secret` with the other's public key.
 
@@ -856,7 +964,9 @@ bounds of the module doc checked on every output; the final reduction on all
 32,768 combinations of edge limbs; `u` from p up to 2^255 - 1; all seven
 encodings of the small-order points, with the top bit of `u` clear and set,
 refused; two shared secrets with a zero first or last byte, which must not be
-refused; the clamp and the top bit of `u`, bit by bit. The 1,000,000-iteration
+refused; the clamp and the top bit of `u`, bit by bit; and `x25519` against the
+code as it was before it was proved (`src/x25519_old.rs`), on values around p and
+2^255, the points of small order and 100,000 random inputs. The 1,000,000-iteration
 case of the RFC is an ignored test (`--ignored rfc7748_one_million`, 36 seconds
 built with `-O`); it passed. Every planted bug for it is in `stack/controls.py`.
 
@@ -886,6 +996,69 @@ Wycheproof gives them.
 One `shared_secret`, built with `rustc -O`, on one core of an AMD EPYC 9B45: about
 36 microseconds (27,500 a second). Plain scalar code with a general multiply for
 squaring; it can be made faster later and a TLS handshake needs two.
+
+## ML-KEM-768 (FIPS 203) and SHA-3 (FIPS 202)
+
+The key-encapsulation mechanism that TLS 1.3 pairs with X25519 in `X25519MLKEM768`. Plain Rust, `std` only, no
+`unsafe`, written from FIPS 203 and FIPS 202. **Tested, not proved, and without outside review.** Only the parameter
+set ML-KEM-768. The caller supplies the random bytes (`random::array`): 64 for `key_pair` (the seed `d || z`) and 32
+for `encapsulate`, new each time.
+
+- **Inputs.** `encapsulate` makes the check of an encapsulation key of FIPS 203 section 7.2 (every coefficient below
+  3329) and returns `None` when it fails. A decapsulation key is never read from bytes, only made from its seed, so
+  the checks of section 7.3 on it have nothing to check. Lengths are fixed by the types.
+- **Implicit rejection.** `decapsulate` has no error: a ciphertext that was not made for the key gives
+  `SHAKE256(z || ciphertext)`.
+- **Timing.** No branch and no index depends on a secret, and no secret is divided or taken `%` of (compression and
+  the reductions mod q multiply and shift, which is what KyberSlash asks for). The ciphertexts are compared by
+  `ct::eq` and the secret is chosen by a mask. The rejection sampling of the matrix branches on public values only.
+  **Nothing checks this by machine**: the folder has no constant-time tool. What was looked at, once, by hand: the
+  optimized x86-64 build (rustc 1.100.1, opt-level 3) has no `div` or `idiv` instruction in a function of `mlkem768`
+  or `sha3`. That says nothing about branches, about other compilers or targets, or about code inlined elsewhere.
+  Secrets are not wiped from memory, as in the rest of this crate. No test would catch a timing leak: an early return
+  on an unequal ciphertext, or a `/` in place of the multiplication, passes every one.
+- **No FIPS conformance is claimed.** The module follows FIPS 203 and passes the test vectors below; it has no
+  validation and no certificate.
+
+### Tests
+
+`stack/test.sh crypto` runs:
+
+- NIST's ACVP cases for ML-KEM-768 (25 key generations, 8 encapsulations, 10 decapsulations, 10 checks of an
+  encapsulation key) and a cut of Wycheproof's ML-KEM-768 files (100 key generations, 31 decapsulations from a seed,
+  3 from a decapsulation key, 14 encapsulations, 20 keys that must be refused); `mlkem_vectors.py` writes both files
+  and says which cases it takes and why;
+- the NIST CAVP cases of SHA3-256, SHA3-512, SHAKE128 and SHAKE256 around the block length and in several blocks,
+  SHAKE taken in pieces, and longer outputs made by Python's `hashlib`;
+- 300 round trips; every one of the 8,704 bits of one ciphertext changed, each giving the rejection value; each of
+  the 768 coefficients of a key set to 3329, 3330 and 4095 and refused;
+- the multiplication through the NTT against schoolbook multiplication mod X^256 + 1, the division by
+  multiplication on every number below 41,000,000, and compression against the exact rounding on every input.
+
+The planted bugs for them are in `stack/controls.py` (30, all caught).
+
+Against OpenSSL 3.5.10, on request and in both directions (`outside_mlkem.py`, which says how): 2,000 cases in two
+seeds, a quarter with a changed ciphertext; the same encapsulation keys and secrets, and OpenSSL gets the same secret
+from the 2,000 ciphertexts made here.
+
+    python3 stack/crypto/outside_mlkem.py make 1000 1 > cases.txt
+    RATTLE_MLKEM_CASES=cases.txt RATTLE_MLKEM_OUT=ours.txt \
+        $STACK_OUT/crypto-tests --ignored mlkem768::tests::cases_from_openssl --nocapture
+    python3 stack/crypto/outside_mlkem.py check ours.txt
+
+### Speed
+
+`rustc -C opt-level=3`, AMD EPYC 9B45 (64 threads), measured while the machine was heavily overloaded (load about
+290), so read the figures against each other and not as what an idle machine does. Median of 7 rounds of 2,000 calls
+(`--ignored mlkem768::tests::speed`):
+
+| call | ML-KEM-768 | X25519, same run |
+|---|---|---|
+| key pair / public key | 49 us | 62 us |
+| encapsulate / shared secret | 50 us | 63 us |
+| decapsulate | 56 us | |
+
+Plain scalar code: the matrix is made anew from its seed in every call, and there is no SIMD.
 
 ## ECDSA on P-256 (FIPS 186-5, RFC 6979)
 
@@ -937,7 +1110,8 @@ review, constant time **by construction and not checked by machine**.
   points, including `P + P`, `P + (-P)` and infinity, so no case depends on the
   secret. A scalar is used in 64 windows of 4 bits; each window does 4 doublings and
   one addition, also when the bits are 0, and chooses its table entry by reading all
-  16 and keeping one with a mask.
+  16 and keeping one with a mask. For `G` there are 8 tables, made at first use, so 32 doublings are
+  left of the 256.
 - **Timing.** No branch and no index depends on the key, the nonce or `s`. The loop
   of the nonce branches on a candidate being out of range (probability about
   `2^-32`) and says only that. **Nothing checks this by machine**: the compiler may
@@ -984,6 +1158,13 @@ point of the curve with `y` below 2^224, and none is known: with `y + p` out of 
 the equation fails anyway); and the explicit refusal of the point at infinity in
 `verify` (the arithmetic refuses it too, because `r` is never 0).
 
+Wycheproof's `ecdsa_secp256r1_sha256` files (DER and `r || s`) are in `testdata/wycheproof/ecdsa_p256.txt`,
+cut by `wycheproof.py` like the P-384 file: every acceptable case, the first three of each result and set
+of flags, and every case that carries a flag of the edges of `u1 * G + u2 * Q` (`EdgeCaseShamirMultiplication`,
+`PointDuplication`, `ModularInverse`, `SmallRandS`, `ArithmeticError`, `SpecialCaseHash`, `RangeCheck`,
+`EdgeCasePublicKey`, `IntegerOverflow`). Apache-2.0, noted in the file's header. `wycheproof_p256_cut`
+runs it in the normal tests; the whole files still run with `RATTLE_P256_WYCHEPROOF` as below.
+
 Another implementation, on request (not part of the normal run), with the test
 binary that `test.sh` builds and `pip install cryptography` (OpenSSL 3.2 or later):
 
@@ -1017,8 +1198,8 @@ the default of 16 codegen units one build of the crate was 30 percent slower (ab
 functions fall into units changes what is inlined. About 5 300 Montgomery products make one signature (64
 windows with 4 doublings and an addition each, the table of 15 points, and two inversions of 256 squarings).
 OpenSSL does it several times faster with a comb on a precomputed table and special-form reductions; a TLS
-server signs once per handshake, so this is enough for now and can be improved later (a fixed-base table for
-`G`, which is no secret, would be the first step).
+server signs once per handshake, so this is enough for now. These numbers are of the code before the tables of
+`G`, which take away about half of the instructions of a signature.
 
 ## ECDH on P-256 (SP 800-56A, RFC 9846)
 
@@ -1041,11 +1222,10 @@ x-coordinate of `d * Q`, leading zeros kept.
   one fixed list of field operations. So the field code is reused as it is. The loop that multiplies by the secret is
   written out in `ecdh_p256.rs`: 64 windows of 4 bits from the top, each with 4 doublings and one addition, also for
   zero bits, and the table entry is chosen by looking at all 16 and keeping one with a mask. A test counts the field
-  operations and requires the same number for scalars of every shape. **Nothing checks timing by machine**: the
+  operations and requires the same number for scalars of every shape. The public key uses the tables of the generator
+  in `p256`, under the same rules. **Nothing checks timing by machine**: the
   compiler may turn a mask into a branch, and constant-time 64-bit multiplication is a property of today's
   processors. The secret is not wiped from memory.
-- **Visibility.** `p256.rs` only changed in what it shows to the crate (`Fe`, `Point` and their functions are
-  `pub(crate)`, and so is the operation counter of the tests); no line of its code changed.
 
 ### Tests
 

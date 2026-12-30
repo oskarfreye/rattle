@@ -423,6 +423,34 @@ fn the_statement_of_a_seal_is_a_type_where_nothing_is_assumed() {
     assert_eq!(said[0], said[1]);
 }
 
+/// A node that states a definition's type copies the list of what that names, here 300 definitions, so a short frame can
+/// ask for a list of billions.
+#[test]
+fn a_type_that_is_stated_very_often_meets_a_limit() {
+    const ROWS: u8 = 5;
+    let (_kernel, mut caller) = with_naturals();
+    for id in 100..400 {
+        assert_eq!(caller.define(id, &Type(0), &Data(NAT)), Answer::Yes);
+    }
+    let all = (100..400).fold(Type(0), |b, id| pi(Def(id), b));
+    // (the list that is copied is of what the type names)
+    assert_eq!(caller.promise(3, &all), Answer::Yes);
+    // the judgment `Type 0 = Type 0`, behind `count` nodes that state the type of 3 and that no term uses
+    let mut judged = |count: u64| {
+        let mut frame = Vec::new();
+        put(&mut frame, &[u64::MAX, 1 << 30, 5, count + 1]);
+        (0..count).for_each(|_| put(&mut frame, &[53, 3, 0]));
+        put(&mut frame, &[4]);
+        caller.level(&mut frame, 0);
+        // no definitions to unfold first, no level names, the kind "equal types" and its two terms
+        put(&mut frame, &[0, 0, 1, count, count]);
+        caller.send(&frame)
+    };
+    assert_eq!(judged(1000), Answer::Yes);
+    assert_eq!(judged(1 << 16), Answer::Limit(ROWS));
+    assert_eq!(judged(1000), Answer::Yes);
+}
+
 /// 3 is ℕ where 1 holds, so `4 zero` is a type there alone; the statement of 13 takes some hundreds of steps.
 #[test]
 fn a_statement_that_goes_by_name_is_refused_or_typed_again() {

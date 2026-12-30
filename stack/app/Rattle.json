@@ -1,0 +1,22 @@
+{
+  "name": "app",
+  "version": "0.1.0",
+  "crates": {
+    "app": {"path": ".", "deps": ["std", "http", "json", "crypto", "assets", "server", "datetime", "files", "compress"]}
+  },
+  "packages": {
+    "http": {"version": "0.1.0", "path": "../http"},
+    "json": {"version": "0.1.0", "path": "../json"},
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "assets": {"version": "0.1.0", "path": "../assets"},
+    "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
+    "files": {"version": "0.1.0", "path": "../files"},
+    "compress": {"version": "0.2.0", "path": "../compress"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"},
+    "image": {"version": "0.1.0", "path": "../image"},
+    "http2": {"version": "0.1.0", "path": "../http2"},
+    "runtime": {"version": "0.1.0", "path": "../runtime"},
+    "no_panic": {"version": "0.1.0", "path": "../no-panic"}
+  }
+}

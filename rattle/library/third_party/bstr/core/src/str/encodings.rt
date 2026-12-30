@@ -121,7 +121,7 @@ impl Iterator for Escapes<'_> {
         if self.current.len() == 0 {
             let character = self.rest.next()?;
             self.current = match self.style {
-                Style::Debug => character.escape_debug_inside(),
+                Style::Debug => character.escape_debug(),
                 Style::Default => character.escape_default(),
                 Style::Unicode => character.escape_unicode(),
             };

@@ -1,0 +1,27 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// A bank account.
+#[derive(Clone, Copy, Debug)]
+pub struct Account {
+    pub balance: u64,
+    pub withdrawals: u32,
+}
+
+/// Takes money out of an account.
+///
+/// The contract in words: if the balance holds the amount, it goes down by the amount, the count of withdrawals goes up by one (it stays at its largest value once there) and the answer is yes. Otherwise the answer is no and the account is as before.
+#[total]
+pub fn withdraw(account: &mut Account, amount: u64) -> bool
+    ensures done { amount ≤ account.old.balance → (result ≡ true) × (account.new.balance + amount ≡ account.old.balance) }
+    ensures counted { amount ≤ account.old.balance → account.old.withdrawals + 1 < 2 ^ 32 → account.new.withdrawals ≡ account.old.withdrawals + 1 }
+    ensures full { amount ≤ account.old.balance → 2 ^ 32 ≤ account.old.withdrawals + 1 → account.new.withdrawals ≡ account.old.withdrawals }
+    ensures refused { account.old.balance < amount → (result ≡ false) × (account.new.balance ≡ account.old.balance) × (account.new.withdrawals ≡ account.old.withdrawals) }
+{
+    if amount > account.balance {
+        return false;
+    }
+    account.balance -= amount;
+    account.withdrawals = account.withdrawals.saturating_add(1);
+    true
+}

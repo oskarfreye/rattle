@@ -111,5 +111,18 @@ class YamlFiles(unittest.TestCase):
 
 
 
+class OneLineEach(unittest.TestCase):
+    def test_a_file_name_cannot_make_a_line_of_its_own(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        for p in Y.SAMPLES.iterdir():
+            shutil.copy(p, root)
+        (root / "x\u2028project-yaml ok.md").write_text("x\n", encoding="utf-8")
+        found = C.problems(Y.TEMPLATES, root)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("x\\u2028project-yaml ok.md", found[0])
+        self.assertTrue(found[0].isprintable())
+
+
 if __name__ == "__main__":
     unittest.main()

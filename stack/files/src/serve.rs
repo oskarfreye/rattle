@@ -29,11 +29,10 @@
 //! folder must not be writable by the people it is served to. No `O_NOFOLLOW`
 //! walk is done: std has none, and a swap needs write access anyway.
 //!
-//! Only `GET` is routed here (`HEAD` is `GET` without the body, which `server`
-//! does); so for any other method on a path, `server` answers 405 with `Allow:
-//! GET`. `Files::respond` itself answers 405 with `Allow: GET, HEAD`, for
-//! a caller that routes every method to it. A path that goes deeper than
-//! `MAX_DEPTH` names is 404, as the router has no pattern for the rest of a path.
+//! The `GET` route also takes `HEAD`, without the body. For any other method
+//! both `server` and `Files::respond` answer 405 with `Allow: GET, HEAD`.
+//! `mount` takes a path of any depth;
+//! `path::resolve` bounds its length.
 //!
 //! With `redirect(true)`, a request for `/folder` (no trailing slash) that
 //! names a folder holding an `index.html` answers a 301 to `/folder/`, the
@@ -59,8 +58,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The most bytes of a file in one piece, so memory use does not grow with the file.
 pub const PIECE: usize = 64 * 1024;
-/// How many names deep below the prefix `mount` serves.
-pub const MAX_DEPTH: usize = 16;
 
 /// What `Files::immutable(true)` sends: kept for a year, and not asked for
 /// again on reload (RFC 8246).
@@ -82,16 +79,17 @@ pub struct Files {
 impl Files {
     /// Serves `root` at `prefix`: `""` for the whole site, or `/static`.
     /// Fails if `root` is not a folder, or the prefix is not `""` or a path
-    /// that starts with a single slash and has no `%`, `?`, `#` or trailing
-    /// slash: a prefix that starts with `//` or `/\` would make the redirect
-    /// below point off the site, because a client reads a backslash as a
-    /// slash and so takes `/\host` for `//host`.
+    /// that starts with a single slash and has no `%`, `?`, `#`, `:`, `*` or
+    /// trailing slash (the router reads `:` and `*` as parameters): a prefix
+    /// that starts with `//` or `/\` would make the redirect below point off
+    /// the site, because a client reads a backslash as a slash and so takes
+    /// `/\host` for `//host`.
     pub fn new(root: impl AsRef<Path>, prefix: &str) -> io::Result<Files> {
         let root = fs::canonicalize(root)?;
         if !root.is_dir() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a folder"));
         }
-        let plain = prefix.is_empty() || (prefix.starts_with('/') && !prefix.starts_with("//") && !prefix.starts_with("/\\") && !prefix.ends_with('/') && !prefix.contains(['%', '?', '#', ':']));
+        let plain = prefix.is_empty() || (prefix.starts_with('/') && !prefix.starts_with("//") && !prefix.starts_with("/\\") && !prefix.ends_with('/') && !prefix.contains(['%', '?', '#', ':', '*']));
         if !plain {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the prefix must be empty or like /static"));
         }
@@ -129,19 +127,14 @@ impl Files {
         self
     }
 
-    /// Routes `GET` for the prefix and up to `MAX_DEPTH` names below it here.
-    pub fn mount(self, mut router: Router<Handler>) -> Router<Handler> {
+    /// Routes `GET` for the prefix and every path below it here. A route
+    /// added to `router` earlier wins; a `GET` route below the prefix that is
+    /// added later is never reached.
+    pub fn mount(self, router: Router<Handler>) -> Router<Handler> {
+        let top = if self.prefix.is_empty() { "/".to_string() } else { self.prefix.clone() };
+        let below = format!("{}/*path", self.prefix);
         let files = Arc::new(self);
-        for depth in 0..=MAX_DEPTH {
-            let mut pattern = files.prefix.clone();
-            for i in 0..depth {
-                pattern.push_str(&format!("/:name{i}"));
-            }
-            let files = Arc::clone(&files);
-            let handler = move |call: &Call| files.respond(call.request);
-            router = router.route("GET", if pattern.is_empty() { "/" } else { &pattern }, Box::new(handler) as Handler);
-        }
-        router
+        router.route("GET", &top, handler(Arc::clone(&files))).route("GET", &below, handler(files))
     }
 
     /// The answer to `request`, by the clock of this machine.
@@ -257,6 +250,11 @@ impl Files {
         want.push("index.html".to_string());
         form == want
     }
+}
+
+/// The route handler that `mount` adds.
+fn handler(files: Arc<Files>) -> Handler {
+    Box::new(move |call: &Call| files.respond(call.request))
 }
 
 fn open_status(e: io::Error) -> u16 {

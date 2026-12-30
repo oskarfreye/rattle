@@ -141,7 +141,7 @@ pub(crate) fn select_nth<'a, T, O: Order<T> + Drop>(items: &'a mut [T], index: u
 {
     let len = items.len();
     if index >= len {
-        crate::panicking::abort("index out of bounds");
+        crate::panicking::abort_bounds("partition_at_index index ", index, " greater than length of slice ", len, "");
     }
     select(items, index, len, &mut order);
 

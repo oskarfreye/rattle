@@ -13,6 +13,8 @@ mod levels;
 mod mutable;
 mod page;
 mod results;
+mod std_methods;
+mod std_names;
 mod tokens;
 mod unreachable;
 
@@ -30,6 +32,7 @@ use mutable::add_unused_mut;
 use page::{Entry, Page, Place, end_of, start_of};
 use pool::Pool;
 use results::add_unused_results;
+use std_names::add_std_names;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use syntax::{
@@ -76,6 +79,7 @@ pub fn run(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         let mut seen = Seen { bound: Vec::new(), loose: Vec::new() };
         let mut findings = dead_items(page, &pages);
         add_unused_imports(page, &pages, &items, &mut findings);
+        add_std_names(page, &pages, &items, &mut findings);
         for &entry in &page.items {
             let ItemKind::Function(function) = entry.item.kind() else {
                 add_deprecated_in_item(page, entry, &items, &mut findings);

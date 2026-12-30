@@ -1,0 +1,10 @@
+{
+  "name": "crypto",
+  "version": "0.1.0",
+  "crates": {
+    "crypto": {"path": ".", "deps": ["std", "foreign"]}
+  },
+  "packages": {
+    "foreign": {"version": "0.1.0", "path": "../foreign"}
+  }
+}

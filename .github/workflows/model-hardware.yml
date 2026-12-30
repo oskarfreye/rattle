@@ -1,0 +1,85 @@
+# The Lean model of x86-64 against the processor of the runner (#137): single instructions of every form that the
+# compiler's x86-64 backends emit (x86-model/x86-compare), from many states; the states after them must be ones that the
+# model allows, and wrong rules planted in the model must be found (.github/scripts/model_hardware.py).
+#
+# GitHub gives Intel or AMD machines as it likes, and the summary names the one. A pull request that changes the model or
+# the comparison runs an eighth of the forms; every night one sixteenth runs, the next one the next night, so that the
+# whole list is through in sixteen nights; by hand any portion or all of it (portion 0/1). Nothing here writes to the
+# repository or needs a secret. The only download is the Lean release, checked by its sha256 (.github/actions/lean).
+name: model-hardware
+
+on:
+  schedule:
+    # 03:41 UTC, not on the hour, where GitHub drops runs
+    - cron: "41 3 * * *"
+  pull_request:
+    paths:
+      - "x86-model/x86/lean/**"
+      - "x86-model/x86-user/lean/**"
+      - "x86-model/x86-compare/**"
+      - "rattle/compiler/backend/x86/tests/forms/**"
+      - ".github/scripts/model_hardware.py"
+      - ".github/workflows/model-hardware.yml"
+  workflow_dispatch:
+    inputs:
+      portion:
+        description: "K/N: the forms whose line number leaves K modulo N (0/1 is all of them)"
+        required: false
+        default: "0/16"
+        type: string
+      inputs:
+        description: "States for each form"
+        required: false
+        default: "32"
+        type: string
+
+permissions: {}
+
+# its own group for each way of starting: a hand start must not cancel the night
+concurrency:
+  group: model-hardware-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    name: The x86-64 model does what this processor does
+    # a fork has no night of its own
+    if: ${{ github.event_name != 'schedule' || github.repository == 'rattle-foundation/rattle' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lean
+        with:
+          model: x86-model
+      - name: Compare a portion, then plant wrong rules and find them
+        env:
+          EVENT: ${{ github.event_name }}
+          ASKED_PORTION: ${{ inputs.portion }}
+          ASKED_INPUTS: ${{ inputs.inputs }}
+        run: |
+          case "$EVENT" in
+            schedule) n=16; k=$(( 10#$(date -u +%j) % n )); inputs=32 ;;
+            workflow_dispatch) k=${ASKED_PORTION%%/*}; n=${ASKED_PORTION##*/}; inputs=$ASKED_INPUTS ;;
+            *) n=8; k=0; inputs=32 ;;
+          esac
+          case "$k$n$inputs" in *[!0-9]*) echo "::error::the portion and the states must be numbers"; exit 1 ;; esac
+          mkdir -p "$RUNNER_TEMP/work"
+          {
+            echo "### The x86-64 model against this processor, portion $k/$n, $inputs states for each form"
+            echo
+            grep -m1 'model name' /proc/cpuinfo | sed 's/^/    /'
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          python3 -B .github/scripts/model_hardware.py x86 --portion "$k/$n" --inputs "$inputs" \
+            --work "$RUNNER_TEMP/work" 2>&1 | tee "$RUNNER_TEMP/report.txt"
+          code=${PIPESTATUS[0]}
+          # the processor's own line, then what differs, what is undefined, and the count
+          grep -E '^(the processor|[0-9]+ forms,|DIFFERS|NOT RUN|undefined|[0-9]+ forms compared|x86:)' \
+            "$RUNNER_TEMP/report.txt" | head -c 60000 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"

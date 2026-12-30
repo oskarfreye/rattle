@@ -361,6 +361,26 @@ fn pool() -> Pool<crate::pool::System> {
     Pool::<crate::pool::System>::new(Limits::default())
 }
 
+/// Waits until a socket that is connected to `server` has been given the server's end (CLOSE_WAIT, 08, in Linux's
+/// table of sockets). A fixed wait is not enough: Linux can send the FIN only with its first retransmission.
+/// Where there is no such table, it waits 200 ms.
+fn wait_for_the_end_from(server: SocketAddr) {
+    let remote = format!("0100007F:{:04X}", server.port());
+    let started = Instant::now();
+    while let Ok(table) = std::fs::read_to_string("/proc/net/tcp") {
+        let ended = table.lines().any(|line| {
+            let mut fields = line.split_whitespace().skip(2);
+            fields.next() == Some(remote.as_str()) && fields.next() == Some("08")
+        });
+        if ended {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "the server's end never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+}
+
 // ---- the tests ----
 
 #[test]
@@ -434,6 +454,26 @@ fn an_https_url_without_roots_is_refused_even_when_a_plain_connection_is_idle() 
     assert_eq!(pool.len(), 1);
 }
 
+// On Windows the reset that the close sends drops the answer the client had not read yet.
+#[cfg_attr(windows, ignore = "Windows drops unread data when the peer resets")]
+#[test]
+fn an_answer_sent_before_the_body_was_read_still_counts_over_tls() {
+    let pki = Pki::new();
+    let roots = pki.roots();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = std::thread::spawn(move || {
+        let mut secure = Secure::new(listener.accept().unwrap().0, &pki);
+        secure.handshake().unwrap();
+        read_head(&mut secure).unwrap();
+        secure.write_all(b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n").unwrap();
+        // Closes here, with most of the request unread: more than any socket buffers.
+    });
+    let request = Request::new("POST", &format!("https://{address}/")).unwrap().body(&vec![b'x'; 64 << 20]);
+    assert_eq!(crate::send(&request, &options_with(roots)).map(|r| r.status), Ok(413));
+    peer.join().unwrap();
+}
+
 #[test]
 fn a_connection_cut_without_close_notify_is_an_error_and_goes_nowhere() {
     let pki = Pki::new();
@@ -456,7 +496,7 @@ fn an_idle_secure_connection_that_the_server_closed_is_not_reused_and_the_next_r
     let url = server.url("https");
     assert_eq!(text(&pool.send(&get(&url), &options).unwrap()), "connection 0");
     assert_eq!(pool.len(), 1);
-    std::thread::sleep(Duration::from_millis(200)); // the server's end of the socket is closed by now
+    wait_for_the_end_from(server.address);
     assert_eq!(text(&pool.send(&get(&url), &options).unwrap()), "connection 1");
     assert_eq!(server.accepted(), 2);
 }

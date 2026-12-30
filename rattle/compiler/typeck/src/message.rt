@@ -88,6 +88,18 @@ impl Error {
                 names.trait_of(bound),
                 names.reason(cause)
             ),
+            Error::PassedOver { receiver, owner } => {
+                let owner = names.name_of(owner);
+                let method = match name {
+                    Some(it) => it.as_str(),
+                    None => "name",
+                };
+                format!(
+                    "a trait of yours has a method {}, so, as in Rust, a dot doesn't find the library's own on `{}`; to call that one, write `{owner}::{method}(..)`",
+                    quoted(name),
+                    names.of(receiver)
+                )
+            }
             Error::NoSuchField(ty) =>
                 format!("`{}` has no visible field {}", names.of(ty), quoted(name)),
             Error::CannotTry(ty) => format!(

@@ -1,0 +1,24 @@
+{
+  "name": "guide",
+  "version": "0.1.0",
+  "crates": {
+    "guide": {"path": ".", "deps": ["std", "ui", "http", "json", "server", "crypto", "session", "auth", "postgres"]}
+  },
+  "packages": {
+    "ui": {"version": "0.1.0", "path": "../ui"},
+    "http": {"version": "0.1.0", "path": "../http"},
+    "json": {"version": "0.1.0", "path": "../json"},
+    "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "session": {"version": "0.1.0", "path": "../session"},
+    "auth": {"version": "0.1.0", "path": "../auth"},
+    "postgres": {"version": "0.1.0", "path": "../postgres"},
+    "http2": {"version": "0.1.0", "path": "../http2"},
+    "runtime": {"version": "0.1.0", "path": "../runtime"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"},
+    "no_panic": {"version": "0.1.0", "path": "../no-panic"},
+    "tls": {"version": "0.1.0", "path": "../tls"},
+    "x509": {"version": "0.1.0", "path": "../x509"}
+  }
+}

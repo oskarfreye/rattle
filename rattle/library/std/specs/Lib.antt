@@ -64,6 +64,7 @@ pub use Rattle.core.specs.Text.Str as str
 pub use Rattle.core.specs.Text.Str.Pattern as pattern
 pub use Rattle.core.specs.Text.Str.Split as split
 pub use Rattle.core.specs.Text.Bytes as bytes
+pub use Rattle.core.specs.Text.Utf16 as utf16
 pub use Rattle.core.specs.Text.Utf8 as utf8
 pub use Rattle.core.specs.Text.Utf8Chunks as utf8_chunks
 pub use Rattle.core.specs.Text.Utf8Error as utf8_error

@@ -43,6 +43,7 @@ mod copies;
 mod dropped;
 mod emit;
 mod eta;
+mod files;
 mod lift;
 mod lifted;
 mod names;
@@ -114,6 +115,15 @@ fn bad_command_line(what: &str) -> ! {
     usage()
 }
 
+/// Where a run works if no --work names a folder: under the temporary folder, one for each user.
+fn default_work() -> PathBuf {
+    let name = match std::env::var("USER") {
+        Ok(user) if !user.contains(['/', '\\']) => format!("agda2antt-{user}"),
+        _ => "agda2antt".to_string(),
+    };
+    std::env::temp_dir().join(name)
+}
+
 fn usage() -> ! {
     eprintln!(
         "usage: agda2antt (dump|emit|port) --library PATH/NAME.agda-lib [--library ...] [--agda-flags \"FLAGS\"] [--work DIR] --out SRC [--agda BIN] [--header-note \"TEXT\"] [--support MODULE] [--explicit-implicits] [--qualified-labels] [--only MODULE]... [--own [--closure [--whole-files] [--again]] [--seed NAME]...] ARGS...   (dump takes no --out; --only, --explicit-implicits and --qualified-labels are for emit and port, --own and what goes with it for dump and port)\n       agda2antt residue --root TREE --antt BIN [--work DIR]   (writes DIR/residue/)\n       agda2antt prune --root TREE --antt BIN [--work DIR]   (keep only admitted declarations; a module with none is left out; with --work, DIR/emit-names.tsv gets 'pruned' for the names that went)\n       agda2antt sample --library PATH/NAME.agda-lib [--library ...] [--agda-flags \"FLAGS\"] [--work DIR] --out VALUES.json (--terms TERMS.json | --first-order --names emit-names.tsv DUMP...) [--seconds N] [--agda BIN]   (Agda's values of closed terms; with --first-order the terms are made from the dumps' types and written beside VALUES.json)"
@@ -128,7 +138,7 @@ fn parse_args() -> Opts {
         cmd,
         libraries: Vec::new(),
         agda_flags: agda::CUBICAL_FLAGS.into(),
-        work: std::env::temp_dir().join("agda2antt"),
+        work: default_work(),
         work_given: false,
         terms: None,
         first_order: false,
@@ -1390,6 +1400,8 @@ fn emit(
             "no source file under the libraries' directories for any module that {q} could belong to: {GUESSED} (pass the library that declares it with --library)\n"
         ));
     }
+    // (before the first file is written: a link met later would leave the tree half written)
+    files::refuse_tree(out)?;
     for m in modules {
         if m == o.support {
             continue;
@@ -1400,10 +1412,7 @@ fn emit(
         }
         name_rows.append(&mut mo.names);
         let path = names::Names::module_path(out, &m);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&path, &mo.text)?;
+        files::write(out, &path, &mo.text)?;
         // The emitter writes line comments only. antt reads the text from a '{-' to a later
         // '-}' as one comment, whatever stands between, so a '{-' that some printer lets
         // through (a name that begins with a hyphen directly after a brace) can make
@@ -1504,7 +1513,7 @@ fn sample(o: &Opts, libraries: &[agda::AgdaLib]) -> R<bool> {
     } else {
         sample::read_terms(o.terms.as_deref().expect("parse_args requires --terms"))?
     };
-    let copied = sample::copied_libraries(libraries, &o.work)?;
+    let (_copy_directory, copied) = sample::copied_libraries(libraries, &o.work)?;
     let agda = agda::Agda {
         agda: o.agda.clone(),
         libraries: copied,
@@ -1555,6 +1564,15 @@ fn run() -> ExitCode {
             .as_deref()
             .expect("parse_args requires --root for residue and prune")
     };
+    // the default work directory is taken only if it is this user's alone ('prune' reads a work
+    // directory only when one is named)
+    if !o.work_given
+        && o.cmd != "prune"
+        && let Err(e) = files::private_dir(&o.work)
+    {
+        eprintln!("agda2antt: {e}");
+        return ExitCode::FAILURE;
+    }
     let result: R<bool> = match o.cmd.as_str() {
         "dump" => read_libraries(&o).and_then(|ls| dump(&o, &ls, &o.rest)).map(|_| true),
         "emit" => {
@@ -1740,8 +1758,7 @@ mod fixture_tests {
             .join("../../fixtures/surface/libraries")
             .join(library)
             .join("src");
-        let scratch = std::env::temp_dir().join(format!("{library}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = crate::files::fresh_dir(library);
         let mut dumps = Vec::new();
         files_under(&fixture.join("dumps"), "dump", &mut dumps);
         if let Some(modules) = labeled {
@@ -1903,9 +1920,7 @@ mod fixture_tests {
     fn an_own_name_that_a_nearer_one_hides_is_a_whole_path_or_a_hole() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let fixture = here.join("fixtures").join("own-ctor-field");
-        let scratch =
-            std::env::temp_dir().join(format!("agda2antt-own-ctor-field-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = crate::files::fresh_dir("agda2antt-own-ctor-field");
         let mut dumps = Vec::new();
         files_under(&fixture.join("dumps"), "dump", &mut dumps);
         assert!(!dumps.is_empty(), "no dumps under {}", fixture.display());
@@ -1995,9 +2010,7 @@ mod fixture_tests {
     #[test]
     fn what_antt_s_text_cannot_say_is_a_hole_and_never_left_out() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-        let scratch =
-            std::env::temp_dir().join(format!("agda2antt-left-out-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = crate::files::fresh_dir("agda2antt-left-out");
         for name in ["left-out-cubical", "left-out"] {
             let fixture = fixtures.join(name);
             let mut dumps = Vec::new();
@@ -2081,7 +2094,7 @@ mod fixture_tests {
     #[test]
     fn a_flag_whose_marks_reflection_does_not_show_is_refused() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/left-out");
-        let scratch = std::env::temp_dir().join(format!("agda2antt-flags-{}", std::process::id()));
+        let scratch = crate::files::fresh_dir("agda2antt-flags");
         let mut o = emitting(fixture.join("agda/left-out.agda-lib"), &scratch);
         o.agda_flags = "--without-K --cohesion".into();
         let said = dump(&o, &read_libraries(&o).unwrap(), &["LeftOut".to_string()]).unwrap_err();
@@ -2097,7 +2110,8 @@ mod fixture_tests {
                 .starts_with("--agda-flags has --erased-cubical: nothing is dumped."),
             "{said}"
         );
-        assert!(!scratch.exists());
+        // nothing was made in the folder that the run was to work and write in
+        assert!(std::fs::read_dir(&scratch).unwrap().next().is_none());
     }
 
     /// fixtures/with-named-type: a plain 'with' is matched in the clause, however Agda has written
@@ -2129,11 +2143,7 @@ mod fixture_tests {
             .join("\n");
         assert_ne!(edited, as_dumped.lines().collect::<Vec<_>>().join("\n"));
         for (case, text_of_dump) in [("as-dumped", as_dumped.clone()), ("edited", edited)] {
-            let scratch = std::env::temp_dir().join(format!(
-                "agda2antt-with-named-type-{case}-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&scratch);
+            let scratch = crate::files::fresh_dir(&format!("agda2antt-with-named-type-{case}"));
             std::fs::create_dir_all(scratch.join("dumps")).unwrap();
             let dump = scratch.join("dumps").join("WithNamedType.dump");
             std::fs::write(&dump, text_of_dump).unwrap();
@@ -2214,9 +2224,7 @@ mod fixture_tests {
     fn a_helper_that_only_names_a_call_is_written_out() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let fixture = here.join("fixtures").join("cannot-tell");
-        let scratch =
-            std::env::temp_dir().join(format!("agda2antt-cannot-tell-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = crate::files::fresh_dir("agda2antt-cannot-tell");
         let mut dumps = Vec::new();
         files_under(&fixture.join("dumps"), "dump", &mut dumps);
         assert!(!dumps.is_empty(), "no dumps under {}", fixture.display());
@@ -2270,9 +2278,7 @@ mod fixture_tests {
     fn a_glue_face_that_is_merely_called_idequiv_is_a_hole() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let fixture = here.join("fixtures").join("glue-impostor");
-        let scratch =
-            std::env::temp_dir().join(format!("agda2antt-glue-impostor-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = crate::files::fresh_dir("agda2antt-glue-impostor");
         let mut dumps = Vec::new();
         files_under(&fixture.join("dumps"), "dump", &mut dumps);
         assert!(!dumps.is_empty(), "no dumps under {}", fixture.display());
@@ -2433,8 +2439,7 @@ mod fixture_tests {
     fn the_name_table_goes_with_the_emitted_tree_and_prune_marks_what_went() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let fixture = here.join("fixtures").join("slips");
-        let scratch = std::env::temp_dir().join(format!("agda2antt-table-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = crate::files::fresh_dir("agda2antt-table");
         let mut dumps = Vec::new();
         files_under(&fixture.join("dumps"), "dump", &mut dumps);
         let run = |tag: &str| -> (PathBuf, PathBuf) {
@@ -2744,9 +2749,7 @@ mod fixture_tests {
     #[test]
     fn a_copy_made_for_one_constructor_gives_agda_s_value_in_either_order() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/ownership");
-        let scratch =
-            std::env::temp_dir().join(format!("agda2antt-ownership-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = crate::files::fresh_dir("agda2antt-ownership");
         let o = Opts {
             cmd: "emit".into(),
             libraries: vec![fixture.join("agda/ownership.agda-lib")],
@@ -2826,9 +2829,7 @@ mod fixture_tests {
     #[test]
     fn own_dumps_that_lack_the_declaring_file_give_a_hole_and_no_value() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/ownership");
-        let scratch =
-            std::env::temp_dir().join(format!("agda2antt-ownership-cut-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = crate::files::fresh_dir("agda2antt-ownership-cut");
         let o = Opts {
             cmd: "emit".into(),
             libraries: vec![fixture.join("agda/ownership.agda-lib")],
@@ -2906,9 +2907,7 @@ mod fixture_tests {
     #[test]
     fn a_helper_s_type_that_names_a_call_is_stated_of_the_argument() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/cycle-order");
-        let scratch =
-            std::env::temp_dir().join(format!("agda2antt-cycle-order-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = crate::files::fresh_dir("agda2antt-cycle-order");
         let o = Opts {
             cmd: "emit".into(),
             libraries: vec![fixture.join("agda/cycle-order.agda-lib")],
@@ -2990,11 +2989,14 @@ mod fixture_tests {
     #[test]
     fn an_override_in_the_folder_of_the_other_form_fails_the_run() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/modules");
-        let scratch =
-            std::env::temp_dir().join(format!("agda2antt-misplaced-{}", std::process::id()));
+        let scratch = crate::files::fresh_dir("agda2antt-misplaced");
         let o = emitting(fixture.join("agda/modules.agda-lib"), &scratch);
         let run = |folder: &str, name: &str| {
-            let _ = std::fs::remove_dir_all(&scratch);
+            // (the folder itself stays: it is this test's own)
+            for part in std::fs::read_dir(&scratch).unwrap().flatten() {
+                let _ = std::fs::remove_dir_all(part.path())
+                    .or_else(|_| std::fs::remove_file(part.path()));
+            }
             let folder = scratch.join("overrides").join(folder);
             std::fs::create_dir_all(&folder).unwrap();
             let text = format!("abbrev pub {name} : ℕ\n{name} = zero\n");
@@ -3006,6 +3008,35 @@ mod fixture_tests {
         assert!(!run("Above", "Scale-one") && !run("Woven.First", "a"));
         // a small module takes the form that its overrides have
         assert!(run("Above", "Few-a") && run("Above.Few", "a"));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// What 'emit' does with a link in its output tree (the guard is in 'emit' itself).
+    #[cfg(unix)]
+    #[test]
+    fn emit_writes_nothing_through_a_link() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/modules");
+        let scratch = crate::files::fresh_dir("agda2antt-emit-link");
+        let o = emitting(fixture.join("agda/modules.agda-lib"), &scratch);
+        let dumps = ["Above", "Woven"].map(|m| fixture.join(format!("dumps/{m}.dump")));
+        let emits = || emit(&o, &read_libraries(&o).unwrap(), &dumps);
+        emits().unwrap();
+        let (src, outside) = (scratch.join("src"), scratch.join("outside.antt"));
+        let mut written = Vec::new();
+        files_under(&src, "antt", &mut written);
+        // the module files, not the tree's own: each in turn is a link to a file outside
+        for file in &written {
+            let text = std::fs::read_to_string(file).unwrap();
+            std::fs::write(&outside, "mine\n").unwrap();
+            std::fs::remove_file(file).unwrap();
+            std::os::unix::fs::symlink(&outside, file).unwrap();
+            let said = emits().unwrap_err().to_string();
+            assert!(said.contains("symbolic link"), "{said}");
+            assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n");
+            std::fs::remove_file(file).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        assert!(!written.is_empty());
         let _ = std::fs::remove_dir_all(&scratch);
     }
 

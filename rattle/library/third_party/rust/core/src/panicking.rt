@@ -45,7 +45,9 @@ impl Location {
 }
 
 impl LocationText {
-    pub const fn as_bytes(&self) -> &[u8] {
+    pub const fn as_bytes(&self) -> &[u8]
+        ensures { length result.now ≤ 277 }
+    {
         let all: &[u8] = &self.bytes;
         if self.len <= all.len() {
             all.split_at(self.len).0

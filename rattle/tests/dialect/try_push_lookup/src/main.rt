@@ -13,7 +13,25 @@ impl Mine for Vec<u8> {
     }
 }
 
+trait Make {
+    fn try_extend_from_slice() -> u8;
+}
+
+impl Make for u8 {
+    fn try_extend_from_slice() -> u8 {
+        0
+    }
+}
+
 fn main() {
     let mut v: Vec<u8> = Vec::new();
     println!("{:?}", v.try_push(1));
+    // No trait of the program's has this name, so the library's method is still found.
+    let mut s = String::new();
+    println!("{:?}", s.try_push_str("a"));
+    // A function without `self` isn't a method, so the library's is found after a dot.
+    println!("{:?}", v.try_extend_from_slice(&[2]));
+    // The type's name still calls the library's method beside the trait's.
+    let _ = Vec::try_push(&mut v, 3);
+    println!("{v:?}");
 }

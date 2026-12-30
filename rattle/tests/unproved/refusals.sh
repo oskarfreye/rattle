@@ -57,6 +57,16 @@ refuses 'takes `--incremental`' verdict --incremental
 "$rattle" --help 2> errors | grep -q '^usage'
 [[ ! -s errors ]]
 
+# Even --help needs the compiler's first thread. Linux doesn't enforce this limit for root.
+if (( UID != 0 )); then
+    status=0
+    (ulimit -Su 0 && exec "$rattle" --help) > out 2> errors || status=$?
+    [[ $status == 1 && ! -s out ]]
+    grep -qF "error: can't start a thread" errors
+    grep -qF 'ulimit -u' errors
+    grep -qF 'ulimit -v' errors
+fi
+
 # `--print` answers a question about the compiler, and runs no step.
 says() {
     diff - <("$rattle" --print "$@" 2>&1)
@@ -89,8 +99,32 @@ test
 unix
 END
 "$rattle" --print cfg | grep -qx debug_assertions
+<<<<<<< HEAD
 "$rattle" --print cfg --target arm64-macos | grep -qx 'target_os="macos"'
 says cfg --target arm64-windows <<< "error: unknown target \`arm64-windows\`"
+||||||| 12ee6de17
+=======
+diff <("$rattle" --print cfg) <("$rattle" --print cfg --target x86_64-linux)
+says cfg --target x86_64-windows << 'END'
+debug_assertions
+panic="abort"
+target_abi=""
+target_arch="x86_64"
+target_endian="little"
+target_env="msvc"
+target_family="windows"
+target_has_atomic="16"
+target_has_atomic="32"
+target_has_atomic="64"
+target_has_atomic="8"
+target_has_atomic="ptr"
+target_os="windows"
+target_pointer_width="64"
+target_vendor="pc"
+windows
+END
+says cfg --target plan9 <<< "error: unknown target \`plan9\`"
+>>>>>>> f15bb4b430c8
 says sysroot <<< "error: \`--print\` takes \`target-list\`, \`cfg\` or \`compiler-path\`, and not \`sysroot\`"
 says target-list --tests <<< "error: this \`--print\` doesn't take \`--tests\`"
 says cfg --feature app/fast <<< "error: this option names a crate, so it needs \`--crate-name\`"

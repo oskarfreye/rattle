@@ -1,0 +1,7 @@
+{
+  "name": "toml",
+  "version": "0.1.0",
+  "crates": {
+    "toml": {"path": ".", "deps": ["std"]}
+  }
+}

@@ -2,7 +2,7 @@
 //! a machine with no driver. **Each declaration here is taken from `cuda.h` and trusted**, as is the driver.
 
 use crate::Error;
-use std::ffi::{c_char, c_int, c_uint, c_void};
+use std::ffi::{c_char, c_int, c_uint, c_ulonglong, c_void};
 
 pub type Handle = *mut c_void;
 /// An address in the device's memory.
@@ -86,6 +86,7 @@ macro_rules! api {
     ($($field:ident = $symbol:literal ($($argument:ty),*);)*) => {
         pub struct Api {
             $(pub $field: unsafe extern "system" fn($($argument),*) -> c_int,)*
+            pub graphs: Result<GraphApi, &'static str>,
         }
 
         impl Api {
@@ -102,10 +103,46 @@ macro_rules! api {
                         // SAFETY: `cuda.h` declares the function of this name with these types.
                         unsafe { std::mem::transmute::<*mut c_void, unsafe extern "system" fn($($argument),*) -> c_int>(symbol) }
                     },)*
+                    graphs: GraphApi::load(library),
                 })
             }
         }
     };
+}
+
+macro_rules! optional_api {
+    ($name:ident { $($field:ident = $symbol:literal ($($argument:ty),*);)* }) => {
+        pub struct $name {
+            $(pub $field: unsafe extern "system" fn($($argument),*) -> c_int,)*
+        }
+
+        impl $name {
+            fn load(library: *mut c_void) -> Result<$name, &'static str> {
+                Ok($name {
+                    $($field: {
+                        // SAFETY: `library` is from `open`, and the name ends in 0.
+                        let symbol = unsafe { platform::symbol(library, concat!($symbol, "\0")) };
+                        if symbol.is_null() {
+                            return Err($symbol);
+                        }
+                        // SAFETY: `cuda.h` declares the function of this name with these types.
+                        unsafe { std::mem::transmute::<*mut c_void, unsafe extern "system" fn($($argument),*) -> c_int>(symbol) }
+                    },)*
+                })
+            }
+        }
+    };
+}
+
+optional_api! {
+    GraphApi {
+        stream_begin_capture = "cuStreamBeginCapture_v2"(Handle, c_int);
+        stream_end_capture = "cuStreamEndCapture"(Handle, *mut Handle);
+        graph_instantiate = "cuGraphInstantiateWithFlags"(*mut Handle, Handle, c_ulonglong);
+        graph_launch = "cuGraphLaunch"(Handle, Handle);
+        graph_destroy = "cuGraphDestroy"(Handle);
+        graph_exec_destroy = "cuGraphExecDestroy"(Handle);
+    }
 }
 
 api! {

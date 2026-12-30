@@ -27,31 +27,72 @@ pub fn range<R: RangeBounds<usize> + Drop>(range: R, all: RangeTo<usize>) -> Ran
     }
 {
     let (first, last) = (range.start_bound(), range.end_bound());
+    let len = all.end;
+    // The end is checked first, as in Rust, so that the same message is given where both ends are wrong.
+    let end = match last {
+        Bound::Included(last) => after(*last, len),
+        Bound::Excluded(end) => {
+            let end = *end;
+            if end > len {
+                range_fail(0, end, len);
+            }
+            end
+        }
+        Bound::Unbounded => len,
+    };
     let start = match first {
-        Bound::Included(first) => *first,
-        Bound::Excluded(before) => after(*before, all.end),
+        Bound::Included(first) => {
+            let first = *first;
+            if first > end {
+                range_fail(first, end, len);
+            }
+            first
+        }
+        Bound::Excluded(before) => {
+            let before = *before;
+            if before >= end {
+                range_fail(before, end, len);
+            }
+            before + 1
+        }
         Bound::Unbounded => 0,
     };
-    let end = match last {
-        Bound::Included(last) => after(*last, all.end),
-        Bound::Excluded(end) => *end,
-        Bound::Unbounded => all.end,
-    };
-
-    let fitting = if start <= end && end <= all.end { Some(start..end) } else { None };
-    fitting.expect("range out of bounds")
+    start..end
 }
 
+/// The index after the last one of `..=last`.
 #[inline]
 #[track_caller]
-fn after(index: usize, end: usize) -> usize
-    ensures { result ≡ index + 1 }
-    panics_only_if { end ≤ index }
+fn after(last: usize, len: usize) -> usize
+    ensures { result ≡ last + 1 }
+    ensures { last < len }
+    panics_only_if { len ≤ last }
 {
-    if index >= end {
-        crate::panicking::abort("range out of bounds");
+    if last >= len {
+        range_fail(0, last, len);
     }
-    index + 1
+    last + 1
+}
+
+/// Says in Rust's words why a range has no place among `len` indices.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn range_fail(start: usize, end: usize, len: usize) -> !
+    ensures { ⊥ }
+    panics_only_if { ⊤ }
+{
+    if start > len {
+        crate::panicking::abort_bounds("range start index ", start, " out of range for slice of length ", len, "");
+    }
+    if end > len {
+        crate::panicking::abort_bounds("range end index ", end, " out of range for slice of length ", len, "");
+    }
+    if start > end {
+        crate::panicking::abort_bounds("slice index starts at ", start, " but ends at ", end, "");
+    }
+    // Only `..=len` is left.
+    crate::panicking::abort_bounds("range end index ", end, " out of range for slice of length ", len, "")
 }
 
 impl<'a, T> RefSlice<'a, T> {

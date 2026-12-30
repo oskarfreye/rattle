@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Removes repeats that stand side by side, as `uniq` does to a sorted file.
+///
+/// The contract in words: each run of equal numbers becomes one number, and the order stays. `specs.antt` keeps a number if the one after it differs.
+#[total]
+pub fn dedup(values: &[u32]) -> Vec<u32>
+    ensures { result ≡ specs.dedup values.now }
+{
+    let mut kept = Vec::new();
+    let mut last = None;
+    for &value in values {
+        if last != Some(value) {
+            kept.push(value);
+        }
+        last = Some(value);
+    }
+    kept
+}

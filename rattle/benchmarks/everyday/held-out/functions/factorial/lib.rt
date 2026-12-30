@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// The number of ways to order `n` things.
+///
+/// The contract in words: the caller gives at most 20, since 21! needs more than 64 bits. The answer is the product of the numbers from 1 to `n`, and 1 for 0.
+#[total]
+pub fn factorial(n: u32) -> u64
+    requires { n ≤ 20 }
+    ensures { result ≡ specs.factorial n }
+{
+    let mut product: u64 = 1;
+    for i in 1..=n {
+        product *= i as u64;
+    }
+    product
+}

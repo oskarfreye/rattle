@@ -11,10 +11,15 @@ use crate::names::{self, Crate};
 use crate::run;
 use crate::write::{self, Written};
 
+/// A message or a path as the tests write it: with `/`, also where the system's separator is `\`.
+fn slashed(text: String) -> String {
+    if cfg!(windows) { text.replace('\\', "/") } else { text }
+}
+
 /// The crate whose files are these, the root first.
 fn read(files: &[(&str, &str)]) -> Result<Crate, String> {
     let files: BTreeMap<PathBuf, String> = files.iter().map(|(name, text)| (PathBuf::from(name), text.to_string())).collect();
-    names::read_crate(Path::new("src/lib.rs"), &|file: &Path| Ok(files.get(file).cloned()))
+    names::read_crate(Path::new("src/lib.rs"), &|file: &Path| Ok(files.get(file).cloned())).map_err(slashed)
 }
 
 fn header_of(files: &[(&str, &str)]) -> Written {
@@ -180,11 +185,61 @@ fn a_contract_is_no_part_of_the_signature() {
             requires* { n ≡ n }
             ensures { result ≡ n }
         { if n > 1 { n / 2 } else { 0 } }
+        #[unsafe(no_mangle)]
+        pub extern \"C\" fn named(n: u32) -> u32
+            requires small { n ≡ n }
+            ghost count: { ℕ }
+            requires* owned { n ≡ n }
+            ensures low { result ≡ n }
+            ensures high { result ≡ n }
+        { if n > 1 { n / 2 } else { 0 } }
+        asm fn sum(n: u32) -> u32 for \"x86-64-v3\" { specs.sum } ghost most: { ℕ } { n }
         #[unsafe(no_mangle)] pub extern \"C\" fn after<'a>(n: &'a u32) -> &'a u32 where 'a: 'a { n }
         ",
     );
     has(&text, "uint32_t half(uint32_t n);");
+    has(&text, "uint32_t named(uint32_t n);");
     has(&text, "const uint32_t *after(const uint32_t *n);");
+}
+
+#[test]
+fn an_item_ends_where_the_next_one_starts() {
+    for item in [
+        "asm fn sum(x: &[u32]) -> u32 requires few { x } ensures { y } for \"x86-64-v3\" { specs.sum } { 1 }",
+        "final fn last() {}",
+        "access::thread_local! { static COUNT: u32 = 5; }",
+        "::access::thread_local! { static COUNT: u32 = 5; }",
+        "crate::made!(COUNT);",
+        "macro_rules! made { () => { fn inner() {} }; }",
+        "static COUNT: Count = Count { now: 5 };",
+        "ghost Sized: { Type } = { Nat };",
+        "ghost { from Sums use Sized };",
+        "fn lanes() -> Lanes<{ 4 }> { new() }",
+        "fn lanes<F>(f: F) where F: Fn() -> Lanes<{ 4 }> { f() }",
+        "fn stop(f: fn() -> !) -> ! { f() }",
+        "impl Lanes<{ 4 }> { fn new() {} }",
+        "impl<T> Has<{ 4 }> for Many<T> where T: Fn(u8) -> Lanes<{ 4 }> { fn new() {} }",
+        "impl !Send for Lanes<{ 4 }> {}",
+        "trait Four: Has<{ 4 }> { fn new(); }",
+        "struct Held<T> where T: Has<{ 4 }> { it: T }",
+        "enum Kept<T> where T: Has<{ 4 }> { It(T) }",
+    ] {
+        let source = format!("#[unsafe(no_mangle)] extern \"C\" fn before() {{}} {item} #[unsafe(no_mangle)] extern \"C\" fn after() {{}}");
+        let text = header(&source);
+        let calls: Vec<&str> = text.lines().filter(|line| line.ends_with(");")).collect();
+        assert_eq!(calls, ["void before(void);", "void after(void);"], "{item}");
+    }
+    let written = header_of(&[(
+        "src/lib.rs",
+        "
+        #[unsafe(no_mangle)] asm fn sum() -> u32 for \"x86-64-v3\" { specs.sum } { 1 }
+        impl Lanes<{ 4 }> { #[unsafe(no_mangle)] extern \"C\" fn method() {} }
+        #[repr(C)] pub struct Held where u8: Has<{ 4 }> { it: u8 }
+        #[unsafe(no_mangle)] extern \"C\" fn hold(held: Held) {}
+        ",
+    )]);
+    assert_eq!(written.left_out.iter().map(|(name, _)| name.as_str()).collect::<Vec<&str>>(), ["sum", "method"]);
+    has(&written.header, "uint8_t it;");
 }
 
 #[test]
@@ -431,10 +486,22 @@ fn the_command_line_names_one_crate() {
     }
 }
 
+/// A new folder that only this user can look into. One that is there already, which may be anyone's, is
+/// never used or emptied: the next name is tried.
 fn folder(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("cbindgen-test-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(folder.join("src")).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut new = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+    let folder = (0..)
+        .map(|number| std::env::temp_dir().join(format!("cbindgen-test-{}-{name}-{number}", std::process::id())))
+        .find(|folder| match new.create(folder) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => panic!("{}: {error}", folder.display()),
+        })
+        .unwrap();
+    fs::create_dir(folder.join("src")).unwrap();
     folder
 }
 
@@ -568,4 +635,71 @@ fn a_file_that_ends_in_the_middle_is_read_to_its_end() {
         let _ = read(&[("src/lib.rs", text)]);
     }
     assert!(read(&[("src/lib.rs", "h!=5,")]).is_ok());
+}
+
+#[test]
+fn text_from_the_crate_cannot_leave_its_comment() {
+    // To C a `\r` ends a line, and a `\` before it joins that line to the next: `*`, `\`, `\r`, `/` ends a comment.
+    let source = "/// a *\\\r/ int planted; /\\\r* b\n#[unsafe(no_mangle)]\npub extern \"C\" fn f() {}";
+    let all = read(&[("src/lib.rs", source)]).unwrap();
+    let text = write::header(&all, "x */ int titled; /*\r\ny").header;
+    assert!(!text.contains('\r'), "{text:?}");
+    assert!(text.contains("planted") && text.contains("titled"), "{text}");
+    // Each of the two is between the start and the end of one comment.
+    for word in ["planted", "titled"] {
+        let at = text.find(word).unwrap();
+        let start = text[..at].rfind("/*").unwrap();
+        assert!(!text[start..at].contains("*/"), "{word}:\n{text}");
+    }
+}
+
+#[test]
+fn a_folder_that_is_there_is_left_alone() {
+    let first = folder("taken");
+    std::fs::write(first.join("theirs"), "x").unwrap();
+    let second = folder("taken");
+    assert_ne!(first, second);
+    assert!(first.join("theirs").is_file() && !second.join("theirs").exists());
+    std::fs::remove_dir_all(&first).unwrap();
+    std::fs::remove_dir_all(&second).unwrap();
+}
+
+/// Runs `work` and fails the test if it takes more than a minute.
+fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver.recv_timeout(std::time::Duration::from_secs(60)).expect("it went on for a minute")
+}
+
+#[test]
+fn a_constant_that_many_name_is_read_once() {
+    let mut source = "pub const C0: u64 = 1 - 1;\n".to_string();
+    for at in 1..=12 {
+        let twelve = vec![format!("C{}", at - 1); 12].join(" + ");
+        source.push_str(&format!("pub const C{at}: u64 = {twelve};\n"));
+    }
+    source.push_str("#[unsafe(no_mangle)]\npub extern \"C\" fn f() {}\n");
+    has(&within(move || header(&source)), "#define C12 0ull");
+}
+
+#[test]
+fn many_names_that_are_one_in_c_get_numbers() {
+    // Each of these is `_` in C.
+    let variants: String = (0..20_000u32).map(|at| format!("{},\n", char::from_u32(0x4e00 + at).unwrap())).collect();
+    let fields: String = (0..20_000u32).map(|at| format!("pub {}: u8,\n", char::from_u32(0x4e00 + at).unwrap())).collect();
+    let source = format!("#[repr(C)] pub enum E {{\n{variants}}}\n#[repr(C)] pub struct S {{\n{fields}}}\n#[unsafe(no_mangle)]\npub extern \"C\" fn f(e: E, s: S) {{}}\n");
+    let text = within(move || header(&source));
+    for line in ["E__ = 0,", "E___ = 1,", "E_____ = 3,", "E___4 = 4,", "uint8_t ___;", "uint8_t __4;", "uint8_t __19999;"] {
+        has(&text, line);
+    }
+    assert!(text.len() < 1 << 21, "{}", text.len());
+}
+
+#[test]
+fn a_field_that_takes_no_place_takes_no_name() {
+    // Both names are `_` in C, and only the second is written.
+    let source = "#[repr(C)] pub struct S { pub é: core::marker::PhantomData<u8>, pub ü: u8 }\n#[unsafe(no_mangle)]\npub extern \"C\" fn f(s: S) {}\n";
+    has(&header(source), "uint8_t _;");
 }

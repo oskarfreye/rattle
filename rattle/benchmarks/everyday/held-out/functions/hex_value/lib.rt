@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// The value of one hexadecimal digit, for a color code.
+///
+/// The contract in words: `0` to `9` give 0 to 9, `a` to `f` and `A` to `F` give 10 to 15, and every other byte gives `None`.
+#[total]
+pub fn hex_value(byte: u8) -> Option<u8>
+    ensures digit { 48 ≤ byte → byte ≤ 57 → result ≡ Some (byte - 48) }
+    ensures small { 97 ≤ byte → byte ≤ 102 → result ≡ Some (byte - 87) }
+    ensures capital { 65 ≤ byte → byte ≤ 70 → result ≡ Some (byte - 55) }
+    ensures other { (byte < 48) ⊎ ((57 < byte) × (byte < 65)) ⊎ ((70 < byte) × (byte < 97)) ⊎ (102 < byte) → result ≡ None }
+{
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}

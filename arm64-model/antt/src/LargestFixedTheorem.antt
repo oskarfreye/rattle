@@ -1,0 +1,80 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- THEOREM about the bytes of `largest` as the MENDED compiler writes them (LargestFixedCode.antt: the same function as LargestCode.antt, built with the commit that
+-- cuts numbers to size before an `as`; the save offsets of x19 and x20 are now [x29, #-24]): for every start state in `Start`, the model returns to the address in
+-- x30 after 18 steps with x0 the larger of x0 and x1, and the calling convention of Convention.antt holds: sp as before, x19 to x29 as before. It is the same
+-- statement that tools/plants/PlantLargestConv.antt claims for the faulty bytes and that antt refuses there.
+--
+-- NOT SAID: nothing about the compiler, about how the system starts the program (the statement has an SP that is a multiple of 16, `align`, as a
+-- premise: the processor faults on a load or store through any other, and the model stops there), about threads, interrupts or caches. The model was
+-- compared with 35 recorded cases and an emulator (qemu) so far, no chip.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌%◌
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use some
+from std.Path use refl, ◌≡◌, ap, sym, ◌∙◌
+from a64.State use State
+from a64.Convention use Convention
+from a64.Proof use runN
+from a64.LargestFixedCode use largestFixedCodeWords
+from a64.LargestFixedSym use largestFixed0Code, largestFixed0Hyp, largestFixed0Kept, largestFixed0Mem, largestFixed0Pc, largestFixed0R0, largestFixed0R19, largestFixed0R20, largestFixed0R29, largestFixed0R30, largestFixed0Run, largestFixed0S18, largestFixed0Sp18, largestFixed1Code, largestFixed1Hyp, largestFixed1Kept, largestFixed1Mem, largestFixed1Pc, largestFixed1R0, largestFixed1R19, largestFixed1R20, largestFixed1R29, largestFixed1R30, largestFixed1Run, largestFixed1S18, largestFixed1Sp18, largestFixedMapped
+
+from a64.LargestTheorem use cmpCases, maxN, maxN-ge, maxN-lt
+
+-- what the start state must be (b is the address of the first word of LargestFixedCode.antt)
+pub record Start (b : ℕ) (s : State) : Type 0 where
+  pub atFn : s.pc ≡ b
+  pub fits : b + 84 < 18446744073709551616
+  pub mapped : largestFixedMapped b s
+  pub w0 : s.regs 0 < 18446744073709551616
+  pub w1 : s.regs 1 < 18446744073709551616
+  pub w19 : s.regs 19 < 18446744073709551616
+  pub w20 : s.regs 20 < 18446744073709551616
+  pub w28 : s.regs 28 < 18446744073709551616
+  pub w29 : s.regs 29 < 18446744073709551616
+  pub w30 : s.regs 30 < 18446744073709551616
+  pub user : s.sp < 9223372036854775808
+  -- the stack limit (x28) is at least 192 bytes below the stack pointer
+  pub room : s.regs 28 + 192 ≤ s.sp
+  -- the stack pointer is a multiple of 16: the processor faults on a load or store through an SP that is not, and the model stops there
+  -- (`spFault`). Linux starts a program with such an SP, the frames below keep it, and here it is a premise.
+  pub align : s.sp % 16 ≡ 0
+
+pub record Frame (s r : State) : Type 0 where
+  pub result : r.regs 0 ≡ maxN (s.regs 0) (s.regs 1)
+  pub conv : Convention s r
+  pub code : r.code ≡ s.code
+  pub mem : (x : ℕ) → (x < s.sp - 40 ⊎ s.sp ≤ x) → r.mem x ≡ s.mem x
+
+pub largestFixedMax : (b : ℕ) (s : State) → Start b s → (r : State) × (runN 18 s ≡ some r) × Frame s r
+largestFixedMax b s st = go (cmpCases (s.regs 0) (s.regs 1))
+  where
+    go : ((s.regs 1) ≤ (s.regs 0)) ⊎ ((s.regs 0) < (s.regs 1)) → (r : State) × (runN 18 s ≡ some r) × Frame s r
+    go (inl c) = (largestFixed0S18 s, largestFixed0Run b s (omega st.atFn) st.mapped st.fits h0, fr0)
+      where
+        h0 : largestFixed0Hyp s
+        h0 = record { halign = st.align; hsp = st.user; hlow = omega st.room; w0 = st.w0; w1 = st.w1; w19 = st.w19; w20 = st.w20; w28 = st.w28; w29 = st.w29; w30 = st.w30
+          ; c3 = omega (st.room, st.w28); c3a = omega st.user; c3y = omega (st.room, st.user, st.w28); c11 = omega (c, st.w1) }
+        fr0 : Frame s (largestFixed0S18 s)
+        fr0 = record { result = largestFixed0R0 s h0 ∙ sym (maxN-ge (s.regs 0) (s.regs 1) c)
+          ; conv = record { returns = largestFixed0Pc s h0; stack = largestFixed0Sp18 s h0
+              ; kept = λ i l u. keptAll i l u }
+          ; code = largestFixed0Code s; mem = largestFixed0Mem s h0 }
+          where
+            keptAll : (i : ℕ) → 19 ≤ i → i ≤ 29 → (largestFixed0S18 s).regs i ≡ s.regs i
+            keptAll i l u = largestFixed0Kept s h0 i omega
+    go (inr c) = (largestFixed1S18 s, largestFixed1Run b s (omega st.atFn) st.mapped st.fits h1, fr1)
+      where
+        h1 : largestFixed1Hyp s
+        h1 = record { halign = st.align; hsp = st.user; hlow = omega st.room; w0 = st.w0; w1 = st.w1; w19 = st.w19; w20 = st.w20; w28 = st.w28; w29 = st.w29; w30 = st.w30
+          ; c3 = omega (st.room, st.w28); c3a = omega st.user; c3y = omega (st.room, st.user, st.w28); c11 = omega (c, st.w1) }
+        fr1 : Frame s (largestFixed1S18 s)
+        fr1 = record { result = largestFixed1R0 s h1 ∙ sym (maxN-lt (s.regs 0) (s.regs 1) c)
+          ; conv = record { returns = largestFixed1Pc s h1; stack = largestFixed1Sp18 s h1
+              ; kept = λ i l u. keptAll i l u }
+          ; code = largestFixed1Code s; mem = largestFixed1Mem s h1 }
+          where
+            keptAll : (i : ℕ) → 19 ≤ i → i ≤ 29 → (largestFixed1S18 s).regs i ≡ s.regs i
+            keptAll i l u = largestFixed1Kept s h1 i omega omega

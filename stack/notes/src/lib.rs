@@ -46,7 +46,7 @@
 //! - without a session every route that changes anything, and every read of
 //!   notes, answers 401;
 //! - a request that changes something and carries an `Origin` other than its
-//!   own `Host` is refused with 403;
+//!   own `Host` is refused with 403, and over TLS an `http://` origin is one;
 //! - a note shows on the page exactly as typed, escaped, and has 1 to
 //!   `MAX_NOTE` characters and no U+0000; an account keeps at most
 //!   `MAX_NOTES` notes, and the app at most `MAX_USERS` accounts;
@@ -127,9 +127,11 @@ pub struct Options {
 
 pub const USAGE: &str = "usage: notes [ADDRESS] [--tls CHAIN KEY]";
 
-/// Reads the arguments after the program's name. With no address, all interfaces and `port` (the `PORT` of the
-/// environment) or 8080.
-pub fn parse_args(args: &[String], port: Option<&str>) -> Result<Options, String> {
+/// Reads the arguments after the program's name. With no address, `port` (the `PORT` of the environment) or
+/// 8080, on all interfaces if something says that others may reach it: `--tls`, a `PORT` (a container platform,
+/// which ends TLS in front) or `proxied` (`NOTES_SECURE=1`). With none of these only this machine can, since
+/// passwords and cookies would cross the network in plain HTTP.
+pub fn parse_args(args: &[String], port: Option<&str>, proxied: bool) -> Result<Options, String> {
     let (mut address, mut tls) = (None, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -144,7 +146,8 @@ pub fn parse_args(args: &[String], port: Option<&str>) -> Result<Options, String
             return Err(format!("one address only\n{USAGE}"));
         }
     }
-    let address = address.unwrap_or_else(|| format!("0.0.0.0:{}", port.unwrap_or("8080")));
+    let host = if tls.is_some() || port.is_some() || proxied { "0.0.0.0" } else { "127.0.0.1" };
+    let address = address.unwrap_or_else(|| format!("{host}:{}", port.unwrap_or("8080")));
     Ok(Options { address, tls })
 }
 
@@ -302,7 +305,7 @@ fn on(ctx: &Arc<Ctx>, handler: fn(&Ctx, &Call) -> Response) -> Handler {
     let ctx = ctx.clone();
     Box::new(move |call: &Call| {
         let reads = matches!(call.request.method.as_str(), "GET" | "HEAD");
-        let response = if !reads && !same_origin(call.request) {
+        let response = if !reads && !same_origin(call.request, ctx.config.secure) {
             Refusal::new(403, "a request from another site is refused").response()
         } else {
             handler(&ctx, call)
@@ -343,7 +346,7 @@ fn behind_local_proxy(ctx: &Ctx, call: &Call) -> bool {
 fn on_attempt(ctx: &Arc<Ctx>, limit: &Limit, handler: fn(&Ctx, &Call) -> Response, form: bool) -> Handler {
     let (ctx, limit) = (ctx.clone(), limit.clone());
     Box::new(move |call: &Call| {
-        let response = if !same_origin(call.request) {
+        let response = if !same_origin(call.request, ctx.config.secure) {
             Refusal::new(403, "a request from another site is refused").response()
         } else if behind_local_proxy(&ctx, call) {
             // Every client has the proxy's address: one bucket would let one client turn sign in off for all.
@@ -374,12 +377,13 @@ fn on_attempt(ctx: &Arc<Ctx>, limit: &Limit, handler: fn(&Ctx, &Call) -> Respons
 /// Whether a request that changes something comes from this site. A browser
 /// sends `Origin` on every such request; a program that sends none (curl) is not
 /// a browser that someone else's page is steering. `SameSite=Lax` already keeps
-/// the cookie off a cross-site POST, and this is the second layer.
-fn same_origin(request: &Request) -> bool {
+/// the cookie off a cross-site POST, and this is the second layer. An app that is
+/// reached over TLS (`secure`) takes no `http://` origin: a page of its name that
+/// came over plain HTTP may be anyone's.
+fn same_origin(request: &Request, secure: bool) -> bool {
     let Some(origin) = request.header("Origin") else { return true };
     let Some(host) = request.header("Host") else { return false };
-    let authority = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://"));
-    authority.is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+    http::origin::is_this_site(origin, host, secure)
 }
 
 /// No caching of what depends on a session, no guessing of the type, no
@@ -598,7 +602,9 @@ impl Ctx {
                 self.start(id)
             }
             _ => {
-                if tracked {
+                // A password that is too long was refused unhashed: it is no guess, and counting it would let
+                // requests that cost nothing fill the table.
+                if tracked && password.len() <= auth::password::MAX_PASSWORD {
                     self.throttle.failed(name, now);
                 }
                 Err(Refusal::new(401, "wrong name or password"))

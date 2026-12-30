@@ -22,6 +22,8 @@ fn bytes<'a>(path: &'a CowPath<'_>) -> &'a [u8]
 impl<'a, 'b: 'a> DerefUnsized<'a> for CowPath<'b> {
     type Ref = RefPath<'a>;
 
+    ghost lends = { λ it lent. lent.bytes.now ≡ specs.path_contents it };
+
     fn deref(&'a self) -> RefPath<'a> {
         RefPath::of(bytes(self))
     }

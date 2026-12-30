@@ -23,8 +23,16 @@ compiles() {
 }
 
 "$rattle" --explain > codes
+<<<<<<< HEAD
 [[ $(wc -l < codes) -ge 15 ]] || { echo "--explain listed fewer than 15 codes"; exit 1; }
 [[ -z $(sort codes | uniq -d) ]] || { echo "--explain listed a code more than once"; exit 1; }
+||||||| 12ee6de17
+[[ $(wc -l < codes) -ge 15 ]]
+[[ -z $(sort codes | uniq -d) ]]
+=======
+[[ $(wc -l < codes) -ge 20 ]]
+[[ -z $(sort codes | uniq -d) ]]
+>>>>>>> f15bb4b430c8
 while read -r code; do
     "$rattle" --explain "$code" > text
     # Its lines are indented, between the two headings and after the last.

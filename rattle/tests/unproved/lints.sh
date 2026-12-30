@@ -560,6 +560,44 @@ grep -qF 'warning: function `inside` is deprecated: it moved [deprecated]' print
 grep -qF 'warning: variant `A` is deprecated: use `B` [deprecated]' printed
 below=()
 
+# A method that rustc and the library read differently: the warning is at the `impl`, if the crate has a call `.name(`, or
+# if the trait is `pub`. rustc runs `std`'s `String::as_mut_str`, which the library lacks; the library runs its own
+# `Box::as_ref`, which `std` has only as a trait's. `Vec::try_push` and `File::close`, which `std` lacks, give way to a
+# trait that fits, and the warning says only that a call may differ. A path call is the same in both, a type of the
+# crate's own named `Vec` is no `std` type, and `allow` silences it.
+for file in std_names.rs std_names.rt; do
+    cat > $file <<'END'
+use std::fs::File;
+trait Push { fn try_push(&mut self, value: u8); }
+impl Push for Vec<u8> { fn try_push(&mut self, _value: u8) {} }
+//                         ^
+trait Edit { fn as_mut_str(&mut self); }
+impl Edit for String { fn as_mut_str(&mut self) {} }
+pub trait Open { fn close(&mut self); }
+impl Open for File { fn close(&mut self) {} }
+//                      ^
+struct Outer;
+struct Inner(Outer);
+impl AsRef<Outer> for Box<Inner> { fn as_ref(&self) -> &Outer { &self.0 } }
+//                                    ^
+mod own { pub struct Vec; impl super::Push for Vec { fn try_push(&mut self, _value: u8) {} } }
+#[allow(std_name_collision)]
+impl Push for Vec<u16> { fn try_push(&mut self, _value: u8) {} }
+fn main() {
+    let mut v: Vec<u8> = Vec::new();
+    v.try_push(1);
+    Edit::as_mut_str(&mut String::new());
+    let b = Box::new(Inner(Outer));
+    let _o: &Outer = b.as_ref();
+}
+END
+    marked $file std_name_collision
+    grep -qF 'warning: the library'"'"'s `Vec` has a method `try_push` of its own, which Rust'"'"'s `std` lacks' printed
+    grep -qF 'nobody here calls it that way, but its trait is `pub`, so another crate may' printed
+    grep -qF 'which Rust has only as `AsRef::as_ref`' printed
+    [[ $(grep -c '\[std_name_collision\]' printed) == 3 ]]
+done
+
 # The same word in an attribute or in a clause is no use.
 cat > words.rt <<'END'
 #[deprecated] pub fn old() {}

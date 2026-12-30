@@ -430,6 +430,25 @@ pub(super) struct Unread {
     file: std::cell::OnceCell<Option<CachedFile>>,
 }
 
+/// How the `unread` text of a line begins that states what its module passes on whole and nothing else: no run may leave such a module unread.
+const PASSES_ONLY: char = '-';
+
+/// Whether a line's `unread` text lets its module be left unread.
+fn leaves_unread(stated: &str) -> bool {
+    !stated.starts_with(PASSES_ONLY)
+}
+
+/// The `unread` text of the line of a module that no run may leave unread but that passes a module on whole: the six lines, which are the module's own, stay empty, and only the public rows that denote a module follow. [`passes_whole_of`] reads them; [`Unread::read`] refuses the text. `None`: the module passes none on.
+fn passes_only(head: crate::artifact::Head<'_>) -> Option<String> {
+    let mut all = String::new();
+    for row in head.passes().iter().filter(|row| row.public) {
+        if let Denotes::Module(name) = &row.denotes {
+            all.push_str(&format!("\n1m{}\t{name}\t", row.spelling));
+        }
+    }
+    (!all.is_empty()).then(|| format!("{PASSES_ONLY}\n\n\n\n\n{all}"))
+}
+
 /// The modules that the public rows of a line's `unread` text denote (the rows are those that [`Unread::read`] reads): what the module passes on whole (C104). The six lines before them are the line's own.
 pub(super) fn passes_whole_of(stated: &str) -> Vec<String> {
     let rows = stated.split('\n').skip(6);
@@ -1102,8 +1121,9 @@ impl Front {
             self.above.roots.is_empty() && self.sources.iter().all(|s| s.standing.is_empty());
         let records = Vec::from_iter(self.sources.iter().map(|s| s.record.clone()));
         move |name| {
-            let line =
-                |it: &std::sync::Arc<Record>| Some(it.rest(it.number(name)?)?.unread.is_some());
+            let line = |it: &std::sync::Arc<Record>| {
+                Some(it.rest(it.number(name)?)?.unread.is_some_and(leaves_unread))
+            };
             !none && records.iter().any(|it| line(it) == Some(true))
         }
     }
@@ -1222,7 +1242,8 @@ impl Front {
         resolve: &mut Resolve<'_>,
     ) -> Option<(Unread, [Vec<u32>; 2], ModuleText)> {
         let own = &self.sources[0].record;
-        if (own.number(name).and_then(|k| own.rest(k))).is_some_and(|line| line.unread.is_some()) {
+        let line = own.number(name).and_then(|k| own.rest(k));
+        if line.is_some_and(|line| line.unread.is_some_and(leaves_unread)) {
             self.stands_below(name, resolve);
         }
         // (A module that is no root, and whose file lies below, may also have a line that is lent.)
@@ -1230,7 +1251,10 @@ impl Front {
         if !self.sources.iter().any(stands) && lets_stand_below(name, resolve) {
             let now = &mut self.now;
             let _ = self.sources.iter_mut().skip(1).any(|s| {
-                let spared = |&k: &u32| s.record.rest(k).is_some_and(|it| it.unread.is_some());
+                let spared = |&k: &u32| {
+                    let line = s.record.rest(k);
+                    line.is_some_and(|it| it.unread.is_some_and(leaves_unread))
+                };
                 s.in_hand =
                     (s.record.number(name).filter(spared)).filter(|&k| !s.is_root[k as usize]);
                 s.lets_stand(name, now, true, resolve)
@@ -1530,14 +1554,17 @@ impl Front {
                         below,
                         by_its_head: line.by_its_head,
                         says: line.says.map(|says| says.map(str::to_string)),
-                        unread: (line.unread.filter(|_| !over_in_part)).map(str::to_string),
+                        unread: (line.unread)
+                            .filter(|it| !over_in_part || !leaves_unread(it))
+                            .map(str::to_string),
                     })
                 })()
             };
         }
-        // (A host that keeps records of no module is taken to throw the directory away, so no record is begun there. One that is there is kept up.)
-        let names = (graph.mods.iter().map(|m| &m.text.name)).chain(self.roots.iter().flatten());
-        let is_wanted = record.names() > 0 || { names }.any(|it| (opts.keeps_records)(it, true));
+        // (A host that keeps records of no module is taken to throw the directory away, so no record is begun there. One that is there is kept up, but by a run that keeps no file.)
+        let names = || (graph.mods.iter().map(|m| &m.text.name)).chain(self.roots.iter().flatten());
+        let is_wanted = names().any(|it| (opts.keeps_files)(it))
+            && (record.names() > 0 || names().any(|it| (opts.keeps_records)(it, true)));
         // (the heads of the files that this run wrote are read side by side, some hundreds at a time, by as many threads as the process's limits leave room for)
         let helpers = antt_text::Pool::new(cache.threads).helpers();
         let heads = graph.order.chunks(512).flat_map(|these| {
@@ -1847,17 +1874,8 @@ impl Front {
                 .and_then(|waits| {
                     Unread::stated(head, of_head, (m.list.get(), waits, m.has_tactics()))
                 });
-            // (A module that passes a module on whole by a public row, and has no `unread` text, has no line at all: the rows that name what it passes on are in that text alone, so a line without it would say "nothing" for "not stated" (C104). It is visited each time, and its cached file is still taken.)
-            if unread.is_none()
-                && head
-                    .passes()
-                    .iter()
-                    .any(|row| row.public && matches!(row.denotes, Denotes::Module(_)))
-            {
-                deep[k] = None;
-                dropped.extend(record.number(name).filter(|&r| record.has_a_line(r)));
-                continue;
-            }
+            // (What a module passes on whole is read from its line's `unread` text alone ([`passes_whole_of`]), so the line of one that may not be left unread states that and nothing else: a line without it would say "nothing" for "not stated" (C104).)
+            let unread = unread.or_else(|| passes_only(head));
             let says_the_same = |was: Option<[&str; crate::artifact::SAID]>| match (was, &said) {
                 (None, None) => true,
                 (Some(was), Some(said)) => was.iter().zip(said).all(|(was, said)| was == said),

@@ -1,0 +1,10 @@
+{
+  "name": "lsp",
+  "version": "0.1.0",
+  "crates": {
+    "lsp": {"path": ".", "deps": ["std", "json"]}
+  },
+  "packages": {
+    "json": {"version": "0.1.0", "path": "../json"}
+  }
+}

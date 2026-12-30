@@ -12,14 +12,32 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-if [ "${1:-}" != --unproved ]; then
-  echo "error: no contract is proved of the MIR, so the first argument has to be --unproved" >&2
-  exit 2
-fi
-shift
-
-here=$(dirname "$(realpath "$0")") manifest=$(realpath "$1") output=$(realpath "$2")
-rm -f "$output"
+here=$(dirname "$(realpath "$0")") check=
+case "${1:-}" in
+  --unproved)
+    manifest=$(realpath "$2") output=$(realpath "$3")
+    rm -f "$output" ;;
+  --check)
+    # Stops after MIR: it translates the crates named after CRATES, and fails on a refusal that SKIPPED lacks.
+    # It is the first part of a build, so it has no rules of its own.
+    manifest=$(realpath "$2") check=" ${*:3} "
+    [ -n "${SKIPPED:-}" ] && [ $# -ge 3 ] || { echo "error: --check needs SKIPPED and the names of crates" >&2; exit 2; } ;;
+  *)
+    echo "error: no contract is proved of the MIR, so the first argument has to be --unproved" >&2
+    exit 2 ;;
+esac
+export LC_ALL=C
+mapfile -t manifest_lines < "$manifest"
+# These names become parts of filenames and AnTT modules, or text in generated terms.
+for line in "${manifest_lines[@]}"; do
+  read -r -a fields <<< "$line"
+  for name in "${fields[0]:-}" "${fields[@]:2}"; do
+    if [[ ! $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ || $name == _ ]]; then
+      printf 'error: invalid crate name %q\n' "$name" >&2
+      exit 2
+    fi
+  done
+done
 for list in ${SKIPPED:-} ${UNCOMPILED:-}; do [ -f "$list" ] || { echo "error: there is no file $list" >&2; exit 2; }; done
 "$here/../mounts/generate.sh" --check
 "$here/../../bootstrap/mounts/generate.sh"
@@ -34,7 +52,7 @@ export imports=$here/imports
 source "$here/../../bootstrap/modules.sh"
 
 # The backend's proof comes first, so that a broken one doesn't wait for the front end.
-"$ANTT" check --step-limit 400000000000 --memory-limit 256GiB "$here/../../bootstrap/proof/src/Theorem.antt" > proof.log 2>&1 ||
+[ "$check" ] || "$ANTT" check --step-limit 400000000000 --memory-limit 256GiB "$here/../../bootstrap/proof/src/Theorem.antt" > proof.log 2>&1 ||
   { cat proof.log >&2; exit 1; }
 
 # Writes "104 ∷ 105 ∷" as 'text "hi" ++', which antt checks and loads several times faster.
@@ -91,7 +109,8 @@ pieces() {
 
 # Syntax, in batches of a crate's files.
 mkdir -p pieces
-while read -r name root _ || [ "$name" ]; do
+for line in "${manifest_lines[@]}"; do
+  read -r name root _ <<< "$line"
   batch=100 size=0
   : > "Syntax${batch}_$name.list"
   pieces "$name" "$root" | while read -r piece module; do
@@ -99,7 +118,7 @@ while read -r name root _ || [ "$name" ]; do
     size=$((size + $(wc -c < "$piece")))
     echo "$piece $module" >> "Syntax${batch}_$name.list"
   done
-done < "$manifest"
+done
 
 parse() {
   local sources
@@ -116,7 +135,8 @@ limits="(record { max_type_depth = ${MAX_TYPE_DEPTH:-DEFAULT_TYPE_DEPTH} })"
 effort="(record { search_depth = ${SEARCH_DEPTH:-DEFAULT_SEARCH_DEPTH};
   max_macro_depth = ${MAX_MACRO_DEPTH:-DEFAULT_MACRO_DEPTH} })"
 every='(λ _. no_item)' items="(no_items $limits $effort)" crates=()
-while read -r name root dependencies || [ "$name" ]; do
+for line in "${manifest_lines[@]}"; do
+  read -r name root dependencies <<< "$line"
   echo "names: $name" >&2
   syntax=$(ls Syntax???_"$name".list | sed 's/\.list$//') parts=
   crate="$items (record { name = text \"$name\"; dependencies = $(texts $dependencies); files = [] })
@@ -139,12 +159,14 @@ while read -r name root dependencies || [ "$name" ]; do
 
   crates+=("Crate_$name")
   every="(then_named $every Crate_$name)" items="(items_of $every Crate_$name)"
-done < "$manifest"
+done
 echo "$items" | define Every Items "${crates[@]}"
 
 # MIR, in batches of items.
 translate() {
-  echo "translate_batch Seen_$3 $1 $2" | step "Mir$1" Translated "Seen_$3"
+  local first last name
+  read -r first last name <<< "$1"
+  echo "translate_batch Seen_$name $first $last" | step "Mir$first" Translated "Seen_$name"
 }
 export -f step translate
 
@@ -154,7 +176,8 @@ echo "MIR: $((${#cuts[@]} - 1)) batches" >&2
 
 # A process pays for each module that it imports, so a batch gets only the crates below its own.
 declare -A below starts
-while read -r name root dependencies || [ "$name" ]; do
+for line in "${manifest_lines[@]}"; do
+  read -r name root dependencies <<< "$line"
   wanted=" ${crates[0]} Crate_$name $(for it in $dependencies; do echo -n "${below[$it]} "; done)"
   every='(λ _. no_item)' below[$name]=
   for crate in "${crates[@]}"; do
@@ -162,12 +185,18 @@ while read -r name root dependencies || [ "$name" ]; do
   done
   echo "items_of $every Crate_$name" | define "Seen_$name" Items ${below[$name]}
   starts[$(head -c 200 "Crate_$name" | sed -En '1s/^[^=]*= \[\]; count = ([0-9]+).*/\1/p')]=$name
-done < "$manifest"
+done
 
 for ((i = 1; i < ${#cuts[@]}; i++)); do
   name=${starts[${cuts[i - 1]}]:-$name}
+  [ -z "$check" ] || [[ $check = *" $name "* ]] || continue
   echo "${cuts[i - 1]} ${cuts[i]} $name"
-done | each translate
+done > batches
+# A crate that is asked for and not translated would pass the check unseen.
+for name in $check; do
+  grep -q " $name\$" batches || { echo "error: nothing to translate for the crate $name" >&2; exit 2; }
+done
+each translate < batches
 
 # Each line has a skipped item's id, its path and the reason.
 { grep -ho 'skipped = [^[][^;]*' src/Mir*.antt || [ $? = 1 ]; } | sed -E 's/\(([0-9]+),/\n\1/g' | awk '
@@ -176,6 +205,17 @@ done | each translate
     for (i = 2; $i != "[]," && i < NF; i += 2) path = path sprintf("%c", $i + 0)
     print "skipped", $1, path ":", (split($0, quoted, "\"") > 1 ? quoted[2] : "out of fuel")
   }' | tee skipped >&2
+
+# unlisted LIST FILE: the lines of FILE that LIST lacks, or has less often.
+unlisted() { [ -z "$1" ] || comm -13 <(sort "$1") <(sort "$2") | sed "s|^|error: ${1##*/} lacks |"; }
+# A function whose body is refused changes no look-up, and one that is needed is missing or uncompiled.
+cut -d' ' -f3- skipped | awk '/: its header is refused$/ || !/::_*[a-z][A-Za-z0-9_]*: /' > skipped.paths
+if [ "$check" ]; then
+  refused=$(unlisted "$SKIPPED" skipped.paths)
+  [ -z "$refused" ] || { echo "$refused" >&2; exit 1; }
+  echo "check: nothing that a build from source needs to have translated was refused in:$check" >&2
+  exit 0
+fi
 
 # search LOW HIGH: a binary search for the batch that has the item `id`.
 search() {
@@ -202,10 +242,6 @@ tr -d '\n' < Uncompiled | awk -v RS='[]]' '{ path = ""; for (i = 1; i <= NF; i++
   path != "" { print path }' | sort -u > uncompiled
 sed 's/^/not compiled: /' uncompiled >&2
 
-# unlisted LIST FILE: the lines of FILE that LIST lacks, or has less often.
-unlisted() { [ -z "$1" ] || comm -13 <(sort "$1") <(sort "$2") | sed "s|^|error: ${1##*/} lacks |"; }
-# A function whose body is refused changes no look-up, and one that is needed is missing or uncompiled.
-cut -d' ' -f3- skipped | awk '/: its header is refused$/ || !/::_*[a-z][A-Za-z0-9_]*: /' > skipped.paths
 missing=$(unlisted "${SKIPPED:-}" skipped.paths; unlisted "${UNCOMPILED:-}" uncompiled)
 [ -z "$missing" ] || { echo "$missing" >&2; exit 1; }
 mv made "$output"

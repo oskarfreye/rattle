@@ -4,14 +4,12 @@ import A64Test.Functions
 
 /-! Correctness of the small function generator, through fetch and decode.
 The code can start anywhere. Only the bytes below the entry SP that are
-needed by the frames may change. The model has no faults or stack limit. -/
+needed by the frames may change. The model has no faults or stack limit, with one
+exception: a load or store through SP stops when SP is not a multiple of 16
+(`spFault`), so the theorem says that SP is a multiple of 16 at the entry. -/
 
 namespace A64Test.Functions
 open A64
-
-def loaded (code : Nat → Option (BitVec 32)) : Word → List (BitVec 32) → Prop
-  | _, [] => True
-  | pc, w :: ws => code pc.toNat = some w ∧ loaded code (pc + 4) ws
 
 private theorem loadedOfIndex (code : Nat → Option (BitVec 32)) (pc : Nat)
     (words : List (BitVec 32)) (fits : pc + 4 * words.length ≤ 2^64)
@@ -42,21 +40,10 @@ theorem loadedImage (pc : Nat) (words : Array (BitVec 32)) (aligned : pc % 4 = 0
   have ok : (pc + 4*i) % 4 = 0 := by omega
   simp [imageAt, ok, show ¬pc + 4*i < pc by omega]
 
-/-- The caller can observe every register, the flags, and all memory
-outside the space used by the callee. -/
-structure Returns (s t : State) (result : Word) (space : Nat) : Prop where
-  value : t.regs 0 = result
-  other : ∀ i, i ≠ 0 → t.regs i = s.regs i
-  pc : t.pc = s.regs 30
-  sp : t.sp = s.sp
-  flags : t.flags = s.flags
-  code : t.code = s.code
-  mem : ∀ a : Nat, a < s.sp.toNat - space ∨ s.sp.toNat ≤ a → t.mem a = s.mem a
-
 private theorem fetch {s : State} {i : Instr} (word : s.code s.pc.toNat = some (encode i))
-    (roundtrip : decode (encode i) = some i) (n : Nat) :
+    (roundtrip : decode (encode i) = some i) (sp : spFault s i = false) (n : Nat) :
     run (n+1) s = run n (exec s i) := by
-  simp [run, step, word, roundtrip]
+  simp [run, step, word, roundtrip, sp]
 
 private theorem appendRun (n m : Nat) (s : State) :
     run (n+m) s = run n s >>= run m := by
@@ -163,22 +150,23 @@ private def advance (s : State) (v : Word) : State :=
   { s with pc := s.pc + 4, regs := fun i => if i = 0 then v else s.regs i }
 
 private theorem arithmetic (s : State) (op : Op) (h : op ≠ .call) :
-    ∃ i, lower op = [i] ∧ decode (encode i) = some i ∧
+    ∃ i, lower op = [i] ∧ decode (encode i) = some i ∧ spFault s i = false ∧
       exec s i = advance s (applyOp (s.regs 0) (s.regs 1) op) := by
-  cases op <;> first | contradiction | refine ⟨_, rfl, by decide, ?_⟩
+  cases op <;> first | contradiction | refine ⟨_, rfl, by decide, rfl, ?_⟩
   all_goals first | rfl | (simp only [exec, BitVec.shiftLeft_zero]; rfl)
 
 /-- The precise machine words, fetched from any base, compute the source
 result and preserve the caller's state for any nesting that fits the stack. -/
 theorem correct (ops : List Op) (s : State)
-    (image : loaded s.code s.pc (emit ops)) (space : stackBytes ops ≤ s.sp.toNat) :
+    (image : loaded s.code s.pc (emit ops)) (space : stackBytes ops ≤ s.sp.toNat)
+    (aligned : s.sp.toNat % 16 = 0) :
     ∃ t, run (emit ops).length s = some t ∧
       Returns s t (eval ops (s.regs 0) (s.regs 1)) (stackBytes ops) := by
   induction ops generalizing s with
   | nil =>
     change loaded _ _ [encode (.ret 30)] at image
     change ∃ t, run (0+1) s = some t ∧ _
-    rw [fetch image.1 (by decide)]
+    rw [fetch image.1 (by decide) rfl]
     exact ⟨_, rfl, rfl, fun _ _ => rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
   | cons op ops ih =>
     by_cases call : op = .call
@@ -196,36 +184,42 @@ theorem correct (ops : List Op) (s : State)
       obtain ⟨h0, h1, h2, h3, h4, h5, rest⟩ := image
       have pc (a b : Word) : s.pc + a + b = s.pc + (a+b) := BitVec.add_assoc _ _ _
       simp only [pc] at h2 h3 h4 h5 rest
+      have alignedEnter : (enter s).sp.toNat % 16 = 0 := by
+        change (s.sp - 16).toNat % 16 = 0
+        simp only [BitVec.toNat_sub, show (16 : Word).toNat = 16 from rfl]; omega
       obtain ⟨t, ht, result⟩ := ih (enter s) rest (by
         change stackBytes ops ≤ (s.sp - 16).toNat
-        simp only [BitVec.toNat_sub, show (16 : Word).toNat = 16 from rfl]; omega)
+        simp only [BitVec.toNat_sub, show (16 : Word).toNat = 16 from rfl]; omega) alignedEnter
       simp only [eval, if_true]
       refine ⟨leave t, ?_, frame s t _ _ space result⟩
       simp only [List.length_cons]
-      rw [fetch h0 (by decide)]
-      rw [fetch (i := .addImm 29 31 0) (word := by exact h1) (by decide)]
+      rw [fetch h0 (by decide) (by simp [spFault, baseOf, aligned])]
+      rw [fetch (i := .addImm 29 31 0) (word := by exact h1) (by decide) rfl]
       rw [fetch (i := .bl 4) (word := by
         change s.code (s.pc + 4 + 4).toNat = _
-        rw [pc]; exact h2) (by decide), push]
+        rw [pc]; exact h2) (by decide) rfl, push]
       rw [appendRun (emit ops).length 3, ht]
       change run 3 t = _
       have back : t.pc = s.pc + 12 := result.pc
       have same : t.code = s.code := result.code
-      rw [fetch (i := .addReg 0 0 1 0) (word := by rw [same, back]; exact h3) (by decide)]
+      have alignedT : t.sp.toNat % 16 = 0 := by rw [result.sp]; exact alignedEnter
+      rw [fetch (i := .addReg 0 0 1 0) (word := by rw [same, back]; exact h3) (by decide) rfl]
       rw [fetch (i := .ldp 29 30 31 1 2) (word := by
         change t.code (t.pc + 4).toNat = _
-        rw [same, back, pc]; exact h4) (by decide)]
+        rw [same, back, pc]; exact h4) (by decide)
+        (by have same_sp : (exec t (.addReg 0 0 1 0)).sp = t.sp := rfl
+            simp [spFault, baseOf, same_sp, alignedT])]
       rw [fetch (i := .ret 30) (word := by
         change t.code (t.pc + 4 + 4).toNat = _
-        rw [same, back, pc, pc]; exact h5) (by decide), pop]
+        rw [same, back, pc, pc]; exact h5) (by decide) rfl, pop]
       rfl
-    · obtain ⟨i, hi, dec, sem⟩ := arithmetic s op call
+    · obtain ⟨i, hi, dec, nofault, sem⟩ := arithmetic s op call
       have layout : emit (op :: ops) = encode i :: emit ops := by simp [emit, hi]
       have size : stackBytes (op :: ops) = stackBytes ops := by simp [stackBytes, call]
       rw [size] at space ⊢
       rw [layout] at image ⊢
-      rw [List.length_cons, fetch image.1 dec, sem]
-      obtain ⟨t, ht, result⟩ := ih (advance s (applyOp (s.regs 0) (s.regs 1) op)) image.2 space
+      rw [List.length_cons, fetch image.1 dec nofault, sem]
+      obtain ⟨t, ht, result⟩ := ih (advance s (applyOp (s.regs 0) (s.regs 1) op)) image.2 space aligned
       simp only [eval, if_neg call]
       refine ⟨t, ht, result.value, ?_, result.pc, result.sp, result.flags, result.code, result.mem⟩
       intro j hj

@@ -57,7 +57,7 @@ pub use core::{
 };
 pub use core::{
     array, cell, char, clone, cmp, convert, default, f32, f64, future, iter, marker,
-    matches, mem, num, ops, option, primitive, ptr, result, simd, str,
+    matches, mem, num, ops, option, primitive, ptr, r#try, result, simd, str,
 };
 pub use core::{i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize};
 

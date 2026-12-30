@@ -106,6 +106,11 @@ def snapshot_tree(folder):
     return sums
 
 
+def said(text):
+    """What a step prints, ending in the compiler's count of its errors."""
+    return "%s\nfound %d errors\n" % (text, sum(line.startswith("error") for line in text.splitlines()))
+
+
 class ProbeExec(Exec):
     """Stand-in `_prove_exec` that fails the real `theorem` step and responds to unfold probes
     based on which spec function the scratch `Lib.antt` unfolds."""
@@ -132,7 +137,7 @@ class ProbeExec(Exec):
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 out_path.write_bytes(b"out")
                 return 0, "", ""
-            return 1, "", self.initial_err
+            return 1, "", said(self.initial_err)
         lib_text = ""
         for i, w in enumerate(command):
             if w == "--antt" and i + 1 < len(command) and command[i + 1].startswith("Lib.antt="):
@@ -141,16 +146,16 @@ class ProbeExec(Exec):
                 break
         self.probes.append(lib_text)
         if self.probe_error is not None:
-            return 1, "", self.probe_error
+            return 1, "", said(self.probe_error)
         accepted = self.accept_spec if isinstance(self.accept_spec, (list, tuple, set)) else (
             [self.accept_spec] if self.accept_spec else [])
         if any(("unfolding %s\n" % spec) in lib_text for spec in accepted):
             if callable(self.remaining_err):
                 rem = self.remaining_err(lib_text)
                 if rem:
-                    return 1, "", rem
+                    return 1, "", said(rem)
             elif self.remaining_err:
-                return 1, "", self.remaining_err
+                return 1, "", said(self.remaining_err)
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(b"out")
             return 0, "", ""
@@ -401,6 +406,11 @@ class Suggestions(ProveBase):
 class Controls(ProveBase):
     """Planted-fault controls proving the tests above catch broken guards."""
 
+    def test_a_goal_that_a_cut_list_leaves_out_is_not_closed(self):
+        self.assertTrue(cargo_rattle._unfold_closed(1, "", said(ONLY_OTHER), "dbl", "returns"))
+        for err in (ONLY_OTHER + "\nfound 101 errors\n", ONLY_OTHER):  # cut, and no count at all
+            self.assertFalse(cargo_rattle._unfold_closed(1, "", err, "dbl", "returns"), err)
+
     def test_without_the_error_block_guard_a_syntax_error_would_be_reported_as_closed(self):
         err = "error: unknown identifier `oops`\n --> proofs/Lib.antt:2:1\n\n" + ONLY_OTHER
         self.assertFalse(cargo_rattle._unfold_closed(1, "", err, "dbl", "returns"))
@@ -488,7 +498,7 @@ class RealUnfold(unittest.TestCase):
                 break
         self.assertTrue(paste)
         lib = pkg / "proofs/Lib.antt"
-        lib.write_text(lib.read_text(encoding="utf-8") + "\n" + "\n".join(paste) + "\n", encoding="utf-8")
+        lib.write_text(lib.read_text(encoding="utf-8") + "\n" + "\n".join(paste) + "\n", encoding="utf-8", newline="\n")
         with _cwd(pkg):
             status2, out2, err2 = run_cargo_rattle("prove", "--compiler", os.environ["RATTLE_COMPILER"])
         self.assertEqual(status2, 0, err2)

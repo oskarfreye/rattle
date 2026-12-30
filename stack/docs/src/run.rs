@@ -5,9 +5,10 @@
 //! made by `source` and `page`; this module only finds the files and
 //! writes the output.
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::links::Links;
 use crate::page;
@@ -19,6 +20,10 @@ pub const MAX_MODULES: usize = 2000;
 
 /// The largest source file read.
 pub const MAX_FILE: u64 = 8 << 20;
+
+/// The most that all source files of a crate may hold together. Each module is kept until the pages are
+/// written, and links can give one large file any number of names.
+pub const MAX_CRATE: u64 = 64 << 20;
 
 /// A crate's name from its folder: the folder's name with `-` as `_`.
 pub fn crate_name(dir: &Path) -> Result<String, String> {
@@ -73,17 +78,28 @@ pub fn read_crate(dir: &Path) -> Result<Vec<(Vec<String>, Module)>, String> {
         .ok_or_else(|| format!("{}: no src/lib.rs or src/main.rs", dir.display()))?;
     let mut out = Vec::new();
     let mut todo = vec![(Vec::new(), root)];
+    let mut declared = HashSet::new();
+    let mut read_so_far = 0;
     while let Some((path, file)) = todo.pop() {
         if out.len() >= MAX_MODULES {
             return Err(format!("{}: more than {MAX_MODULES} modules", dir.display()));
         }
-        let module = source::parse(&read(&file)?);
+        let text = read(&file)?;
+        read_so_far += text.len() as u64;
+        if read_so_far > MAX_CRATE {
+            return Err(format!("{}: more than {MAX_CRATE} bytes of source", dir.display()));
+        }
+        let module = source::parse(&text);
         for name in module.mods.iter().rev() {
             if !valid_ident(name) {
                 return Err(format!("{}: module name {name} is not an identifier", file.display()));
             }
             let mut child = path.clone();
             child.push(name.clone());
+            // `#[cfg]` can give a module twice, and it has one page.
+            if !declared.insert(child.clone()) {
+                continue;
+            }
             todo.push((child, module_file(&file, name)?));
         }
         out.push((path, module));
@@ -98,11 +114,9 @@ pub fn read_crate(dir: &Path) -> Result<Vec<(Vec<String>, Module)>, String> {
 pub fn generate(dir: &Path, out: &Path) -> Result<Vec<String>, String> {
     let krate = crate_name(dir)?;
     let src = dir.join("src").canonicalize().map_err(|e| format!("{}: {e}", dir.join("src").display()))?;
-    let out_full = std::path::absolute(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    // `canonicalize` gives a `\\?\C:\...` path on Windows, which `absolute` never does, so `out`
-    // is also compared with `src` in the form that `absolute` gives.
-    let src_absolute = std::path::absolute(dir.join("src")).map_err(|e| format!("{}: {e}", dir.join("src").display()))?;
-    if out_full.starts_with(&src) || out_full.starts_with(&src_absolute) {
+    // Where the pages will really go, without links and `..`: what is checked and what is written is that place.
+    let to = resolve(dir, out).map_err(|e| format!("{}: {e}", out.display()))?;
+    if to.starts_with(&src) {
         return Err(format!("{}: the pages may not go inside the crate's src", out.display()));
     }
     let modules = read_crate(dir)?;
@@ -111,31 +125,46 @@ pub fn generate(dir: &Path, out: &Path) -> Result<Vec<String>, String> {
         modules.iter().map(|(path, module)| (page::file_name(&krate, path), page::render(&krate, path, module, &links))).collect();
     pages.push((search::INDEX_FILE.to_string(), search::index(&krate, &modules)));
     pages.push((search::SCRIPT_FILE.to_string(), search::SCRIPT.to_string()));
-    no_link(dir, out).and_then(|()| fs::create_dir_all(out)).map_err(|e| format!("{}: {e}", out.display()))?;
+    fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", out.display()))?;
     for (name, text) in &pages {
-        write(&out.join(name), text).map_err(|e| format!("{}: {e}", out.join(name).display()))?;
+        write(&to.join(name), text).map_err(|e| format!("{}: {e}", out.join(name).display()))?;
     }
     Ok(pages.into_iter().map(|(name, _)| name).collect())
 }
 
-/// Refuses a link on the way to `out`, as far as that way lies in the crate's folder `dir` or in the
-/// current one: the pages would be written where it leads. A way outside both is the choice of whoever
-/// named it. (`stack/assets` has the same in `place`; this crate uses no other.)
-fn no_link(dir: &Path, out: &Path) -> io::Result<()> {
-    let out = std::path::absolute(out)?;
-    for base in [std::path::absolute(dir)?, fs::canonicalize(dir)?, std::env::current_dir()?] {
-        let Ok(rest) = out.strip_prefix(&base) else { continue };
-        let mut at = base.clone();
-        for part in rest.components() {
-            at.push(part);
-            // On Windows this is true for a junction too.
-            if fs::symlink_metadata(&at).is_ok_and(|about| about.file_type().is_symlink()) {
-                let why = format!("{} is a link, and writing there would change what it leads to: remove the link, or name that folder itself", at.display());
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+/// Where `out` leads, one part after the other, as the system goes it: a link is followed, and `..` leaves
+/// the folder that was reached. A link on a way that lies in the crate's folder `dir` or in the current one
+/// is refused: the pages would be written where it leads. A way outside both is the choice of whoever named
+/// it. (`stack/assets` has the same in `place`; this crate uses no other.)
+fn resolve(dir: &Path, out: &Path) -> io::Result<PathBuf> {
+    let bases = [fs::canonicalize(dir)?, fs::canonicalize(std::env::current_dir()?)?];
+    let mut at = PathBuf::new();
+    for part in std::path::absolute(out)?.components() {
+        match part {
+            // A drive's letter alone names the current folder there.
+            Component::Prefix(_) => {
+                at.push(part);
+                continue;
             }
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                at.pop();
+                continue;
+            }
+            _ => at.push(part),
+        }
+        // On Windows this is true for a junction too.
+        let is_link = fs::symlink_metadata(&at).is_ok_and(|about| about.file_type().is_symlink());
+        if is_link && bases.iter().any(|base| at != *base && at.starts_with(base)) {
+            let why = format!("{} is a link, and writing there would change what it leads to: remove the link, or name that folder itself", at.display());
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        // A part that is not there yet stays as it is named.
+        if let Ok(real) = fs::canonicalize(&at) {
+            at = real;
         }
     }
-    Ok(())
+    Ok(at)
 }
 
 /// Writes `text` beside `path`, into a file that it makes new, and moves it there: a link in the place of

@@ -77,7 +77,10 @@ fn check(fields: &[Header], section: Section) -> Result<(), Malformed> {
         if is_refused
             || name.is_empty()
             || !name.iter().all(|it| is_name_byte(*it))
-            || value.iter().any(|it| matches!(it, b'\0' | b'\r' | b'\n'))
+            || value.iter().any(|it| {
+                matches!(it, b'\0' | b'\r' | b'\n')
+                    || matches!(*it, b'\x01'..=b'\x08' | b'\x0b' | b'\x0c' | b'\x0e'..=b'\x1f' | b'\x7f')
+            })
             || is_blank(value.first())
             || is_blank(value.last())
         {
@@ -126,9 +129,14 @@ fn split<const N: usize>(
     Ok((pseudo, rest))
 }
 
-/// A host and maybe a port, with nothing that would end or change it.
+/// A host and maybe a port, as HTTP/1.1 and HTTP/2 hold `Host` to it (`http::request::is_host_value`), and not empty.
 fn is_authority(text: &[u8]) -> bool {
-    !text.is_empty() && text.iter().all(|it| it.is_ascii_graphic() && !b"@/?#\\".contains(it))
+    !text.is_empty() && http::request::is_host_value(text)
+}
+
+/// Whether an authority has a host and then a port in digits, which CONNECT needs (RFC 9114 section 4.4).
+fn names_a_port(text: &[u8]) -> bool {
+    text.iter().rposition(|&it| it == b':').is_some_and(|at| at > 0 && at + 1 < text.len() && text[at + 1..].iter().all(u8::is_ascii_digit))
 }
 
 impl Request {
@@ -164,7 +172,7 @@ impl Request {
         let mut hosts = self.fields.iter().filter(|it| it.name == b"host").map(|it| &it.value);
         let host = hosts.next();
         let is_valid = if self.is_connect() {
-            self.scheme.is_none() && self.path.is_none() && self.authority.is_some()
+            self.scheme.is_none() && self.path.is_none() && self.authority.as_ref().is_some_and(|it| names_a_port(it))
         } else {
             let (Some(scheme), Some(path)) = (&self.scheme, &self.path) else {
                 return Err(Malformed);

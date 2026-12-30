@@ -600,8 +600,10 @@ impl Names {
         let mut p = src.to_path_buf();
         for seg in module.split('.') {
             // a segment is one path component under src/, never a path of its own
+            // (and 'C:x', on Windows a path from another drive's folder, is none either)
+            let drive = matches!(seg.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
             assert!(
-                !seg.is_empty() && seg != ".." && !seg.contains(['/', '\\']),
+                !seg.is_empty() && seg != ".." && !seg.contains(['/', '\\']) && !drive,
                 "module segment {seg:?} of {module} is not a file name"
             );
             p.push(seg);
@@ -614,6 +616,12 @@ impl Names {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "is not a file name")]
+    fn a_drive_prefix_is_no_module_s_segment() {
+        Names::module_path(Path::new("src"), "A.C:x");
+    }
 
     #[test]
     fn the_words_and_delimiters_are_antts() {
@@ -658,8 +666,7 @@ mod tests {
         // Some of Agda's own names have an empty part ('A.B..generalizedField-x' for a generalized
         // variable's field, 'A.B._..extendedlambda0' for a pattern-matching λ): the module is
         // A.B, whose file is on disk, never 'A.B.' or 'A.B._.'
-        let root = std::env::temp_dir().join(format!("agda2antt-names-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::files::fresh_dir("agda2antt-names");
         std::fs::create_dir_all(root.join("A")).unwrap();
         std::fs::write(root.join("A").join("B.agda"), "module A.B where\n").unwrap();
         let mut names = Names::new(vec![root.clone()]);

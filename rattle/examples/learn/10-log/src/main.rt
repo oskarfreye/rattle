@@ -1,3 +1,5 @@
+ghost { from native.List use get_elem? };
+
 /// Adds `time` to the end of the log, if that keeps the log in order.
 #[total]
 fn record(log: &mut Vec<u32>, time: u32) -> bool
@@ -5,6 +7,7 @@ fn record(log: &mut Vec<u32>, time: u32) -> bool
     ensures { specs.Sorted log.new }
     ensures added { result ≡ true → log.new ≡ log.old ++ [ time ] }
     ensures refused { result ≡ false → log.new ≡ log.old }
+    ensures accepts { ((last : ℕ) → get_elem? log.old (length log.old - 1) ≡ Some last → last ≤ time) → result ≡ true }
 {
     let in_order = match log.last() {
         Some(&last) => last <= time,

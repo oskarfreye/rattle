@@ -1,0 +1,80 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A64/Encode.lean for the forms that `Exec` has so far, with one round trip for each: `decode (encode i) ≡ some i`.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌^◌, bit_or
+from std.Option use Option, some
+from std.Path use refl, ◌≡◌
+from a64.Insn use Instr, addImm, addReg, addsImm, addsReg, andReg, andsReg, b, bCond, bl, cbnz, cbz, eorReg, ldp, ldr, movK, movZ, orrReg, ret, stp, str, subImm, subReg, subsImm, subsReg, ubfm
+from a64.Decode use decode
+
+-- `x` placed `lo` bits up, cut to `n` bits.
+abbrev pub put : ℕ → ℕ → ℕ → ℕ
+put x lo n = x % 2 ^ n * 2 ^ lo
+
+abbrev pub encode : Instr → ℕ
+encode (movZ rd imm hw) = 0xD2800000 + put hw 21 2 + put imm 5 16 + put rd 0 5
+encode (movK rd imm hw) = 0xF2800000 + put hw 21 2 + put imm 5 16 + put rd 0 5
+encode (addImm rd rn imm) = 0x91000000 + put imm 10 12 + put rn 5 5 + put rd 0 5
+encode (addsImm rd rn imm) = 0xB1000000 + put imm 10 12 + put rn 5 5 + put rd 0 5
+encode (subImm rd rn imm) = 0xD1000000 + put imm 10 12 + put rn 5 5 + put rd 0 5
+encode (subsImm rd rn imm) = 0xF1000000 + put imm 10 12 + put rn 5 5 + put rd 0 5
+encode (addReg rd rn rm amt) = 0x8B000000 + put rm 16 5 + put amt 10 6 + put rn 5 5 + put rd 0 5
+encode (addsReg rd rn rm amt) = 0xAB000000 + put rm 16 5 + put amt 10 6 + put rn 5 5 + put rd 0 5
+encode (subReg rd rn rm amt) = 0xCB000000 + put rm 16 5 + put amt 10 6 + put rn 5 5 + put rd 0 5
+encode (subsReg rd rn rm amt) = 0xEB000000 + put rm 16 5 + put amt 10 6 + put rn 5 5 + put rd 0 5
+encode (andReg rd rn rm amt) = 0x8A000000 + put rm 16 5 + put amt 10 6 + put rn 5 5 + put rd 0 5
+encode (orrReg rd rn rm amt) = 0xAA000000 + put rm 16 5 + put amt 10 6 + put rn 5 5 + put rd 0 5
+encode (eorReg rd rn rm amt) = 0xCA000000 + put rm 16 5 + put amt 10 6 + put rn 5 5 + put rd 0 5
+encode (andsReg rd rn rm amt) = 0xEA000000 + put rm 16 5 + put amt 10 6 + put rn 5 5 + put rd 0 5
+encode (b imm) = 0x14000000 + put imm 0 26
+encode (bl imm) = 0x94000000 + put imm 0 26
+encode (ret rn) = 0xD65F0000 + put rn 5 5
+encode (bCond c imm) = 0x54000000 + put imm 5 19 + put c 0 4
+encode (cbz rt imm) = 0xB4000000 + put imm 5 19 + put rt 0 5
+encode (cbnz rt imm) = 0xB5000000 + put imm 5 19 + put rt 0 5
+encode (ldr rt rn imm) = 0xF9400000 + put imm 10 12 + put rn 5 5 + put rt 0 5
+encode (str rt rn imm) = 0xF9000000 + put imm 10 12 + put rn 5 5 + put rt 0 5
+encode (ldp rt rt2 rn idx imm) = 0xA8400000 + put idx 23 2 + put imm 15 7 + put rt2 10 5 + put rn 5 5 + put rt 0 5
+encode (stp rt rt2 rn idx imm) = 0xA8000000 + put idx 23 2 + put imm 15 7 + put rt2 10 5 + put rn 5 5 + put rt 0 5
+encode (ubfm rd rn immr imms) = 0xD3400000 + put immr 16 6 + put imms 10 6 + put rn 5 5 + put rd 0 5
+encode i = 0
+
+-- Words that clang gave (test/A64Test/Anchors.lean has the same ones).
+movz-anchor : encode (movZ 5 48132 3) ≡ 0xD2F78085
+movz-anchor = refl
+
+ret-anchor : encode (ret 30) ≡ 0xD65F03C0
+ret-anchor = refl
+
+add-anchor : encode (addReg 12 17 5 0) ≡ 0x8B05022C
+add-anchor = refl
+
+-- Round trips.
+roundtrip-movZ : decode (encode (movZ 5 48132 3)) ≡ some (movZ 5 48132 3)
+unfolding decode
+roundtrip-movZ = refl
+
+roundtrip-subsImm : decode (encode (subsImm 31 2 4095)) ≡ some (subsImm 31 2 4095)
+unfolding decode
+roundtrip-subsImm = refl
+
+roundtrip-andsReg : decode (encode (andsReg 31 28 29 54)) ≡ some (andsReg 31 28 29 54)
+unfolding decode
+roundtrip-andsReg = refl
+
+roundtrip-bCond : decode (encode (bCond 12 524287)) ≡ some (bCond 12 524287)
+unfolding decode
+roundtrip-bCond = refl
+
+roundtrip-ldp : decode (encode (ldp 6 2 14 2 15)) ≡ some (ldp 6 2 14 2 15)
+unfolding decode
+roundtrip-ldp = refl
+
+roundtrip-stp : decode (encode (stp 24 17 30 1 6)) ≡ some (stp 24 17 30 1 6)
+unfolding decode
+roundtrip-stp = refl
+
+roundtrip-ubfm : decode (encode (ubfm 17 5 61 6)) ≡ some (ubfm 17 5 61 6)
+unfolding decode
+roundtrip-ubfm = refl

@@ -152,23 +152,24 @@ pub fn check_module_segment(segment: &str) -> Result<(), String> {
 
 /// [`check_module_name`]'s test of `seg`, one segment of `name`, which holds no dot. The error quotes `name`.
 fn check_segment(name: &str, seg: &str) -> Result<(), String> {
+    let shown = written_out(name);
     if seg.is_empty() {
-        return Err(format!("`{name}` has an empty segment"));
+        return Err(format!("`{shown}` has an empty segment"));
     }
     if seg == "deriving" {
         return Err(format!(
-            "`{name}`: `deriving` cannot be a module name segment: it is a reserved word"
+            "`{shown}`: `deriving` cannot be a module name segment: it is a reserved word"
         ));
     }
     if seg.contains(antt_text::atoms::HOLE) {
         return Err(format!(
-            "`{name}`: `◌` cannot stand in a module name (it marks an operator's argument place)"
+            "`{shown}`: `◌` cannot stand in a module name (it marks an operator's argument place)"
         ));
     }
     // (the loader takes the longest beginning of a `use` path that is a module, and would take `a.b.*` for this one)
     if seg == "*" {
         return Err(format!(
-            "`{name}`: `*` cannot be a module name segment (`from a.b use *` brings every name of the module `a.b`)"
+            "`{shown}`: `*` cannot be a module name segment (`from a.b use *` brings every name of the module `a.b`)"
         ));
     }
     // a segment is a run of the lexer's name characters, so that an `import` can write it, minus
@@ -179,7 +180,7 @@ fn check_segment(name: &str, seg: &str) -> Result<(), String> {
         .find(|&c| matches!(c, '/' | '\\' | ':') || !crate::token::is_name_char(c))
     {
         return Err(format!(
-            "`{name}` is not a module name: the character U+{:04X} cannot stand in a segment (a segment is written like any name, with no white space and none of `( ) {{ }} ; , @ \" « »`, and may not contain `/`, `\\` or `:`): modules are named by dotted path below the library's `src/`, `Data.Vec` for `src/Data/Vec.antt`",
+            "`{shown}` is not a module name: the character U+{:04X} cannot stand in a segment (a segment is written like any name, with no white space and none of `( ) {{ }} ; , @ \" « »`, and may not contain `/`, `\\` or `:`): modules are named by dotted path below the library's `src/`, `Data.Vec` for `src/Data/Vec.antt`",
             c as u32
         ));
     }
@@ -187,7 +188,7 @@ fn check_segment(name: &str, seg: &str) -> Result<(), String> {
     if (seg == "_" || seg.starts_with('?'))
         && let Err(why) = crate::names::Name::atom(seg)
     {
-        return Err(format!("`{name}` is not a module name: {why}"));
+        return Err(format!("`{shown}` is not a module name: {why}"));
     }
     Ok(())
 }
@@ -533,11 +534,15 @@ fn project_file_above(folder: &Path) -> Option<PathBuf> {
         })
 }
 
+/// The longest project file that is read, in bytes.
+const MOST_OF_A_PROJECT_FILE: u64 = 1 << 26;
+
 /// The text of the project file at `file`. Only a regular file, or a link to one, is opened: to read a pipe of that
-/// name would wait for ever.
+/// name would wait for ever. A link may lead to a file that the system counts as regular and that has no end, so no more than
+/// [`MOST_OF_A_PROJECT_FILE`] is read.
 fn text_of(file: &Path) -> std::io::Result<String> {
     match std::fs::metadata(file)?.is_file() {
-        true => std::fs::read_to_string(file),
+        true => crate::input::text_of_at_most(file, MOST_OF_A_PROJECT_FILE),
         false => Err(std::io::Error::other("it is not a regular file")),
     }
 }
@@ -749,8 +754,10 @@ impl Project {
                 _ => return None,
             };
             Some(format!(
-                "library `{name}` cannot be mounted at `{}` for library `{}`: {why}",
-                it.at, by.name
+                "library `{}` cannot be mounted at `{}` for library `{}`: {why}",
+                written_out(name),
+                written_out(&it.at),
+                written_out(&by.name),
             ))
         })
     }
@@ -1369,6 +1376,17 @@ mod tests {
             mounts: Vec::new(),
             unread: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_project_file_beyond_the_bound_is_not_read() {
+        let at = std::env::temp_dir().join(format!("antt-long-project-{}", std::process::id()));
+        let file = std::fs::File::create(&at).expect("made");
+        file.set_len(super::MOST_OF_A_PROJECT_FILE + 1)
+            .expect("its length");
+        let refused = super::text_of(&at).expect_err("too long").to_string();
+        std::fs::remove_file(&at).expect("removed");
+        assert!(refused.contains("more than"), "{refused}");
     }
 
     /// [`Indexed`] answers each question as [`Project`] does. The projects: a library that declares more than a short list

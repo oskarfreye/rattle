@@ -1,0 +1,16 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: the test is turned round and keeps the odd ones.
+#[total]
+pub fn evens(values: &[u32]) -> Vec<u32>
+    ensures { result ≡ specs.evens values.now }
+{
+    let mut kept = Vec::new();
+    for &value in values {
+        if value % 2 != 0 {
+            kept.push(value);
+        }
+    }
+    kept
+}

@@ -1,0 +1,12 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# The proof of `never_panics` for `lock`, `read` and `write` is the test: with the contracts of the locks that
+# leave panics open, the build is refused at the first `lock().unwrap()`.
+program_test(
+    name = "locks",
+    const_eval = True,
+    deps = ["//library/std"],
+)

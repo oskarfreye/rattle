@@ -1,0 +1,18 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Counts how often a value is in a list: the votes for one choice.
+///
+/// The contract in words: the answer is the number of places in the list that hold the key.
+#[total]
+pub fn count_equal(values: &[u32], key: u32) -> usize
+    ensures { result ≡ specs.occurrences key values.now }
+{
+    let mut count = 0;
+    for &value in values {
+        if value == key {
+            count += 1;
+        }
+    }
+    count
+}

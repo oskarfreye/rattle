@@ -1,0 +1,15 @@
+{
+  "name": "migrate",
+  "version": "0.1.0",
+  "crates": {
+    "migrate": {"path": ".", "deps": ["std", "crypto", "postgres", "db"]}
+  },
+  "packages": {
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "postgres": {"version": "0.1.0", "path": "../postgres"},
+    "db": {"version": "0.1.0", "path": "../db"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"},
+    "tls": {"version": "0.1.0", "path": "../tls"},
+    "x509": {"version": "0.1.0", "path": "../x509"}
+  }
+}

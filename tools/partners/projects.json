@@ -1,10 +1,10 @@
 {
-  "about": "Partner projects that the check builds with a published compiler package. layout: 'third_party' puts the Rattle checkout at third_party/rattle of the project (Bob); 'sibling' puts it at ../rattle. 'module' also overrides the Bazel module rattle with the release checkout. A target is a list of Bazel labels built by one command, and its product is the first label's file. Commits are pinned: change one on purpose, in a pull request.",
+  "about": "Partner projects that the check builds with a published compiler package. layout: 'third_party' puts the Rattle checkout at third_party/rattle of the project (Bob); 'sibling' puts it at ../rattle. 'module' also overrides the Bazel module rattle with the release checkout. A target is a list of Bazel labels built by one command, and its product is every output file of those labels. Commits are pinned: change one on purpose, in a pull request.",
   "projects": [
     {
       "name": "bob",
       "address": "https://github.com/Bndrwe/bob.git",
-      "commit": "fa751c580499ac53bb37fe0824a94208cdcaca1f",
+      "commit": "15cc13363489359fd4ac5b5d5375e63a1a848ca9",
       "layout": "third_party",
       "targets": [
         ["//:bob"],
@@ -29,6 +29,26 @@
       "targets": [
         ["//crates/merm_core:merm_core"],
         ["//:merm"]
+      ]
+    },
+    {
+      "name": "proven",
+      "address": "https://github.com/proven-api/Proven.git",
+      "commit": "2791921df438ba3052342447daa0cf2194df7da5",
+      "layout": "module",
+      "targets": [
+        ["//interop/voting:voting"],
+        ["//runtime:runtime"]
+      ]
+    },
+    {
+      "name": "rattlesql",
+      "address": "https://github.com/RattleSQL/RattleSQL.git",
+      "commit": "2c27d0640f06ca8937925f50f99595c6225a143ca5129c25423ee640039a895f",
+      "layout": "module",
+      "targets": [
+        ["//:rattlesql"],
+        ["//bindings:librattlesql.so"]
       ]
     }
   ]

@@ -1,0 +1,31 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `main` of `fn main() -> u8 { 42 }`, as the compiler wrote it (programs/main42), run from one fixed state.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from a64.Word use Word
+from a64.State use State, mkFlags, readByte, readMem
+from a64.Decode use decode
+from a64.Proof use codeOf, runN
+from a64.Main42 use mainBase, mainWords
+
+abbrev pub fixed : State
+fixed = record { regs = λ i. cond (eqb i 28) 0x7fff0000 (cond (eqb i 30) 0x20000 (1000 + i * 17)); sp = 0x7fff8000; pc = mainBase;
+                 code = codeOf mainWords mainBase; mem = λ a. none; flags = mkFlags false false false false; vregs = λ i. 0 }
+
+-- Whether the result is what the statement says, for the registers that the callee must keep, x0 and the stack pointer.
+abbrev pub good : State → State → Bool
+good s r = eqb (r.regs 0) 42 && eqb r.sp s.sp && eqb r.pc (s.regs 30) && eqb (r.regs 19) (s.regs 19) && eqb (r.regs 29) (s.regs 29)
+  && eqb (r.regs 30) (s.regs 30) && eqb (r.regs 28) (s.regs 28)
+
+abbrev pub fixedOk : Option State → Bool
+fixedOk none = false
+fixedOk (some r) = good fixed r
+
+fixed-run : fixedOk (runN 11 fixed) ≡ true
+unfolding decode
+fixed-run = refl

@@ -1,0 +1,161 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `readMem` and `writeMem` do to each other, for addresses and words below 2^64.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, ltb-eq-true_iff, ltb-eq-false_iff, eqb-eq-true_iff, eqb-eq-false_iff
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none, some
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌, ap, sym, ◌∙◌
+from a64.Word use Word, wadd, wrap
+from a64.State use State, readByte, readMem, writeMem
+
+-- The byte at `b` after a word was written at `a`: byte `k` of the word, when `b` is `a + k` (below 2^64) for k below 8.
+pub readByte-at : (s : State) (a w b k : ℕ) → b < 18446744073709551616 → (b + 18446744073709551616 - a) % 18446744073709551616 ≡ k → k < 8
+  → readByte (writeMem s a w) b ≡ w / 256 ^ k % 256
+readByte-at s a w b k hb idx hk = rw (lt, idx, div8) refl
+  where
+    lt : ltb b 18446744073709551616 ≡ true
+    lt = (ltb-eq-true_iff _ _).1 hb
+    div8 : k / 8 ≡ 0
+    div8 = omega
+
+-- The same word read where it was written.
+pub readMem-same : (s : State) (a w : ℕ) → a < 18446744073709551616 → w < 18446744073709551616
+  → readMem (writeMem s a w) a ≡ w
+readMem-same s a w ha hw = rw (r0, r1, r2, r3, r4, r5, r6, r7) omega
+  where
+    r0 : readByte (writeMem s a w) a ≡ w / 256 ^ 0 % 256
+    r0 = readByte-at s a w a 0 ha omega omega
+    r1 : readByte (writeMem s a w) (wadd a 1) ≡ w / 256 ^ 1 % 256
+    r1 = readByte-at s a w (wadd a 1) 1 omega omega omega
+    r2 : readByte (writeMem s a w) (wadd a 2) ≡ w / 256 ^ 2 % 256
+    r2 = readByte-at s a w (wadd a 2) 2 omega omega omega
+    r3 : readByte (writeMem s a w) (wadd a 3) ≡ w / 256 ^ 3 % 256
+    r3 = readByte-at s a w (wadd a 3) 3 omega omega omega
+    r4 : readByte (writeMem s a w) (wadd a 4) ≡ w / 256 ^ 4 % 256
+    r4 = readByte-at s a w (wadd a 4) 4 omega omega omega
+    r5 : readByte (writeMem s a w) (wadd a 5) ≡ w / 256 ^ 5 % 256
+    r5 = readByte-at s a w (wadd a 5) 5 omega omega omega
+    r6 : readByte (writeMem s a w) (wadd a 6) ≡ w / 256 ^ 6 % 256
+    r6 = readByte-at s a w (wadd a 6) 6 omega omega omega
+    r7 : readByte (writeMem s a w) (wadd a 7) ≡ w / 256 ^ 7 % 256
+    r7 = readByte-at s a w (wadd a 7) 7 omega omega omega
+
+-- A byte that is not one of the eight written is the one that was there.
+pub mem-other : (s : State) (a w x : ℕ) → (x < 18446744073709551616 → 8 ≤ (x + 18446744073709551616 - a) % 18446744073709551616)
+  → (writeMem s a w).mem x ≡ s.mem x
+mem-other s a w x h = split (ltb x 18446744073709551616) refl
+  where
+    far : x < 18446744073709551616 → eqb ((x + 18446744073709551616 - a) % 18446744073709551616 / 8) 0 ≡ false
+    far hx = (eqb-eq-false_iff _ _).1 (λ e. omega (h hx))
+    split : (b : Bool) → ltb x 18446744073709551616 ≡ b → (writeMem s a w).mem x ≡ s.mem x
+    split true e = rw (e, far ((ltb-eq-true_iff _ _).0 e)) refl
+    split false e = rw e refl
+
+pub readByte-other : (s : State) (a w c : ℕ) → (c < 18446744073709551616 → 8 ≤ (c + 18446744073709551616 - a) % 18446744073709551616)
+  → readByte (writeMem s a w) c ≡ readByte s c
+readByte-other s a w c h = rw (mem-other s a w c h) refl
+
+-- The eight bytes just below the word written at `b + 8` are untouched.
+pub readMem-below : (s : State) (b w : ℕ) → b < 18446744073709551616 → readMem (writeMem s (wadd b 8) w) b ≡ readMem s b
+readMem-below s b w hb = rw (r0, r1, r2, r3, r4, r5, r6, r7) refl
+  where
+    r0 : readByte (writeMem s (wadd b 8) w) b ≡ readByte s b
+    r0 = readByte-other s (wadd b 8) w b (λ x. omega)
+    r1 : readByte (writeMem s (wadd b 8) w) (wadd b 1) ≡ readByte s (wadd b 1)
+    r1 = readByte-other s (wadd b 8) w (wadd b 1) (λ x. omega)
+    r2 : readByte (writeMem s (wadd b 8) w) (wadd b 2) ≡ readByte s (wadd b 2)
+    r2 = readByte-other s (wadd b 8) w (wadd b 2) (λ x. omega)
+    r3 : readByte (writeMem s (wadd b 8) w) (wadd b 3) ≡ readByte s (wadd b 3)
+    r3 = readByte-other s (wadd b 8) w (wadd b 3) (λ x. omega)
+    r4 : readByte (writeMem s (wadd b 8) w) (wadd b 4) ≡ readByte s (wadd b 4)
+    r4 = readByte-other s (wadd b 8) w (wadd b 4) (λ x. omega)
+    r5 : readByte (writeMem s (wadd b 8) w) (wadd b 5) ≡ readByte s (wadd b 5)
+    r5 = readByte-other s (wadd b 8) w (wadd b 5) (λ x. omega)
+    r6 : readByte (writeMem s (wadd b 8) w) (wadd b 6) ≡ readByte s (wadd b 6)
+    r6 = readByte-other s (wadd b 8) w (wadd b 6) (λ x. omega)
+    r7 : readByte (writeMem s (wadd b 8) w) (wadd b 7) ≡ readByte s (wadd b 7)
+    r7 = readByte-other s (wadd b 8) w (wadd b 7) (λ x. omega)
+
+-- A word written somewhere else (not touching the eight bytes) leaves the word read at `b` alone.
+pub readMem-apart : (s : State) (a w b : ℕ) → a + 8 ≤ 18446744073709551616 → b + 8 ≤ 18446744073709551616 → (a + 8 ≤ b ⊎ b + 8 ≤ a)
+  → readMem (writeMem s a w) b ≡ readMem s b
+readMem-apart s a w b ha hb (inl h) = rw (r0, r1, r2, r3, r4, r5, r6, r7) refl
+  where
+    r0 : readByte (writeMem s a w) b ≡ readByte s b
+    r0 = readByte-other s a w b (λ x. omega)
+    r1 : readByte (writeMem s a w) (wadd b 1) ≡ readByte s (wadd b 1)
+    r1 = readByte-other s a w (wadd b 1) (λ x. omega)
+    r2 : readByte (writeMem s a w) (wadd b 2) ≡ readByte s (wadd b 2)
+    r2 = readByte-other s a w (wadd b 2) (λ x. omega)
+    r3 : readByte (writeMem s a w) (wadd b 3) ≡ readByte s (wadd b 3)
+    r3 = readByte-other s a w (wadd b 3) (λ x. omega)
+    r4 : readByte (writeMem s a w) (wadd b 4) ≡ readByte s (wadd b 4)
+    r4 = readByte-other s a w (wadd b 4) (λ x. omega)
+    r5 : readByte (writeMem s a w) (wadd b 5) ≡ readByte s (wadd b 5)
+    r5 = readByte-other s a w (wadd b 5) (λ x. omega)
+    r6 : readByte (writeMem s a w) (wadd b 6) ≡ readByte s (wadd b 6)
+    r6 = readByte-other s a w (wadd b 6) (λ x. omega)
+    r7 : readByte (writeMem s a w) (wadd b 7) ≡ readByte s (wadd b 7)
+    r7 = readByte-other s a w (wadd b 7) (λ x. omega)
+readMem-apart s a w b ha hb (inr h) = rw (r0, r1, r2, r3, r4, r5, r6, r7) refl
+  where
+    r0 : readByte (writeMem s a w) b ≡ readByte s b
+    r0 = readByte-other s a w b (λ x. omega)
+    r1 : readByte (writeMem s a w) (wadd b 1) ≡ readByte s (wadd b 1)
+    r1 = readByte-other s a w (wadd b 1) (λ x. omega)
+    r2 : readByte (writeMem s a w) (wadd b 2) ≡ readByte s (wadd b 2)
+    r2 = readByte-other s a w (wadd b 2) (λ x. omega)
+    r3 : readByte (writeMem s a w) (wadd b 3) ≡ readByte s (wadd b 3)
+    r3 = readByte-other s a w (wadd b 3) (λ x. omega)
+    r4 : readByte (writeMem s a w) (wadd b 4) ≡ readByte s (wadd b 4)
+    r4 = readByte-other s a w (wadd b 4) (λ x. omega)
+    r5 : readByte (writeMem s a w) (wadd b 5) ≡ readByte s (wadd b 5)
+    r5 = readByte-other s a w (wadd b 5) (λ x. omega)
+    r6 : readByte (writeMem s a w) (wadd b 6) ≡ readByte s (wadd b 6)
+    r6 = readByte-other s a w (wadd b 6) (λ x. omega)
+    r7 : readByte (writeMem s a w) (wadd b 7) ≡ readByte s (wadd b 7)
+    r7 = readByte-other s a w (wadd b 7) (λ x. omega)
+
+-- Two memories that agree outside [lo, hi) give the same word at an address whose eight bytes lie outside it.
+pub readByte-agree : (s u : State) (x : ℕ) → s.mem x ≡ u.mem x → readByte s x ≡ readByte u x
+readByte-agree s u x h = rw h refl
+
+pub readMem-agree : (s u : State) (lo hi a : ℕ) → ((x : ℕ) → (x < lo ⊎ hi ≤ x) → s.mem x ≡ u.mem x) → a + 8 ≤ 18446744073709551616
+  → (a + 8 ≤ lo ⊎ hi ≤ a) → readMem s a ≡ readMem u a
+readMem-agree s u lo hi a h hb c = rw (r0, r1, r2, r3, r4, r5, r6, r7) refl
+  where
+    out : (k : ℕ) → k < 8 → (wadd a k < lo ⊎ hi ≤ wadd a k)
+    out k hk = split c
+      where
+        split : (a + 8 ≤ lo ⊎ hi ≤ a) → (wadd a k < lo ⊎ hi ≤ wadd a k)
+        split (inl q) = inl omega
+        split (inr q) = inr omega
+    out0 : (a < lo ⊎ hi ≤ a)
+    out0 = split0 c
+      where
+        split0 : (a + 8 ≤ lo ⊎ hi ≤ a) → (a < lo ⊎ hi ≤ a)
+        split0 (inl q) = inl omega
+        split0 (inr q) = inr omega
+    r0 : readByte s a ≡ readByte u a
+    r0 = readByte-agree s u a (h a out0)
+    r1 : readByte s (wadd a 1) ≡ readByte u (wadd a 1)
+    r1 = readByte-agree s u (wadd a 1) (h (wadd a 1) (out 1 omega))
+    r2 : readByte s (wadd a 2) ≡ readByte u (wadd a 2)
+    r2 = readByte-agree s u (wadd a 2) (h (wadd a 2) (out 2 omega))
+    r3 : readByte s (wadd a 3) ≡ readByte u (wadd a 3)
+    r3 = readByte-agree s u (wadd a 3) (h (wadd a 3) (out 3 omega))
+    r4 : readByte s (wadd a 4) ≡ readByte u (wadd a 4)
+    r4 = readByte-agree s u (wadd a 4) (h (wadd a 4) (out 4 omega))
+    r5 : readByte s (wadd a 5) ≡ readByte u (wadd a 5)
+    r5 = readByte-agree s u (wadd a 5) (h (wadd a 5) (out 5 omega))
+    r6 : readByte s (wadd a 6) ≡ readByte u (wadd a 6)
+    r6 = readByte-agree s u (wadd a 6) (h (wadd a 6) (out 6 omega))
+    r7 : readByte s (wadd a 7) ≡ readByte u (wadd a 7)
+    r7 = readByte-agree s u (wadd a 7) (h (wadd a 7) (out 7 omega))
+
+-- A word read depends on the memory map alone.
+pub readMem-mem : (s u : State) (a : ℕ) → s.mem ≡ u.mem → readMem s a ≡ readMem u a
+readMem-mem s u a h = rw h refl

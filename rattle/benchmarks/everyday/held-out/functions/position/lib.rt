@@ -1,0 +1,23 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Finds where a value first stands in a list.
+///
+/// The contract in words: `Some i` means that the key is at `i` and at no earlier place. `None` means that it is nowhere in the list.
+#[total]
+pub fn position(values: &[u32], key: u32) -> Option<usize>
+    ensures hit { (i : ℕ) → result ≡ Some i → get_elem? values.now i ≡ Some key }
+    ensures first { (i j : ℕ) → result ≡ Some i → j < i → get_elem? values.now j ≢ Some key }
+    ensures miss { result ≡ None → (j : ℕ) → get_elem? values.now j ≢ Some key }
+{
+    let mut i = 0;
+    while i < values.len() {
+        if values[i] == key {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}

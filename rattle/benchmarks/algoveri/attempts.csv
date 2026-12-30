@@ -1,0 +1,564 @@
+exercise,attempt,saved_round,outcome,input_tokens,output_tokens,measured_tokens,model_s,post_model_s,saved_round_s
+ac_automata,1,1,loop,8150,2160,10310,61.99,13.431,75.421
+ac_automata,2,,interrupted,,,,,,
+ac_automata,3,2,proof file,12741,14373,27114,372.763,23.365,396.128
+ac_automata,4,3,proof file,18339,6876,25215,145.89,12.667,158.557
+ac_automata,5,4,proof file,23920,5823,29743,123.319,17.180,140.499
+ac_automata,6,5,loop,29471,5599,35070,118.201,77.499,195.7
+ac_automata,7,6,loop,38703,12500,51203,264.169,35.895,300.064
+ac_automata,8,7,proof file,48475,12747,61222,263.074,14.517,277.591
+ac_automata,9,8,proof file,55476,7022,62498,147.511,35.586,183.097
+ac_automata,10,9,loop,62567,7591,70158,158.147,35.809,193.956
+bellman_ford,1,1,loop,9260,613,9873,20.781,24.457,45.238
+bellman_ford,2,,interrupted,,,,,,
+bellman_ford,3,2,proof file,13629,10511,24140,261.109,31.402,292.511
+bellman_ford,4,3,proof file,17118,8945,26063,189.186,17.743,206.929
+bellman_ford,5,4,proof file,22171,11439,33610,236.202,21.748,257.95
+bellman_ford,6,5,proof file,27386,15439,42825,315.684,24.693,340.377
+bellman_ford,7,6,proof file,35157,21839,56996,443.592,16.045,459.637
+bellman_ford,8,7,response format or edit policy,51474,26913,78387,548.343,0.036,548.379
+bfs,1,1,safety,8982,393,9375,17.297,23.268,40.565
+bfs,2,,interrupted,,,,,,
+bfs,3,2,proof file,12887,9847,22734,247.75,19.843,267.593
+bfs,4,3,proof file,15373,6219,21592,131.743,20.588,152.331
+bfs,5,4,proof file,18698,7453,26151,155.509,35.540,191.049
+bfs,6,5,proof file,25111,11664,36775,239.748,24.232,263.98
+bfs,7,6,proof file,32433,18757,51190,382.025,25.213,407.238
+bfs,8,7,proved,44502,13006,57508,267.022,20.150,287.172
+binary_search,1,1,loop,7536,158,7694,11.056,16.257,27.313
+binary_search,2,2,proof file,11089,2008,13097,59.001,11.797,70.798
+binary_search,3,3,loop,11531,819,12350,23.803,13.160,36.963
+binary_search,4,,interrupted,12446,1719,14165,,,
+binary_search,5,4,proof file,12446,1707,14153,40.087,13.508,53.595
+binary_search,6,5,proof file,13214,917,14131,23.76,10.726,34.486
+binary_search,7,6,proved,13989,1163,15152,29.577,16.332,45.909
+bipartite_check,1,1,loop,8807,500,9307,20.452,24.717,45.169
+bipartite_check,2,,interrupted,,,,,,
+bipartite_check,3,2,proof file,12924,12335,25259,320.786,27.889,348.675
+bipartite_check,4,3,proof file,16055,13657,29712,279.809,17.175,296.984
+bipartite_check,5,4,proof file,27106,11089,38195,230.221,27.453,257.674
+bipartite_check,6,5,proof file,36885,12110,48995,251.958,25.056,277.014
+bipartite_check,7,6,proved,46966,11880,58846,245.121,19.661,264.782
+bracket_matching,1,1,loop,7984,131,8115,12.046,11.685,23.731
+bracket_matching,2,2,proof file,12206,6518,18724,136.641,11.673,148.314
+bracket_matching,3,,interrupted,15160,4022,19182,,,
+bracket_matching,4,3,proof file,15160,3319,18479,72.708,9.918,82.626
+bracket_matching,5,4,proof file,18113,3655,21768,82.197,12.714,94.911
+bracket_matching,6,5,proved,21344,2893,24237,63.393,15.253,78.646
+bst_delete,1,1,termination,7955,483,8438,15.559,16.395,31.954
+bst_delete,2,2,proof file,8770,736,9506,19.778,12.265,32.043
+bst_delete,3,3,proof file,9342,546,9888,16.35,10.867,27.217
+bst_delete,4,4,proof file,9920,612,10532,17.203,10.185,27.388
+bst_delete,5,5,proof file,10512,814,11326,21.397,11.689,33.086
+bst_delete,6,,interrupted,,,,,,
+bst_delete,7,6,proof file,11171,678,11849,18.668,11.578,30.246
+bst_delete,8,7,postcondition,11775,580,12355,17.375,15.090,32.465
+bst_delete,9,8,postcondition,13088,2627,15715,72.363,17.446,89.809
+bst_delete,10,9,proved,14280,3763,18043,82.173,23.277,105.45
+bst_insert,1,1,termination,7887,142,8029,14.514,14.743,29.257
+bst_insert,2,2,proof file,8363,586,8949,16.378,13.185,29.563
+bst_insert,3,3,proved,8744,349,9093,11.798,15.807,27.605
+bst_search,1,1,termination,7832,152,7984,8.951,12.344,21.295
+bst_search,2,2,proof file,8265,524,8789,16.454,11.530,27.984
+bst_search,3,3,postcondition,8601,299,8900,11.778,12.028,23.806
+bst_search,4,4,proved,9651,2594,12245,58.62,13.783,72.403
+bst_zig,1,1,termination,8193,169,8362,13.571,16.090,29.661
+bst_zig,2,2,proof file,8484,638,9122,17.757,13.109,30.866
+bst_zig,3,3,postcondition,8815,313,9128,12.027,13.346,25.373
+bst_zig,4,,interrupted,,,,,,
+bst_zig,5,4,proved,10184,4060,14244,87.208,14.655,101.863
+bst_zigzag,1,1,termination,8213,205,8418,12.13,16.423,28.553
+bst_zigzag,2,2,proof file,8546,825,9371,22.972,13.376,36.348
+bst_zigzag,3,3,postcondition,8924,364,9288,12.484,13.849,26.333
+bst_zigzag,4,,interrupted,,,,,,
+bst_zigzag,5,4,proof file,11062,4974,16036,108.906,20.329,129.235
+bst_zigzag,6,5,proof file,13153,2232,15385,49.462,9.854,59.316
+bst_zigzag,7,6,proved,15307,2256,17563,51.81,18.641,70.451
+bst_zigzig,1,1,termination,8208,187,8395,10.451,17.732,28.183
+bst_zigzig,2,2,proof file,8545,623,9168,17.478,11.123,28.601
+bst_zigzig,3,3,proof file,8913,381,9294,12.788,12.605,25.393
+bst_zigzig,4,4,postcondition,9303,376,9679,12.343,14.854,27.197
+bst_zigzig,5,,interrupted,,,,,,
+bst_zigzig,6,5,proved,11453,5082,16535,108.778,21.976,130.754
+bubble_sort,1,,interrupted,,,,,,
+bubble_sort,2,1,loop,8290,152,8442,9.756,15.862,25.618
+bubble_sort,3,2,loop,12123,2614,14737,63.832,19.032,82.864
+bubble_sort,4,3,proof file,14161,8387,22548,173.652,16.876,190.528
+bubble_sort,5,4,proof file,16577,3560,20137,77.691,13.890,91.581
+bubble_sort,6,5,proof file,19001,3096,22097,68.413,17.031,85.444
+bubble_sort,7,6,proof file,24200,9019,33219,186.298,17.242,203.54
+bubble_sort,8,7,proved,29240,5296,34536,112.741,18.599,131.34
+coin_change,1,1,loop,8185,543,8728,19.193,15.968,35.161
+coin_change,2,,interrupted,,,,,,
+coin_change,3,2,proof file,12186,15025,27211,318.498,20.002,338.5
+coin_change,4,3,proof file,19775,9201,28976,190.266,11.254,201.52
+coin_change,5,4,proof file,28199,10212,38411,214.477,14.269,228.746
+coin_change,6,5,proof file,36873,10498,47371,219.757,15.559,235.316
+coin_change,7,6,proof file,45806,10387,56193,213.797,12.621,226.418
+coin_change,8,7,proof file,55250,9334,64584,194.924,14.647,209.571
+coin_change,9,8,proof file,65539,10396,75935,215.59,12.552,228.142
+coin_change,10,9,proved,74784,9127,83911,191.026,15.472,206.498
+cycle_detection,1,1,loop,8856,822,9678,35.426,19.218,54.644
+cycle_detection,2,,interrupted,,,,,,
+cycle_detection,3,2,proof file,12860,12372,25232,273.482,35.567,309.049
+cycle_detection,4,3,proof file,17708,5712,23420,121.826,17.904,139.73
+cycle_detection,5,4,proof file,22826,8024,30850,167.277,35.179,202.456
+cycle_detection,6,5,proof file,27969,9557,37526,200.852,25.308,226.16
+cycle_detection,7,6,proof file,33337,5675,39012,125.804,28.865,154.669
+cycle_detection,8,7,proof file,40458,11270,51728,235.479,26.268,261.747
+cycle_detection,9,8,loop,47387,8053,55440,168.002,19.167,187.169
+cycle_detection,10,9,proof file,57798,11558,69356,239.031,17.078,256.109
+cycle_detection,11,10,proved,66837,8762,75599,183.997,21.498,205.495
+dfs,1,1,loop,8868,584,9452,24.052,20.007,44.059
+dfs,2,,interrupted,,,,,,
+dfs,3,2,proof file,12595,8075,20670,197.86,20.573,218.433
+dfs,4,3,proof file,14960,4103,19063,88.7,14.865,103.565
+dfs,5,4,proof file,17696,5769,23465,125.1,24.239,149.339
+dfs,6,5,proof file,21144,15958,37102,326.123,22.710,348.833
+dfs,7,6,proof file,33278,14949,48227,305.179,23.239,328.418
+dfs,8,7,proof file,48796,13565,62361,278.001,17.623,295.624
+dfs,9,8,proved,62061,13072,75133,276.493,23.661,300.154
+dijkstra,1,1,loop,9103,727,9830,22.012,21.576,43.588
+dijkstra,2,,interrupted,,,,,,
+dijkstra,3,2,proof file,13265,8018,21283,192.253,22.239,214.492
+dijkstra,4,3,proof file,16127,3203,19330,69.034,17.231,86.265
+dijkstra,5,4,proof file,18967,4661,23628,100.177,27.399,127.576
+dijkstra,6,5,proof file,21957,10262,32219,211.54,20.748,232.288
+dijkstra,7,6,proof file,26757,9417,36174,201.785,30.617,232.402
+dijkstra,8,7,proof file,34108,12838,46946,263.86,21.533,285.393
+dijkstra,9,8,proof file,41741,12600,54341,257.907,22.691,280.598
+dijkstra,10,9,proof file,49808,14704,64512,302.8,19.348,322.148
+dijkstra,11,10,safety,61417,11935,73352,245.215,25.410,270.625
+edmond_karp,1,1,loop,9226,940,10166,27.393,19.769,47.162
+edmond_karp,2,,interrupted,,,,,,
+edmond_karp,3,2,proof file,13774,13675,27449,319.197,28.930,348.127
+edmond_karp,4,3,proof file,18839,7328,26167,152.102,14.964,167.066
+edmond_karp,5,4,proof file,24505,11696,36201,240.708,23.782,264.49
+edmond_karp,6,5,proof file,32461,11752,44213,240.875,20.225,261.1
+edmond_karp,7,6,proof file,41138,13331,54469,273.426,80.919,354.345
+edmond_karp,8,7,loop,51827,11715,63542,241.284,66.269,307.553
+edmond_karp,9,8,proof file,65878,18233,84111,374.166,47.991,422.157
+fast_exponential,1,1,loop,8338,254,8592,12.639,18.394,31.033
+fast_exponential,2,,interrupted,,,,,,
+fast_exponential,3,2,proof file,11562,8762,20324,192.114,23.024,215.138
+fast_exponential,4,3,proof file,14633,3861,18494,82.793,14.494,97.287
+fast_exponential,5,4,proof file,17931,5120,23051,108.741,20.839,129.58
+fast_exponential,6,5,proved,21523,4516,26039,100.862,28.327,129.189
+gcd,1,1,loop,8250,62,8312,7.75,18.748,26.498
+gcd,2,,interrupted,,,,,,
+gcd,3,2,proof file,10071,5696,15767,119.17,27.084,146.254
+gcd,4,3,proof file,12532,2423,14955,53.263,15.757,69.02
+gcd,5,4,proof file,15008,3237,18245,70.476,19.795,90.271
+gcd,6,5,proof file,17561,3230,20791,71.661,28.151,99.812
+gcd,7,6,proof file,20413,4104,24517,89.057,26.480,115.537
+gcd,8,7,proof file,23293,3541,26834,77.227,23.245,100.472
+gcd,9,8,proved,26201,4626,30827,101.166,18.533,119.699
+house_robber,1,1,loop,7975,159,8134,14.664,13.036,27.7
+house_robber,2,2,proof file,11959,10804,22763,221.506,18.998,240.504
+house_robber,3,3,proof file,16747,5317,22064,111.486,12.182,123.668
+house_robber,4,4,proof file,21651,5496,27147,116.245,15.087,131.332
+house_robber,5,5,proof file,26725,5841,32566,124.902,17.052,141.954
+house_robber,6,6,proof file,31734,5395,37129,117.063,20.849,137.912
+house_robber,7,7,proof file,36711,5798,42509,126.813,12.366,139.179
+house_robber,8,8,proved,45271,5136,50407,110.087,16.953,127.04
+insertion_sort,1,,interrupted,8344,154,8498,,,
+insertion_sort,2,1,loop,8344,215,8559,11.875,16.423,28.298
+insertion_sort,3,2,proof file,12243,6484,18727,150.57,16.593,167.163
+insertion_sort,4,,interrupted,,,,,,
+insertion_sort,5,3,proof file,14023,4806,18829,102.869,14.612,117.481
+insertion_sort,6,4,proof file,16516,5246,21762,110.48,15.396,125.876
+insertion_sort,7,5,proof file,19713,10397,30110,214.56,16.35,230.91
+insertion_sort,8,6,proof file,26186,7136,33322,149.561,16.491,166.052
+insertion_sort,9,7,proof file,35011,6617,41628,139.133,17.090,156.223
+insertion_sort,10,,interrupted,,,,,,
+insertion_sort,11,8,proof file,41986,7596,49582,157.864,21.341,179.205
+insertion_sort,12,9,proof file,50414,8648,59062,178.717,17.558,196.275
+insertion_sort,13,,interrupted,,,,,,
+insertion_sort,14,10,proved,58137,10468,68605,216.241,26.472,242.713
+integer_exponential,1,1,loop,8247,70,8317,9.181,18.348,27.529
+integer_exponential,2,2,proof file,10324,4905,15229,107.007,25.351,132.358
+integer_exponential,3,3,proof file,11925,2265,14190,79.999,14.818,94.817
+integer_exponential,4,4,proof file,13751,2575,16326,57.6,22.741,80.341
+integer_exponential,5,5,proof file,15734,3236,18970,76.681,30.087,106.768
+integer_exponential,6,6,proved,17588,1985,19573,50.023,31.734,81.757
+jump_game,1,1,safety,8373,130,8503,14.68,17.904,32.584
+jump_game,2,2,proof file,12210,8465,20675,175.405,31.493,206.898
+jump_game,3,3,proof file,16444,5280,21724,111.729,16.382,128.111
+jump_game,4,4,proof file,21053,6131,27184,130.447,27.749,158.196
+jump_game,5,5,proof file,28424,5510,33934,120.046,19.471,139.517
+jump_game,6,6,proved,33203,4761,37964,103.402,21.351,124.753
+k_smallest,1,1,safety,8466,480,8946,21.686,18.102,39.788
+k_smallest,2,2,proof file,12302,5070,17372,130.479,33.110,163.589
+k_smallest,3,3,proof file,13794,3249,17043,74.296,15.417,89.713
+k_smallest,4,4,loop,15279,3415,18694,74.575,30.027,104.602
+k_smallest,5,5,proof file,20507,11293,31800,234.404,22.526,256.93
+k_smallest,6,6,proof file,26817,4733,31550,101.868,23.353,125.221
+k_smallest,7,7,proof file,32001,5299,37300,111.956,17.702,129.658
+k_smallest,8,8,proof file,36960,7128,44088,148.699,18.122,166.821
+k_smallest,9,9,proved,42215,8915,51130,186.022,21.651,207.673
+kmp,1,1,loop,7967,1275,9242,33.263,13.932,47.195
+kmp,2,2,proof file,12548,6416,18964,154.487,22.456,176.943
+kmp,3,3,proof file,14038,1544,15582,36.033,9.324,45.357
+kmp,4,4,proof file,15534,2099,17633,48.502,17.410,65.912
+kmp,5,5,loop,17047,2852,19899,67.333,16.791,84.124
+kmp,6,6,other obligation,22452,8033,30485,176.773,17.045,193.818
+kmp,7,7,proof file,28963,11465,40428,270.608,17.140,287.748
+kmp,8,8,proof file,33062,18245,51307,378.304,13.802,392.106
+kmp,9,9,postcondition,40593,8056,48649,166.667,18.160,184.827
+kmp,10,10,proved,49803,10593,60396,221.376,14.138,235.514
+knapsack_01,1,1,safety,8420,384,8804,16.13,18.026,34.156
+knapsack_01,2,2,response format or edit policy,12419,11045,23464,238.253,0.002,238.255
+knapsack_01,3,3,proof file,16755,6283,23038,131.211,17.582,148.793
+knapsack_01,4,4,proof file,21665,5046,26711,110.233,26.653,136.886
+knapsack_01,5,5,proof file,26624,6591,33215,138.122,16.162,154.284
+knapsack_01,6,6,response format or edit policy,31901,6656,38557,141.187,0.003,141.19
+knapsack_01,7,7,proof file,37267,5498,42765,115.864,23.586,139.45
+knapsack_01,8,8,proof file,42941,6720,49661,145.044,19.475,164.519
+knapsack_01,9,9,proof file,52125,8184,60309,171.646,17.714,189.36
+knapsack_01,10,10,proved,58468,6570,65038,140.243,21.198,161.441
+knapsack_unbounded,1,1,loop,8459,278,8737,15.024,19.166,34.19
+knapsack_unbounded,2,2,proof file,12359,13628,25987,279.001,22.921,301.922
+knapsack_unbounded,3,3,proof file,19255,9239,28494,190.802,17.384,208.186
+knapsack_unbounded,4,4,proof file,25920,8580,34500,179.335,17.955,197.29
+knapsack_unbounded,5,5,proof file,32589,8498,41087,179.222,21.240,200.462
+knapsack_unbounded,6,6,proof file,39172,8489,47661,175.731,18.222,193.953
+knapsack_unbounded,7,7,proof file,48531,11936,60467,246.084,19.234,265.318
+knapsack_unbounded,8,8,proved,56141,7830,63971,165.999,25.763,191.762
+kruskal,1,1,loop,9278,1335,10613,43.495,22.906,66.401
+kruskal,2,2,proof file,13912,11963,25875,292.522,20.546,313.068
+kruskal,3,3,proof file,17067,3209,20276,70.481,21.587,92.068
+kruskal,4,4,proof file,20225,7619,27844,159.474,17.799,177.273
+kruskal,5,5,proof file,23815,9135,32950,190.21,16.728,206.938
+kruskal,6,6,proof file,29080,15241,44321,311.272,19.946,331.218
+kruskal,7,7,proof file,39320,14418,53738,295.877,46.743,342.62
+kruskal,8,8,proof file,52195,16254,68449,334.843,64.477,399.32
+kruskal,9,9,proof file,67130,21013,88143,428.546,58.941,487.487
+lca,1,1,termination,8483,550,9033,17.28,14.784,32.064
+lca,2,2,proof file,9359,980,10339,24.549,16.074,40.623
+lca,3,3,proof file,10014,804,10818,23.06,13.441,36.501
+lca,4,4,postcondition,10679,635,11314,18.648,16.880,35.528
+lca,5,5,proof file,12778,10925,23703,226.435,16.841,243.276
+lca,6,6,proof file,18004,5497,23501,117.671,12.886,130.557
+lca,7,7,proved,24736,5831,30567,124.668,16.550,141.218
+linear_search,1,1,loop,7814,170,7984,9.187,12.360,21.547
+linear_search,2,2,proof file,11375,4642,16017,114.243,13.677,127.92
+linear_search,3,3,proof file,12782,1467,14249,35.032,11.185,46.217
+linear_search,4,4,proof file,14118,1331,15449,32.482,9.528,42.01
+linear_search,5,5,proof file,15527,1993,17520,45.812,11.840,57.652
+linear_search,6,6,proof file,17028,1612,18640,38.086,11.836,49.922
+linear_search,7,7,proved,18615,1379,19994,33.352,13.249,46.601
+linearsys_gf2,1,1,safety,9031,969,10000,30.467,21.350,51.817
+linearsys_gf2,2,2,proof file,13474,8512,21986,175.699,27.130,202.829
+linearsys_gf2,3,3,proof file,17668,7231,24899,150.948,15.085,166.033
+linearsys_gf2,4,4,proof file,23177,8249,31426,175.205,18.217,193.422
+linearsys_gf2,5,5,loop,29354,6148,35502,128.799,32.325,161.124
+linearsys_gf2,6,6,proof file,39312,16785,56097,342.876,20.760,363.636
+linearsys_gf2,7,7,proof file,50019,14312,64331,293.874,23.926,317.8
+linearsys_gf2,8,8,proof file,65571,19305,84876,396.064,27.167,423.231
+llrbt_delete,1,1,termination,8725,7472,16197,199.5,20.368,219.868
+llrbt_delete,2,,interrupted,,,,,,
+llrbt_delete,3,2,proof file,10704,2357,13061,52.364,21.270,73.634
+llrbt_delete,4,3,postcondition,12512,2650,15162,58.695,19.950,78.645
+llrbt_delete,5,4,source,18081,8861,26942,184.254,19.610,203.864
+llrbt_delete,6,5,source,25177,12554,37731,260.601,25.166,285.767
+llrbt_delete,7,6,source,32460,10425,42885,217.522,24.150,241.672
+llrbt_delete,8,7,proof file,42249,9907,52156,263.417,30.572,293.989
+llrbt_delete,9,8,loop,45909,4388,50297,99.09,20.146,119.236
+llrbt_delete,10,9,proof file,52882,6931,59813,146.829,27.269,174.098
+llrbt_delete,11,10,loop,56886,8218,65104,175.84,33.094,208.934
+llrbt_flipcolor,1,1,proved,8885,222,9107,10.272,26.392,36.664
+llrbt_insert,1,1,source,8779,2671,11450,71.518,26.806,98.324
+llrbt_insert,2,2,proof file,10412,1975,12387,52.15,25.74,77.89
+llrbt_insert,3,3,postcondition,11373,1690,13063,41.249,28.602,69.851
+llrbt_insert,4,4,loop,16235,8294,24529,184.812,18.877,203.689
+llrbt_insert,5,5,proof file,22593,17946,40539,366.76,21.47,388.23
+llrbt_insert,6,6,proof file,32599,18049,50648,368.129,20.713,388.842
+llrbt_insert,7,7,proof file,45272,16526,61798,338.357,22.873,361.23
+llrbt_insert,8,8,proved,63139,16071,79210,329.859,31.932,361.791
+llrbt_rotateleft,1,1,postcondition,8756,149,8905,10.355,24.891,35.246
+llrbt_rotateleft,2,2,proof file,10078,5743,15821,120.724,31.496,152.22
+llrbt_rotateleft,3,3,proof file,11911,1974,13885,45.228,20.951,66.179
+llrbt_rotateleft,4,4,proved,13750,2244,15994,50.918,23.063,73.981
+llrbt_rotateright,1,1,postcondition,8768,122,8890,8.056,25.189,33.245
+llrbt_rotateright,2,2,proved,10090,3228,13318,84.039,40.046,124.085
+longest_common_subsequence,1,1,other obligation,7790,354,8144,13.326,14.545,27.871
+longest_common_subsequence,2,2,proof file,11726,6998,18724,163.032,15.452,178.484
+longest_common_subsequence,3,3,proof file,13891,3811,17702,82.073,10.453,92.526
+longest_common_subsequence,4,4,proof file,16421,3613,20034,78.286,10.577,88.863
+longest_common_subsequence,5,5,proof file,19094,3994,23088,86.878,13.651,100.529
+longest_common_subsequence,6,6,proof file,22045,3634,25679,78.861,14.591,93.452
+longest_common_subsequence,7,7,proof file,24879,3361,28240,73.224,14.569,87.793
+longest_common_subsequence,8,8,proof file,27761,2826,30587,62.058,15.204,77.262
+longest_common_subsequence,9,9,proof file,33711,4384,38095,94.62,15.234,109.854
+longest_common_subsequence,10,10,proof file,37942,4131,42073,89.295,15.570,104.865
+longest_common_subsequence,11,11,proof file,43154,6241,49395,135.222,12.738,147.96
+longest_common_subsequence,12,12,proved,47020,3703,50723,79.294,14.241,93.535
+longest_increasing_subsequence,1,1,loop,8257,655,8912,28.381,19.789,48.17
+longest_increasing_subsequence,2,2,proof file,12038,17386,29424,353.443,19.101,372.544
+longest_increasing_subsequence,3,3,proof file,20830,8794,29624,183.049,15.869,198.918
+longest_increasing_subsequence,4,4,proof file,29633,10482,40115,216.573,21.543,238.116
+longest_increasing_subsequence,5,5,proof file,38428,9907,48335,205.782,14.869,220.651
+longest_increasing_subsequence,6,6,proof file,47513,10437,57950,216.436,24.480,240.916
+longest_increasing_subsequence,7,7,proof file,56290,11000,67290,226.637,19.374,246.011
+longest_increasing_subsequence,8,8,proved,65977,9853,75830,205.214,25.290,230.504
+longest_palindrome_substring,1,1,safety,8188,550,8738,17.082,14.254,31.336
+longest_palindrome_substring,2,2,proof file,18557,7837,26394,357.636,13.482,371.118
+longest_palindrome_substring,3,3,proof file,17290,9005,26295,187.825,10.500,198.325
+longest_palindrome_substring,4,4,source,22820,6077,28897,129.682,17.087,146.769
+longest_palindrome_substring,5,5,proof file,28504,7872,36376,163.878,16.450,180.328
+longest_palindrome_substring,6,6,proved,35510,8387,43897,178.08,16.761,194.841
+matrix_multiplication,1,1,loop,8121,219,8340,9.483,15.498,24.981
+matrix_multiplication,2,2,proof file,12231,1145,13376,27.529,23.569,51.098
+matrix_multiplication,3,3,safety,12963,718,13681,22.148,19.791,41.939
+matrix_multiplication,4,4,proof file,17620,6108,23728,140.434,13.693,154.127
+matrix_multiplication,5,5,proof file,19407,2047,21454,46.923,10.094,57.017
+matrix_multiplication,6,6,proof file,21204,2394,23598,57.059,13.440,70.499
+matrix_multiplication,7,7,proof file,23429,2683,26112,59.302,16.851,76.153
+matrix_multiplication,8,8,proof file,25680,1815,27495,47.161,20.365,67.526
+matrix_multiplication,9,9,proved,28845,5782,34627,123.008,19.198,142.206
+max_matching,1,1,other obligation,9066,1341,10407,45.062,22.146,67.208
+max_matching,2,2,proof file,13066,15636,28702,402.598,17.757,420.355
+max_matching,3,3,proof file,18481,5780,24261,123.03,21.936,144.966
+max_matching,4,4,proof file,23743,12481,36224,255.835,16.254,272.089
+max_matching,5,5,proof file,32362,11622,43984,240.332,23.876,264.208
+max_matching,6,6,proof file,41609,12104,53713,252.487,29.054,281.541
+max_matching,7,7,response format or edit policy,53381,15057,68438,312.073,0.013,312.086
+max_matching,8,8,proof file,63739,20081,83820,410.212,32.175,442.387
+maxheap_popmax,1,1,safety,8543,325,8868,12.442,21.155,33.597
+maxheap_popmax,2,2,proof file,12300,14150,26450,297.643,20.237,317.88
+maxheap_popmax,3,3,proof file,19279,7597,26876,161.469,19.121,180.59
+maxheap_popmax,4,4,proof file,26599,8484,35083,176.147,18.351,194.498
+maxheap_popmax,5,5,proved,34707,13526,48233,280.983,23.414,304.397
+maxheap_push,1,1,safety,8513,209,8722,10.387,21.726,32.113
+maxheap_push,2,2,proof file,12187,11627,23814,238.697,21.068,259.765
+maxheap_push,3,3,proof file,17099,4877,21976,104.737,24.165,128.902
+maxheap_push,4,4,proof file,22038,6502,28540,138.468,15.315,153.783
+maxheap_push,5,5,proof file,26964,6840,33804,145.66,20.292,165.952
+maxheap_push,6,6,proof file,32687,8136,40823,168.959,21.931,190.89
+maxheap_push,7,7,proof file,38771,6096,44867,128.247,19.989,148.236
+maxheap_push,8,8,proved,44726,6186,50912,135.428,21.041,156.469
+maximum_subarray_sum,1,1,loop,7799,183,7982,10.36,15.176,25.536
+maximum_subarray_sum,2,2,proof file,11683,8596,20279,179.621,12.814,192.435
+maximum_subarray_sum,3,3,proof file,15813,4990,20803,108.281,16.448,124.729
+maximum_subarray_sum,4,4,proof file,20163,5043,25206,107.892,10.458,118.35
+maximum_subarray_sum,5,5,proof file,24677,6211,30888,132.532,17.056,149.588
+maximum_subarray_sum,6,6,proved,29678,4792,34470,101.591,18.609,120.2
+merge_sort,1,1,termination,8380,517,8897,19.542,20.937,40.479
+merge_sort,2,2,proof file,8803,406,9209,14.481,29.617,44.098
+merge_sort,3,3,loop,9317,446,9763,14.459,18.680,33.139
+merge_sort,4,4,loop,13684,3980,17664,102.613,24.908,127.521
+merge_sort,5,5,proof file,19148,15801,34949,339.453,19.762,359.215
+merge_sort,6,6,proof file,26339,12616,38955,260.525,20.252,280.777
+merge_sort,7,,interrupted,34958,9827,44785,,,
+merge_sort,8,,interrupted,,,,,,
+merge_sort,9,7,proof file,34958,9521,44479,198.206,17.823,216.029
+merge_sort,10,8,proof file,43977,10597,54574,225.306,17.379,242.685
+merge_sort,11,9,proof file,53959,11017,64976,226.838,17.067,243.905
+merge_sort,12,10,proof file,63126,9382,72508,194.107,22.569,216.676
+merge_sort,13,11,proved,72610,11286,83896,233.446,18.533,251.979
+polymul_karatsuba,1,1,termination,8721,1323,10044,32.277,25.585,57.862
+polymul_karatsuba,2,2,safety,9752,965,10717,24.915,25.165,50.08
+polymul_karatsuba,3,3,source,14899,3727,18626,88.441,26.273,114.714
+polymul_karatsuba,4,4,other obligation,16954,3193,20147,70.035,31.968,102.003
+polymul_karatsuba,5,5,proof file,22988,9450,32438,222.289,20.475,242.764
+polymul_karatsuba,6,6,proof file,26259,4102,30361,90.559,17.045,107.604
+polymul_karatsuba,7,7,proof file,29536,8785,38321,195.112,22.383,217.495
+polymul_karatsuba,8,8,proof file,33940,9260,43200,193.708,31.336,225.044
+polymul_karatsuba,9,9,postcondition,39572,11607,51179,241.285,34.556,275.841
+polymul_karatsuba,10,,interrupted,,,,,,
+polymul_karatsuba,11,,interrupted,,,,,,
+polymul_karatsuba,12,10,proof file,51807,14761,66568,302.659,20.461,323.12
+polymul_karatsuba,13,11,proof file,63953,20819,84772,424.16,20.985,445.145
+polymul_karatsuba,14,12,proof file,81287,23785,105072,484.123,19.503,503.626
+polymul_naive,1,1,safety,8497,273,8770,11.087,21.240,32.327
+polymul_naive,2,2,response format or edit policy,12635,7475,20110,187.931,0.003,187.934
+polymul_naive,3,3,proof file,14308,2038,16346,48.984,14.719,63.703
+polymul_naive,4,4,proof file,16080,2854,18934,62.887,21.684,84.571
+polymul_naive,5,5,loop,18074,3460,21534,75.425,26.452,101.877
+polymul_naive,6,6,proof file,23747,7698,31445,185.758,19.254,205.012
+polymul_naive,7,7,proof file,28305,5157,33462,109.225,23.257,132.482
+polymul_naive,8,8,loop,31744,7824,39568,164.194,25.851,190.045
+polymul_naive,9,9,proved,37988,5051,43039,109.9,22.092,131.992
+prim,1,1,loop,9283,475,9758,17.271,22.424,39.695
+prim,2,2,proof file,13397,13977,27374,363.054,16.840,379.894
+prim,3,3,proof file,17788,12515,30303,262.305,14.731,277.036
+prim,4,4,proof file,23290,22017,45307,447.95,16.102,464.052
+prim,5,5,proof file,38951,23717,62668,484.012,18.857,502.869
+prim,6,,interrupted,,,,,,
+prim,7,,interrupted,,,,,,
+prim,8,6,proof file,58453,22449,80902,455.734,17.799,473.533
+push_relabel,1,1,loop,9251,1423,10674,43.582,22.658,66.24
+push_relabel,2,,interrupted,,,,,,
+push_relabel,3,2,proof file,13711,10491,24202,264.41,17.304,281.714
+push_relabel,4,3,proof file,17227,4152,21379,90.075,17.527,107.602
+push_relabel,5,4,proof file,20730,5362,26092,118.155,17.312,135.467
+push_relabel,6,5,proof file,24613,5684,30297,120.426,51.089,171.515
+push_relabel,7,6,loop,30147,7475,37622,157.836,45.322,203.158
+push_relabel,8,7,proof file,38567,13890,52457,289.472,48.329,337.801
+push_relabel,9,,interrupted,,,,,,
+push_relabel,10,,interrupted,,,,,,
+push_relabel,11,8,proof file,46578,15948,62526,324.862,35.968,360.83
+push_relabel,12,9,safety,58623,18154,76777,370.029,31.834,401.863
+queue_dequeue,1,1,proved,7636,29,7665,5.941,16.179,22.12
+queue_enqueue,1,1,proved,7581,13,7594,6.045,18.311,24.356
+quick_sort,1,1,termination,8440,830,9270,26.537,27.227,53.764
+quick_sort,2,2,proof file,8928,659,9587,18.268,16.909,35.177
+quick_sort,3,3,safety,9431,743,10174,21.112,20.672,41.784
+quick_sort,4,4,source,13632,5739,19371,120.875,17.196,138.071
+quick_sort,5,5,response format or edit policy,17507,9900,27407,203.953,0.005,203.958
+quick_sort,6,6,proof file,23148,9292,32440,192.766,33.612,226.378
+quick_sort,7,7,proof file,31640,9772,41412,203.109,43.031,246.14
+quick_sort,8,,interrupted,,,,,,
+quick_sort,9,,interrupted,,,,,,
+quick_sort,10,8,proof file,41247,13811,55058,286.693,35.582,322.275
+quick_sort,11,9,proved,51809,12075,63884,249.737,40.837,290.574
+ringbuffer_dequeue,1,1,postcondition,8392,157,8549,8.537,24.169,32.706
+ringbuffer_dequeue,2,2,proof file,9185,1706,10891,45.187,21.916,67.103
+ringbuffer_dequeue,3,3,proof file,9695,570,10265,16.828,16.538,33.366
+ringbuffer_dequeue,4,4,proof file,10207,772,10979,21.739,21.829,43.568
+ringbuffer_dequeue,5,5,proof file,11011,2546,13557,61.162,18.208,79.37
+ringbuffer_dequeue,6,6,proved,12024,1381,13405,33.749,20.564,54.313
+ringbuffer_enqueue,1,1,postcondition,8387,231,8618,11.909,24.352,36.261
+ringbuffer_enqueue,2,2,proof file,11423,7458,18881,165.895,19.173,185.068
+ringbuffer_enqueue,3,3,proof file,13608,2122,15730,49.635,27.868,77.503
+ringbuffer_enqueue,4,4,proved,16695,6498,23193,142.541,22.930,165.471
+rod_cutting,1,1,loop,8405,325,8730,15.146,21.911,37.057
+rod_cutting,2,2,proof file,12521,11801,24322,245.689,19.000,264.689
+rod_cutting,3,3,proof file,16938,4640,21578,100.977,19.858,120.835
+rod_cutting,4,4,proof file,21372,6007,27379,125.811,15.167,140.978
+rod_cutting,5,5,proof file,26090,6065,32155,131.202,20.545,151.747
+rod_cutting,6,6,proof file,31228,6460,37688,135.382,18.550,153.932
+rod_cutting,7,7,proved,37680,5611,43291,121.169,23.615,144.784
+scc_tarjan,1,1,loop,9675,911,10586,24.604,23.652,48.256
+scc_tarjan,2,2,proof file,14208,10195,24403,227.469,20.334,247.803
+scc_tarjan,3,3,proof file,18258,4812,23070,102.984,19.836,122.82
+scc_tarjan,4,4,proof file,22286,7083,29369,148.004,18.549,166.553
+scc_tarjan,5,5,proof file,26646,5407,32053,118.957,22.477,141.434
+scc_tarjan,6,6,proof file,30964,6351,37315,137.45,32.391,169.841
+scc_tarjan,7,7,loop,35778,7067,42845,149.116,40.204,189.32
+scc_tarjan,8,,interrupted,,,,,,
+scc_tarjan,9,,interrupted,,,,,,
+scc_tarjan,10,8,proof file,44143,10442,54585,214.1,29.779,243.879
+scc_tarjan,11,9,proof file,53973,15974,69947,328.099,27.529,355.628
+scc_tarjan,12,10,proof file,66691,17648,84339,363.171,19.450,382.621
+segmenttree_build,1,1,termination,8794,118,8912,7.729,25.326,33.055
+segmenttree_build,2,2,proof file,9053,204,9257,9.321,20.640,29.961
+segmenttree_build,3,3,proved,9287,318,9605,12.399,32.776,45.175
+segmenttree_modify,1,1,termination,8848,581,9429,20.188,24.292,44.48
+segmenttree_modify,2,2,proof file,9243,527,9770,16.2,21.088,37.288
+segmenttree_modify,3,3,proved,9634,490,10124,15.267,31.519,46.786
+segmenttree_query,1,1,termination,8851,379,9230,13.547,25.241,38.788
+segmenttree_query,2,2,postcondition,9261,449,9710,14.454,21.742,36.196
+segmenttree_query,3,3,proved,11686,10343,22029,241.492,24.667,266.159
+sieve_method,1,1,loop,8415,207,8622,9.599,21.734,31.333
+sieve_method,2,2,proof file,12522,6296,18818,174.306,18.033,192.339
+sieve_method,3,3,proof file,13352,893,14245,24.495,16.869,41.364
+sieve_method,4,4,proof file,14184,1076,15260,27.403,17.190,44.593
+sieve_method,5,5,proof file,15027,3538,18565,92.702,14.843,107.545
+sieve_method,6,6,proof file,15871,1852,17723,49.944,14.694,64.638
+sieve_method,7,7,proof file,16705,1774,18479,44.827,23.582,68.409
+sieve_method,8,8,loop,17587,1254,18841,36.457,20.972,57.429
+sieve_method,9,9,proof file,22259,12100,34359,262.13,20.231,282.361
+sieve_method,10,,interrupted,,,,,,
+sieve_method,11,,interrupted,,,,,,
+sieve_method,12,10,proof file,29922,10070,39992,207.203,19.035,226.238
+sieve_method,13,11,proof file,39386,10433,49819,219.171,17.902,237.073
+sieve_method,14,12,proved,47652,8821,56473,182.289,18.741,201.03
+splaytree_splay,1,1,termination,8208,1309,9517,36.461,17.865,54.326
+splaytree_splay,2,2,proof file,9307,1425,10732,34.653,15.512,50.165
+splaytree_splay,3,3,proof file,10293,1023,11316,26.238,11.132,37.37
+splaytree_splay,4,4,proof file,11283,1258,12541,33.111,15.093,48.204
+splaytree_splay,5,5,postcondition,12293,956,13249,26.494,16.932,43.426
+splaytree_splay,6,6,postcondition,17202,9364,26566,203.512,13.392,216.904
+splaytree_splay,7,7,proved,22944,4375,27319,98.701,15.658,114.359
+stack_pop,1,1,proved,7664,36,7700,7.089,16.630,23.719
+stack_push,1,1,proved,7590,13,7603,7.372,15.065,22.437
+string_search_naive,1,1,loop,8305,371,8676,13.592,21.505,35.097
+string_search_naive,2,2,proof file,12073,4222,16295,90.766,18.973,109.739
+string_search_naive,3,3,proof file,13409,1944,15353,46.519,25.201,71.72
+string_search_naive,4,4,proof file,14784,3022,17806,67.286,22.115,89.401
+string_search_naive,5,5,loop,16446,2023,18469,49.28,22.471,71.751
+string_search_naive,6,6,proved,20712,7658,28370,162.755,24.385,187.14
+ternarysearchtree_delete,1,1,source,8844,1156,10000,33.056,31.872,64.928
+ternarysearchtree_delete,2,2,proof file,10388,1305,11693,31.657,20.596,52.253
+ternarysearchtree_delete,3,3,postcondition,10894,602,11496,18.74,30.69,49.43
+ternarysearchtree_delete,4,4,proof file,15367,9174,24541,218.215,24.456,242.671
+ternarysearchtree_delete,5,5,proof file,17093,1882,18975,46.784,24.329,71.113
+ternarysearchtree_delete,6,6,proof file,18979,2189,21168,57.376,29.597,86.973
+ternarysearchtree_delete,7,7,proved,20758,1784,22542,44.726,28.904,73.63
+ternarysearchtree_insert,1,1,termination,8855,391,9246,18.09,37.581,55.671
+ternarysearchtree_insert,2,2,proof file,9317,561,9878,16.449,20.243,36.692
+ternarysearchtree_insert,3,3,postcondition,9767,529,10296,18.518,22.129,40.647
+ternarysearchtree_insert,4,4,proof file,14270,4663,18933,103.137,21.123,124.26
+ternarysearchtree_insert,5,5,proof file,16180,1675,17855,41.069,28.578,69.647
+ternarysearchtree_insert,6,6,proof file,17492,6421,23913,139.114,31.337,170.451
+ternarysearchtree_insert,7,7,proof file,19649,4724,24373,105.679,24.897,130.576
+ternarysearchtree_insert,8,,interrupted,,,,,,
+ternarysearchtree_insert,9,8,proved,22070,5839,27909,124.803,20.864,145.667
+ternarysearchtree_search,1,1,termination,8750,245,8995,14.29,31.267,45.557
+ternarysearchtree_search,2,2,proof file,9063,426,9489,14.307,18.818,33.125
+ternarysearchtree_search,3,3,proved,9353,340,9693,19.071,21.981,41.052
+topological_sort,1,1,loop,9013,1346,10359,47.308,18.580,65.888
+topological_sort,2,,interrupted,,,,,,
+topological_sort,3,2,proof file,12815,7941,20756,208.054,19.581,227.635
+topological_sort,4,3,proof file,14529,1746,16275,47.55,15.233,62.783
+topological_sort,5,4,proof file,16226,2026,18252,48.748,20.107,68.855
+topological_sort,6,5,loop,18487,2305,20792,53.244,22.049,75.293
+topological_sort,7,6,proof file,23708,11368,35076,254.277,27.845,282.122
+topological_sort,8,,interrupted,,,,,,
+topological_sort,9,7,proof file,31183,16690,47873,343.81,17.526,361.336
+topological_sort,10,8,proof file,42622,11461,54083,239.107,17.266,256.373
+topological_sort,11,9,proof file,53065,10302,63367,213.842,19.901,233.743
+topological_sort,12,10,source,63498,12432,75930,255.143,16.550,271.693
+trial_division_naive,1,1,postcondition,7750,82,7832,10.636,20.081,30.717
+trial_division_naive,2,2,proof file,10245,4296,14541,99.571,13.443,113.014
+trial_division_naive,3,3,proved,11917,1408,13325,34.374,18.794,53.168
+trial_division_optimized,1,1,postcondition,8167,103,8270,10.805,28.605,39.41
+trial_division_optimized,2,2,proof file,10865,8156,19021,169.093,16.501,185.594
+trial_division_optimized,3,3,proof file,14384,4104,18488,87.865,17.480,105.345
+trial_division_optimized,4,4,proved,18371,6107,24478,133.57,21.773,155.343
+trie_delete,1,1,termination,8766,456,9222,17.749,33.732,51.481
+trie_delete,2,2,proof file,9135,314,9449,11.768,19.610,31.378
+trie_delete,3,3,safety,9474,528,10002,17.612,28.107,45.719
+trie_delete,4,4,proof file,13426,4574,18000,97.894,22.152,120.046
+trie_delete,5,5,loop,14996,1493,16489,36.673,32.807,69.48
+trie_delete,6,,interrupted,,,,,,
+trie_delete,7,,interrupted,,,,,,
+trie_delete,8,6,proof file,20103,12846,32949,262.999,20.336,283.335
+trie_delete,9,7,proved,25808,5736,31544,120.021,30.524,150.545
+trie_insert,1,1,termination,8803,330,9133,12.855,30.645,43.5
+trie_insert,2,2,proof file,9129,272,9401,11.19,19.746,30.936
+trie_insert,3,3,loop,9425,283,9708,12.676,26.721,39.397
+trie_insert,4,4,safety,13256,4267,17523,98.182,21.672,119.854
+trie_insert,5,5,proof file,17926,6118,24044,128.254,23.762,152.016
+trie_insert,6,,interrupted,,,,,,
+trie_insert,7,6,postcondition,20498,2590,23088,60.163,19.456,79.619
+trie_insert,8,7,proof file,26426,10964,37390,227.622,20.192,247.814
+trie_insert,9,8,proof file,32893,6708,39601,138.973,35.474,174.447
+trie_insert,10,9,proof file,39384,6502,45886,138.818,23.317,162.135
+trie_insert,11,10,proved,47802,6558,54360,137.631,20.313,157.944
+trie_search,1,1,termination,8660,296,8956,13.581,32.719,46.3
+trie_search,2,2,safety,8909,242,9151,9.827,23.009,32.836
+trie_search,3,3,proof file,11033,7128,18161,149.361,18.164,167.525
+trie_search,4,4,proved,13481,1772,15253,43.62,24.131,67.751
+unionfind_find,1,1,termination,8496,111,8607,11.325,34.571,45.896
+unionfind_find,2,2,proof file,8719,320,9039,11.988,18.084,30.072
+unionfind_find,3,3,proof file,8932,267,9199,12.757,31.113,43.87
+unionfind_find,4,4,other obligation,9166,164,9330,9.821,23.202,33.023
+unionfind_find,5,,interrupted,,,,,,
+unionfind_find,6,,interrupted,,,,,,
+unionfind_find,7,5,proof file,12949,15000,27949,306.26,17.951,324.211
+unionfind_find,8,6,proof file,19215,7473,26688,155.916,19.334,175.25
+unionfind_find,9,7,proved,27685,6579,34264,137.737,21.367,159.104
+unionfind_linkroots,1,1,safety,9033,450,9483,19.224,32.303,51.527
+unionfind_linkroots,2,2,loop,12929,2087,15016,53.487,30.411,83.898
+unionfind_linkroots,3,3,proof file,17320,9184,26504,192.301,23.348,215.649
+unionfind_linkroots,4,4,proof file,19097,2705,21802,61.591,34.200,95.791
+unionfind_linkroots,5,,interrupted,20808,2058,22866,,,
+unionfind_linkroots,6,5,proof file,20808,2081,22889,50.362,20.456,70.818
+unionfind_linkroots,7,,interrupted,,,,,,
+unionfind_linkroots,8,6,proof file,22586,2385,24971,57.883,27.368,85.251
+unionfind_linkroots,9,7,proof file,25759,2679,28438,62.151,24.900,87.051
+unionfind_linkroots,10,8,proof file,30997,4216,35213,90.932,26.837,117.769
+unionfind_linkroots,11,9,proof file,35432,6405,41837,133.582,24.655,158.237
+unionfind_linkroots,12,10,proved,38513,4042,42555,86.88,27.918,114.798

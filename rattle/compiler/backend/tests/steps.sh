@@ -90,6 +90,9 @@ refuses 'only a dev build' object app -O3 --fuel 1 app.bodies
 refuses '`--whole-program` needs' object app --whole-program app.bodies
 refuses '`--no-fallback` needs' object app --no-fallback app.bodies
 refuses 'nor `--watch`' build app --unproved -O3 --incremental app=app.rt
+refuses '`--opt-passes` needs' build app --unproved -O3 --opt-passes 1 app=app.rt
+refuses 'only `build -O3` for Linux' build app --unproved --opt-functions 1 app=app.rt
+refuses 'only `build -O3` for Linux' build app --unproved -O3 --target x86_64-windows --opt-functions 1 app=app.rt
 refuses 'takes what `bodies` writes' object other app.rt
 
 # One process gives the executable that the steps do, on any number of threads.
@@ -123,6 +126,10 @@ cp lib.interface lib.rti
 cp lib.codegen-interface lib.rtc
 cp lib.bodies lib.rtb
 step build app --unproved -O3 core=core.rti lib=lib.rti "${crates[@]:2}"
+cmp from_source app.build
+
+# A limit above every function's hash holds nothing back.
+step build app --unproved -O3 --opt-functions 1048576 "${crates[@]}"
 cmp from_source app.build
 refuses 'would overwrite an input' build app --unproved -O3 --output core.rtb core=core.rti
 
@@ -179,8 +186,20 @@ interpret() {
 }
 step mir core "$core"
 echo 'fn inverse(n: u8) -> u8 { 1 / n } fn main() -> u8 { inverse(0) }' > app.rs
-interpret 2> errors
+! interpret 2> errors || exit 1
 grep -q 'divide by zero' errors
+grep -q '^error: the program was stopped, since it aborted' errors
+grep -q '^aborted' app.interpret
+
+# A limit stops a program too, and the message names its option. A number that main returns is no failure.
+echo 'fn main() -> u8 { loop {} }' > app.rs
+step mir app --interface core.interface --codegen-interface core.codegen-interface app.rs
+refuses '`--max-interpreted-steps`' interpret app {core,app}.mir --max-interpreted-steps 1000
+grep -q '^ran out of steps' app.interpret
+echo 'fn main() -> u8 { 3 }' > app.rs
+interpret 2> errors
+grep -qx 'returned 3' app.interpret
+[ ! -s errors ]
 
 echo 'fn main() -> u8 { let it = 0u8; ((&raw const it).addr() >> 12) as u8 }' > app.rs
 interpret

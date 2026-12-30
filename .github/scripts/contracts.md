@@ -17,10 +17,15 @@ A change that touches no contract prints nothing.
 
 | Where | What it compares |
 |---|---|
-| `.rt` | each function's clauses (`requires`, `ensures`, `always`, `canceled`, `panics_only_if`, `spec`, `total_if`), split into conjuncts (`P → (A × B)` is `P → A` and `P → B`), so that a rename, a reorder, a reformat or a split in two says nothing; the marks `#[total]`, `#[never_panics]`, `#[partial]`, `#[unconfined]`, `#[ignore]`, `#[test]`, also as `#![..]` for a whole file; each `ghost NAME: { .. }` or `ghost NAME = { .. }`, such as a type's invariant; `macro_rules!` bodies that hold clauses |
+| `.rt` | each function's clauses (`requires`, `ensures`, `always`, `canceled`, `panics_only_if`, `spec`, `total_if`, also those after a `ghost` or `for` clause), split into conjuncts (`P → (A × B)` is `P → A` and `P → B`), so that a rename, a reorder, a reformat or a split in two says nothing; the marks `#[total]`, `#[never_panics]`, `#[partial]`, `#[unconfined]`, `#[ignore]`, `#[test]`, also as `#![..]` for a whole file; each `ghost NAME: { .. }` or `ghost NAME = { .. }`, such as a type's invariant; `macro_rules!` bodies that hold clauses |
 | `.rt`, where a contract can be switched off without a clause changing | every function by name, also one with no contract, so a name that lost its promise to a rename is a row; `#[cfg(...)]` and `#[cfg_attr(...)]` on a function, an `impl`, a `trait` or a `mod`; a `mod x;` that left the crate; in a file with contracts, a name that `use` or `mod` binds to something else, a glob import added or removed, a name a contract uses that is bound anew; in any file, a `pub use` that points elsewhere |
 | `.antt` in a `specs/` folder or in `rattle/logic` | each top-level definition, as tokens without comments; every `axiom` or `postulate` in any `.antt` |
 | `BUILD.bazel` | `srcs`, `root` and `src` of any target (a file or glob that left, `exclude` added, a variable); a library added under the name of an existing one; `proved`, `proves_on_build`, `unproved`, `unproved_tests`, `axioms`, `tags` (`manual`), and for tests `status`, `expected`, `deps`, `srcs`, `data`, `args`; a rule or a list item (`for name in [...]`) taken out |
+
+A new `ghost` member is a note: a value in an `impl` can replace a trait default, but the
+comparison doesn't know which promises more. Moving a member to another file makes no
+row if the qualified name, declaration or value, and tokens match. Each new occurrence
+accounts for only one old one. A member that stayed in place doesn't count as a move.
 
 A changed `specs/` definition lists the contracts that cite it (at most six, and a count), also
 through other spec definitions that use it, in this crate or in a crate whose name the citing file
@@ -35,7 +40,7 @@ definition that now shadows an imported name, is a row.
 |---|---|---|
 | weaker | an `ensures` removed or shortened, a premise added to one, made trivial; a `requires` added; a mark gained (`partial`, `unconfined`, `ignore`) or lost (`total`, `never_panics`); `proved = False`; `unproved`, `axioms` grew; a new axiom | yes |
 | unknown | a clause changed in a way it cannot order; a spec definition that a contract cites, or in `specs/Allows.antt` and `specs/Impls.antt`, which the compiler reads; a clause other than `requires`, `ensures` and `always`; the invariant of a type; a clause of more than 300 conjuncts; a link; a function, test, macro, file or target removed; a file too large or too odd to read | yes |
-| note | stronger (a premise dropped, a `requires` removed); a spec nobody cites; an axiom in a test folder or removed | no |
+| note | stronger (a premise dropped, a `requires` removed, `#[never_panics]` replaced by `#[total]` on the same function); a spec nobody cites; an axiom in a test folder or removed | no |
 | added | an `ensures` or a function with contracts added | no |
 
 A row is named when the `## Contracts` section of the pull request text says its function or
@@ -79,8 +84,12 @@ of the change, and the text of the pull request reaches it through `env`.
   (a changed default of `proved`), and a CI step that no longer runs the proofs. A rule built by a
   Starlark function or a variable is compared by its written text: `proved = P2` is a note, whatever `P2` is.
 - **Citations.** A name is matched as a word, so a common name can cite too much and a contract that
-  reaches a spec through a crate that is two steps away, or beyond the search limits (150 definitions, 3000
-  files, three steps), is missed. The row stays unknown; the citation list is help, not proof.
+  reaches a spec through a crate that is two steps away, is missed; the citation list is help, not proof. A
+  definition that the search limits keep from being searched in full (150 definitions, 3000 files, 12 steps,
+  a one-letter name; not `_`, which nothing can cite) stays unknown and says so.
+- **Limits.** With `--merge-base` and several merge bases, the base is compared with the merged tree; a
+  conflict there is exit 2. Exit 2 also for a file whose names write out or whose brackets nest beyond the
+  limits, and for a comparison that takes more than 300 seconds.
 - **Contracts that stay but stop applying.** A trait method overridden in an `impl` without the trait's
   contract, a default method replaced, an `impl` that a `#[path = "..."]`, `include!` or a generated file
   hides, and a function called through a macro (the function that went is a row; what the macro makes is not

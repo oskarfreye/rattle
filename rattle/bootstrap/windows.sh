@@ -23,6 +23,7 @@
 # Nothing in here is proved: every step is `--unproved`, and the steps that prove refuse a Windows program.
 # Two runs write the same bytes (rattle/tests/windows/compiler/README.md says how to check).
 # Environment: RATTLE (the compiler), OUT (default build/windows). REUSE=1 keeps the objects of an earlier run in OUT (steps 2 and 3).
+# RUN_UNDER, as in steps.sh: the compiler, and what it made, runs under it. A link that it left in OUT is not followed.
 set -euo pipefail
 
 usage() { echo "usage: windows.sh PATH-TO-rattle_host.dll" >&2; exit 2; }
@@ -64,6 +65,7 @@ if [ -z "${REUSE:-}" ] || [ ! -x "$out/linux/link_windows" ]; then
   link "$compiler" "$out/linux" link_windows
 fi
 link_windows=$out/linux/link_windows
+require_plain_files "$link_windows"
 
 # 3. std and the compiler for Windows. `step` is steps.sh's, with the target added: each step then reads NAME.windows.rt.
 # TARGET makes `dependencies` list the crates that a crate needs on Windows only (compiler/cli/windows.deps).
@@ -78,7 +80,7 @@ if [ -z "${REUSE:-}" ] || [ ! -f "$out/objects/rattle.object" ]; then
   mkdir -p "$out/objects" "$out/baseline"
   (
     step() {
-      "$1" "$4" --target $target --library-crates "$libraries" \
+      ${RUN_UNDER:-} "$1" "$4" --target $target --library-crates "$libraries" \
         --crate-name "$(name "$3")" --output "$2/$(name "$3").$4" "${@:5}"
     }
     nproc() { echo "${THREADS:-$(command nproc)}"; }
@@ -95,15 +97,16 @@ for object in "$out"/objects/*.object; do
   [ "$object" = "$out/objects/rattle.object" ] || objects+=("$object")
 done
 rm -f "$out/rattle.exe"
-"$link_windows" link --unproved --target $target --library-crates "$libraries" --crate-name rattle \
+${RUN_UNDER:-} "$link_windows" link --unproved --target $target --library-crates "$libraries" --crate-name rattle \
   --image "$dll" --output "$out/rattle.exe" "$out/objects/rattle.object" "${objects[@]}"
+require_plain_files "$out/rattle.exe"
 [ -s "$out/rattle.exe" ] || { echo "windows.sh: no rattle.exe was written" >&2; exit 1; }
 
 python3 - "$out/rattle.exe" "$dll" << 'PYTHON'
 import struct, sys
 
 
-def pe_tables(path):
+def pe_table(path, want):
     data = open(path, "rb").read()
     pe = struct.unpack_from("<I", data, 0x3C)[0]
     if data[pe:pe + 4] != b"PE\0\0":
@@ -125,19 +128,28 @@ def pe_tables(path):
                 return raw + rva - start
         sys.exit(f"windows.sh: {path} has a table that no section holds")
 
+    # Many entries may name the same bytes, so each name is read once, and all of them together are no longer than the file.
+    names_read, room = {}, [len(data), len(data) // 8]
+
     def text(rva):
-        at = offset(rva)
-        return data[at:data.index(b"\0", at)].decode()
+        if rva not in names_read:
+            at = offset(rva)
+            end = data.find(b"\0", at, at + room[0] + 1)
+            if end < 0:
+                sys.exit(f"windows.sh: {path} has names that do not end, or more bytes of names than the file")
+            room[0] -= end - at
+            names_read[rva] = data[at:end].decode()
+        return names_read[rva]
 
     exports, imports = [], {}
     export_rva, export_size = struct.unpack_from("<II", data, directories)
-    if export_size:
+    if want == "exports" and export_size:
         at = offset(export_rva)
         names, names_rva = struct.unpack_from("<II", data, at + 24)[0], struct.unpack_from("<I", data, at + 32)[0]
         for k in range(names):
             exports.append(text(struct.unpack_from("<I", data, offset(names_rva) + 4 * k)[0]))
     import_rva, import_size = struct.unpack_from("<II", data, directories + 8)
-    if import_size:
+    if want == "imports" and import_size:
         at = offset(import_rva)
         while True:
             lookup, _, _, name, address = struct.unpack_from("<IIIII", data, at)
@@ -149,15 +161,18 @@ def pe_tables(path):
                 (entry,) = struct.unpack_from("<Q", data, slot)
                 if entry == 0:
                     break
+                room[1] -= 1
+                if room[1] < 0:
+                    sys.exit(f"windows.sh: {path} has more imports than the file has room for")
                 functions.append(text((entry & 0x7FFFFFFF) + 2))
                 slot += 8
             imports[text(name).lower()] = functions
             at += 20
-    return exports, imports
+    return exports if want == "exports" else imports
 
 
-_, imported = pe_tables(sys.argv[1])
-exported, _ = pe_tables(sys.argv[2])
+imported = pe_table(sys.argv[1], "imports")
+exported = pe_table(sys.argv[2], "exports")
 asked = imported.get("rattle_host.dll", [])
 missing = sorted(set(asked) - set(exported))
 if not asked:
@@ -170,7 +185,12 @@ PYTHON
 # 5. What the Windows machine takes: rattle.exe, the DLL beside it, the library for Windows, and the hashes.
 rm -rf "$out/std"
 mkdir -p "$out/std"
+# Outside OUT, where no step of the compiler writes.
+contracts=$(mktemp)
+trap 'rm -f "$contracts"' EXIT
+[ ! -L "$out/baseline" ] || { echo "error: $out/baseline is a link" >&2; exit 1; }
 for crate in core os access heap global alloc std; do
+  require_plain_files "$out"/baseline/$crate.{interface,codegen-interface,object}
   cp "$out"/baseline/$crate.interface "$out"/baseline/$crate.codegen-interface "$out"/baseline/$crate.object "$out/std/"
 done
 
@@ -179,17 +199,17 @@ done
 # was checked once (the seven .bodies files). A crate's line lists the crates it needs, as the build files do.
 # contracts.jsonl has the contracts of the traits' methods, for `cargo rattle contracts`, as make-std.sh writes it.
 echo "bodies for -O3"
-: > "$out/std/contracts.jsonl"
 declare -A below=([core]="" [global]="core" [os]="core" [access]="core os" [heap]="core access os" [alloc]="core global"
   [std]="core access alloc global heap os")
 for crate in core global os access heap alloc std; do
   options=()
   for d in ${below[$crate]}; do options+=(--interface "$out/std/$d.interface" --codegen-interface "$out/std/$d.codegen-interface"); done
-  "$compiler" bodies --target $target --library-crates "$libraries" --crate-name "$crate" --output "$out/std/$crate.bodies" \
+  ${RUN_UNDER:-} "$compiler" bodies --target $target --library-crates "$libraries" --crate-name "$crate" --output "$out/std/$crate.bodies" \
     "${options[@]}" "$(root library/$crate)"
-  "$compiler" contract-list --target $target --library-crates "$libraries" --crate-name "$crate" --output "$out/$crate.contracts" \
+  ${RUN_UNDER:-} "$compiler" contract-list --target $target --library-crates "$libraries" --crate-name "$crate" --output "$out/$crate.contracts" \
     "${options[@]}" "$(root library/$crate)"
-  sed -n '/"owner":{"kind":"trait"/p' "$out/$crate.contracts" >> "$out/std/contracts.jsonl"
+  require_plain_files "$out/$crate.contracts"
+  sed -n '/"owner":{"kind":"trait"/p' "$out/$crate.contracts" >> "$contracts"
   rm "$out/$crate.contracts"
 done
 # The objects at -O3, one for each crate, over the bodies of those before it in the order of $libraries, as `rattle build -O3` makes
@@ -199,8 +219,14 @@ done
 echo "objects for -O3"
 earlier=()
 for crate in ${libraries//,/ }; do
-  "$compiler" object --target $target --library-crates "$libraries" --crate-name "$crate" -O3 --threads "${THREADS:-$(nproc)}" \
+  ${RUN_UNDER:-} "$compiler" object --target $target --library-crates "$libraries" --crate-name "$crate" -O3 --threads "${THREADS:-$(nproc)}" \
     --output "$out/std/$crate.optimized" "$out/std/$crate.bodies" "${earlier[@]}" 2> >(sed '/no theorem covers it/d' >&2)
   earlier+=("$out/std/$crate.bodies")
 done
-(cd "$out" && cp "$dll" rattle_host.dll && sha256sum rattle.exe rattle_host.dll > SHA256SUMS && cat SHA256SUMS)
+# What goes into a package is a plain file: the compiler's steps have ended.
+[ ! -L "$out/std" ] || { echo "error: $out/std is a link" >&2; exit 1; }
+rm -f "$out/std/contracts.jsonl" "$out/SHA256SUMS"
+cat "$contracts" > "$out/std/contracts.jsonl"
+[ ! -L "$out/rattle_host.dll" ] && [ "$dll" -ef "$out/rattle_host.dll" ] || { rm -f "$out/rattle_host.dll" && cp "$dll" "$out/rattle_host.dll"; }
+require_plain_files "$out/rattle.exe" "$out/rattle_host.dll" "$out"/std/*
+(cd "$out" && sha256sum rattle.exe rattle_host.dll > SHA256SUMS && cat SHA256SUMS)

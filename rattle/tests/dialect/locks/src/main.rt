@@ -1,0 +1,40 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Functions that lock, change a value and let the guard go say `#[never_panics]`, and the proof of the build accepts it.
+
+#![dialect(Rust)]
+
+use std::sync::{Mutex, RwLock};
+
+static HITS: Mutex<u32> = Mutex::new(0);
+static LIMIT: RwLock<u32> = RwLock::new(10);
+
+/// Counts one more hit. A panic aborts here, so no lock is poisoned and the `unwrap` cannot fail, `lock` itself
+/// never panics, and `wrapping_add` cannot overflow.
+#[never_panics]
+fn hit() -> u32 {
+    let mut count = HITS.lock().unwrap();
+    *count = count.wrapping_add(1);
+    *count
+}
+
+#[never_panics]
+fn raise_limit() -> u32 {
+    let mut limit = LIMIT.write().unwrap();
+    *limit = limit.wrapping_add(1);
+    *limit
+}
+
+#[never_panics]
+fn limit() -> u32 {
+    *LIMIT.read().unwrap()
+}
+
+#[never_panics]
+fn main() {
+    hit();
+    hit();
+    raise_limit();
+    limit();
+}

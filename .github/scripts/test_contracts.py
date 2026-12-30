@@ -4,10 +4,12 @@ Twenty weakenings are planted and must be risky rows; ten harmless edits must no
 files are small copies of our own shapes (a crate with `specs/`, contracts, a BUILD.bazel, a
 second crate that cites the first one's spec).
 """
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import contracts as c
@@ -15,7 +17,6 @@ import contracts as c
 LIB = """\
 use x::specs;
 
-#[total]
 #[never_panics]
 pub fn get(v: &Vec<u8>, i: usize) -> u8
     requires { i < length v.now }
@@ -224,8 +225,7 @@ HARMLESS = {
                                  (SPECP, "max = 100", "max   =   100")],
     "BUILD comment and attribute order": [(BUILDP, '    srcs = glob(["src/**/*.rt"]),\n    deps = ["//y"],', '    # what it needs\n    deps = ["//y"],\n    srcs = glob(["src/**/*.rt"]),')],
     "file outside every contract": [("README.md", "x\n", "y\n")],
-    "function moved to another file": [(LIBP, """#[total]
-#[never_panics]
+    "function moved to another file": [(LIBP, """#[never_panics]
 pub fn get(v: &Vec<u8>, i: usize) -> u8
     requires { i < length v.now }
     ensures { result ≡ at v.now i }
@@ -235,7 +235,6 @@ pub fn get(v: &Vec<u8>, i: usize) -> u8
 
 """, ""), ("stack/x/src/other.rt", "pub fn nothing() {}\n", """pub fn nothing() {}
 
-#[total]
 #[never_panics]
 pub fn get(v: &Vec<u8>, i: usize) -> u8
     requires { i < length v.now }
@@ -274,6 +273,23 @@ class Reading(unittest.TestCase):
         rows = run(head)
         self.assertEqual(kinds(rows), [(c.ADDED, "ensures added")])
         self.assertEqual(c.unnamed(rows, ""), [])
+
+    def test_total_keeps_the_no_panic_promise_but_not_the_other_way_round(self):
+        before = {LIBP: "#[never_panics] fn read() {}"}
+        after = {LIBP: "#[total] fn read() {}"}
+        self.assertEqual([r.tier for r in run(after, before)], [c.NOTE])
+        self.assertEqual(kinds(run(before, after)), [(c.WEAKER, "mark dropped #[total]")])
+        both = {LIBP: "#[total] #[never_panics] fn read() {}"}
+        self.assertFalse(any(r.risky for r in run(after, both)))
+
+    def test_total_cannot_cover_a_changed_condition_a_lost_clause_or_an_inherited_default(self):
+        for old, new in (
+                ("#[never_panics] fn f() {}", "#[cfg(any())] #[total] fn f() {}"),
+                ("#[never_panics] fn f() ensures { x } {}", "#[total] fn f() {}"),
+                ("#![never_panics]\n#[partial] fn f() {}", "#![total]\n#[partial] fn f() {}"),
+                ("#[never_panics] fn f() {}", "#![total(derives)]\nfn f() {}"),
+                ("#[never_panics] fn f() {}", "#[cfg_attr(flag, total)] fn f() {}")):
+            self.assertTrue(any(r.risky for r in run({LIBP: new}, {LIBP: old})), new)
 
     def test_a_stronger_ensures_is_a_note(self):
         head = edit((LIBP, "{ result ≡ at v.now i }", "{ result ≡ at v.now i × result ≤ 255 }"))
@@ -739,6 +755,36 @@ class EveryPromise(unittest.TestCase):
         rows = run({LIBP: "trait T { ghost i = q; }"}, {LIBP: "trait T { ghost i = p; }"})
         self.assertEqual([r.kind for r in rows if r.subject == "i"], ["ghost changed"])
 
+    def test_a_new_impl_value_shows_what_replaced_the_default(self):
+        rows = run({LIBP: "impl Extend for Queue {\n    ghost extend_gives = { KeepsFront };\n}"},
+                   {LIBP: "impl Extend for Queue {}"})
+        self.assertEqual(kinds(rows), [(c.NOTE, "ghost added")])
+        finding = rows[0].as_json(0)
+        self.assertEqual((finding["subject"], finding["kind"], finding["after"]), ("extend_gives", "added", "KeepsFront"))
+        self.assertEqual((finding["side"], finding["line"]), ("head", 2))
+
+    def test_a_ghost_that_stayed_put_cannot_account_for_one_that_went(self):
+        a, b = "stack/x/src/a.rt", "stack/x/src/b.rt"
+        text = "struct Entry { ghost valid: { p } }\n"
+        rows = run({a: text + "\n"}, {a: text, b: text})
+        self.assertEqual(kinds(rows), [(c.UNKNOWN, "ghost removed")])
+        self.assertEqual((rows[0].path, rows[0].subject, rows[0].base_side), (b, "valid", True))
+
+    def test_each_new_copy_accounts_for_only_one_move(self):
+        a, b, dest = "stack/x/src/a.rt", "stack/x/src/b.rt", "stack/x/src/dest.rt"
+        text = "struct Entry { ghost valid: { p } }\n"
+        one, two = {dest: text}, {a: text, b: text}
+        self.assertEqual(kinds(run(one, two)), [(c.UNKNOWN, "ghost removed")])
+        self.assertEqual(kinds(run(two, one)), [(c.NOTE, "ghost added")])
+        self.assertEqual(run(one, {a: text}), [])
+
+    def test_a_ghost_value_is_not_a_moved_declaration_with_the_same_words(self):
+        old = {LIBP: "impl T for S { ghost x: { P }; }"}
+        for path in (LIBP, "stack/x/src/other.rt"):
+            with self.subTest(path):
+                rows = run({path: "impl T for S { ghost x = { P }; }"}, old)
+                self.assertEqual([r.subject for r in rows if r.risky], ["x"])
+
     def test_a_weakening_in_each_form_is_risky(self):
         long = " × ".join("a%d" % i for i in range(400))
         for old, new in (
@@ -801,6 +847,454 @@ class EveryPromise(unittest.TestCase):
                 ("struct S { a: u8, ghost invariant: { a < 5 } }", "struct S { b: u8, ghost invariant: { a < 5 } }")):
             with self.subTest(old[:60]):
                 self.assertEqual(self.risky(old, new), [])
+
+
+METHODS = """\
+pub struct Stack<T> { items: Vec<T> }
+
+impl<T: Clone + Into<Vec<u8>>> Stack<T> where T: Eq {
+    pub fn push(&mut self, x: T)
+        ensures { self.new.len() ≡ self.old.len() + 1 }
+    { }
+}
+
+impl Drop for Stack<u8> {
+    fn drop(&mut self)
+        ensures { ⊤ }
+    { }
+}
+
+trait Shape {
+    fn area(&self) -> u32
+        ensures { result ≤ 100 }
+    ;
+}
+
+mod inner {
+    pub fn helper(n: u8) -> u8
+        ensures { result ≡ n }
+    { n }
+}
+"""
+METHODS_BASE = dict(BASE, **{"stack/x/src/stack/mod.rt": METHODS})
+
+
+def finding_lines(rows):
+    return [r.as_json(i) for i, r in enumerate(rows)]
+
+
+class JsonLines(WithGit):
+    """`--message-format json`: one line for each row of the table, with the same facts, for a program to read."""
+
+    def main_json(self, repo, *extra, base="HEAD~1"):
+        from io import StringIO
+        from unittest import mock
+
+        with mock.patch("sys.stdout", new=StringIO()) as out, mock.patch("sys.stderr", new=StringIO()) as err:
+            code = c.main(["--repo", repo, "--base", base, "--head", "HEAD", "--message-format", "json", *extra])
+        for line in out.getvalue().splitlines():
+            self.assertTrue(line.startswith("{"), line)  # standard output is data and nothing else
+        return code, [json.loads(line) for line in out.getvalue().splitlines()], out.getvalue(), err.getvalue()
+
+    def test_each_row_of_the_table_is_one_line_with_the_same_facts(self):
+        changes = [(LIBP, "    ensures sealed { length buf.old ≤ specs.max → specs.is_ok result ≡ true }\n", ""),
+                   (LIBP, "    requires { i < length v.now }\n", "    requires { i < length v.now }\n    requires { i ≡ 0 }\n"),
+                   (LIBP, "#[total]\npub fn seal", "#[unconfined]\n#[total]\npub fn seal"),
+                   (BUILDP, 'name = "x",', 'name = "x",\n    proved = False,'),
+                   (LIBP, "#[test]", "pub fn extra(x: u8) -> u8\n    ensures { result ≡ x }\n{ x }\n\n#[test]")]
+        repo = self.make(edit(*changes))
+        rows = c.analyze(c.Source(repo), "HEAD~1", "HEAD")
+        code, lines, text, _ = self.main_json(repo)
+        self.assertEqual(code, 1)
+        found, last = lines[:-1], lines[-1]
+        self.assertEqual(len(found), len(rows))
+        self.assertTrue(len(found) >= 4)
+        self.assertEqual([f["id"] for f in found], list(range(len(rows))))
+        self.assertEqual([(f["risk"], f["file"], f["what"]) for f in found],
+                         [(c.TIER_NAME[r.tier], r.path, r.kind) for r in rows])
+        self.assertEqual(last["reason"], "contracts-finished")
+        self.assertEqual((last["findings"], last["verdict"], last["exit_status"]), (len(rows), "compared", 1))
+        self.assertEqual(last["needs_reading"], sum(1 for r in rows if r.risky))
+        self.assertEqual(sum(last["by_risk"].values()), len(rows))
+        self.assertEqual(len(last["base"]), 40)
+        self.assertEqual(len(last["head"]), 40)
+        for f in found:
+            self.assertEqual((f["reason"], f["version"]), ("finding", 1))
+            self.assertEqual(f["needs_reading"], f["risk"] in ("weaker", "unknown"))
+        self.assertNotIn("::error::", text)  # standard output is data
+
+    def test_the_clause_the_kind_the_label_and_the_texts_are_given(self):
+        repo = self.make(edit((LIBP, "    ensures sealed { length buf.old ≤ specs.max → specs.is_ok result ≡ true }\n", ""),
+                              (LIBP, "    requires { i < length v.now }\n", "    requires { i < length v.now }\n    requires { i ≡ 0 }\n"),
+                              (LIBP, "{ result ≡ at v.now i }", "{ result ≤ 255 }")))
+        _, lines, _, _ = self.main_json(repo)
+        by = {(f["clause"], f["kind"]): f for f in lines[:-1]}
+        gone = by[("ensures", "removed")]
+        self.assertEqual((gone["risk"], gone["needs_reading"], gone["label"], gone["function"]),
+                         ("weaker", True, "sealed", "x::seal"))
+        self.assertIn("specs . is_ok result", gone["before"])
+        self.assertIsNone(gone["after"])
+        self.assertEqual(gone["side"], "head")
+        added = by[("requires", "added")]
+        self.assertEqual((added["risk"], added["needs_reading"], added["function"]), ("weaker", True, "x::get"))
+        self.assertEqual(added["after"], "i ≡ 0")
+        self.assertIsNone(added["before"])
+        self.assertTrue(added["line"] > 0)
+        weaker = [f for f in lines[:-1] if f["clause"] == "ensures" and f["function"] == "x::get"]
+        self.assertTrue(any(f["before"] for f in weaker) and any(f["after"] for f in weaker), weaker)
+
+    def test_a_row_of_a_build_file_has_no_function_and_a_row_from_the_base_says_so(self):
+        repo = self.make(edit((BUILDP, '["one", "two"]', '["one"]')))
+        _, lines, _, _ = self.main_json(repo)
+        row = lines[0]
+        self.assertEqual((row["function"], row["clause"], row["kind"], row["side"]), (None, None, "removed", "base"))
+        self.assertEqual(row["file"], BUILDP)
+
+    def test_a_method_has_the_name_of_its_type(self):
+        head = dict(METHODS_BASE)
+        head["stack/x/src/stack/mod.rt"] = METHODS.replace("self.new.len() ≡ self.old.len() + 1", "⊤").replace(
+            "ensures { ⊤ }\n    { }\n}\n\ntrait", "ensures { ⊤ }\n    { }\n}\n\ntrait").replace("result ≤ 100", "result ≤ 1000").replace(
+            "ensures { result ≡ n }", "ensures { ⊤ }")
+        rows = run(head, METHODS_BASE)
+        named = {r.subject: r.as_json(0)["function"] for r in rows if r.subject in ("push", "area", "helper")}
+        self.assertEqual(named, {"push": "x::stack::Stack::push", "area": "x::stack::Shape::area",
+                                 "helper": "x::stack::inner::helper"})
+        one = next(r for r in rows if r.subject == "push").as_json(0)
+        self.assertEqual((one["crate"], one["module"], one["type"], one["trait"], one["name" if "name" in one else "subject"]),
+                         ("x", "stack", "Stack", None, "push"))
+
+    def test_function_parts(self):
+        for path, name, scopes, want in (
+                ("rattle/library/std/src/process/child.rt", "kill", ("impl Child",), "std::process::child::Child::kill"),
+                ("rattle/library/std/src/lib.rt", "f", (), "std::f"),
+                ("stack/http/src/head.rt", "go", ("impl < T : Clone > Head < T > where T : Eq",), "http::head::Head::go"),
+                ("stack/http/src/head.rt", "drop", ("impl Drop for Head",), "http::head::<Head as Drop>::drop"),
+                ("stack/http/src/head.rt", "fmt", ("impl std : : fmt : : Display for & ' a Head < ' a >",), "http::head::<Head as std::fmt::Display>::fmt"),
+                ("stack/http/src/head.rt", "area", ("trait Shape",), "http::head::Shape::area"),
+                ("stack/http/src/head.rt", "n", ("mod a", "impl B", "outer"), "http::head::a::B::outer::n"),
+                ("stack/my-crate/src/main.rt", "main", (), "my_crate::main"),
+                ("stack/http/tests/t.rt", "t", (), "http::tests::t::t"),
+                ("rattle/tests/language/closures/proved/src/main.rt", "run", (), "proved::run"),
+                ("lib.rt", "f", (), "f")):
+            self.assertEqual(c.function_parts(path, name, scopes)[4], want, (path, scopes))
+        self.assertEqual(c.function_parts("a/src/b.rt", "x", None), (None,) * 5)
+
+    def test_the_rule_does_not_change_with_a_number_or_a_name_in_brackets(self):
+        self.assertEqual(c.rule_of("ensures weakened (assumption added)"), "ensures-weakened")
+        self.assertEqual(c.rule_of("3 functions with 12 clauses removed"), "functions-with-clauses-removed")
+        self.assertEqual(c.rule_of("mark added #[unconfined]"), "mark-added-unconfined")
+        self.assertEqual(c.rule_of("%$#"), "row")
+        for kind, want in (("ensures removed", "removed"), ("requires added", "added"), ("ensures weakened (x)", "weakened"),
+                           ("target taken out of a list", "removed"), ("spec definition changed", "changed"),
+                           ("macro lost or changed a clause", "changed"), ("proved = False", "changed")):
+            self.assertEqual(c.change_of(kind), want, kind)
+
+    def test_hostile_text_stays_in_one_line_of_plain_json(self):
+        name = "a\"b\n\x1b[31m\u202e<script>"
+        row = c.Row(c.WEAKER, "k\n|`", "p/%s.rt" % name, name, 3, before=name * 3000, after="\x00\u202e", label=name,
+                    clause="ensures", scopes=("impl %s" % name, "mod %s" % name), cited=[name])
+        line = json.dumps(row.as_json(0), ensure_ascii=True, separators=(",", ":"))
+        self.assertNotIn("\n", line)
+        back = json.loads(line)
+        for key in ("file", "subject", "before", "after", "label", "function", "what", "type"):
+            self.assertNotRegex(back[key] or "", "[\x00-\x1f\x7f-\x9f\u202e]", key)
+        self.assertTrue(back["cut"])
+        self.assertLessEqual(len(back["before"]), c.JSON_TEXT)
+
+    def test_a_change_with_no_contract_prints_only_the_last_line(self):
+        repo = self.make(edit(("README.md", "x\n", "y\n")))
+        code, lines, _, _ = self.main_json(repo)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual((lines[0]["reason"], lines[0]["findings"], lines[0]["exit_status"]), ("contracts-finished", 0, 0))
+
+    def test_a_named_row_gives_status_0_and_the_same_lines(self):
+        repo = self.make(edit((LIBP, "    ensures { result ≡ at v.now i }\n", "")))
+        _, first, _, _ = self.main_json(repo)
+        body = os.path.join(repo, "body.txt")
+        with open(body, "w", encoding="utf-8") as f:
+            f.write("## Contracts\n`get` no longer promises its result.\n")
+        code, second, _, _ = self.main_json(repo, "--body-file", body)
+        self.assertEqual(code, 0)
+        self.assertEqual(first[:-1], second[:-1])
+        self.assertEqual((first[-1]["unnamed"] > 0, second[-1]["unnamed"], second[-1]["exit_status"]), (True, 0, 0))
+
+    def test_an_unknown_revision_ends_in_a_line_that_says_failed(self):
+        repo = self.make(edit())
+        code, lines, _, err = self.main_json(repo, base="nonesuch")
+        self.assertEqual(code, 2)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual((lines[0]["verdict"], lines[0]["exit_status"]), ("failed", 2))
+        self.assertIn("nonesuch", lines[0]["message"])
+        self.assertIn("could not compare", err)
+
+    def test_the_summary_still_gets_the_table(self):
+        repo = self.make(edit((LIBP, "    ensures { result ≡ at v.now i }\n", "")))
+        out = os.path.join(repo, "summary.md")
+        self.main_json(repo, "--summary", out)
+        with open(out, encoding="utf-8") as f:
+            self.assertIn("ensures removed", f.read())
+
+    def test_the_human_format_is_what_it_was(self):
+        repo = self.make(edit((LIBP, "    ensures { result ≡ at v.now i }\n", "")))
+        code, out, summary = self.run_main(repo)
+        self.assertEqual(code, 1)
+        self.assertIn("::error::", out)
+        self.assertTrue(summary.startswith("### Contracts compared with the base"))
+
+class AddedLikeAnOldOne(unittest.TestCase):
+    """A function that is added with a weak mark is a row, also when an old function that stays has the same clauses and marks.
+    (`panics_only_if { ⊥ }` on every `#[unconfined]` call of `std::os::unproved` hid the 24 new ones of preview 2, as one
+    old function with that text counted as the place that all of them had moved from.)"""
+
+    OLD = "#[partial]\n#[unconfined]\npub unsafe fn first() -> isize\n    panics_only_if { ⊥ }\n{ 1 }\n"
+    NEW = "\n#[partial]\n#[unconfined]\npub unsafe fn %s() -> isize\n    panics_only_if { ⊥ }\n{ 2 }\n"
+
+    def rows(self, old, new):
+        base = dict(BASE, **{"stack/x/src/calls.rt": old})
+        head = dict(BASE, **{"stack/x/src/calls.rt": new})
+        return [(r.kind, r.subject) for r in run(head, base) if r.path == "stack/x/src/calls.rt"]
+
+    def test_each_new_function_is_a_row_though_an_old_one_that_stays_looks_the_same(self):
+        got = self.rows(self.OLD, self.OLD + self.NEW % "second" + self.NEW % "third")
+        for name in ("second", "third"):
+            for mark in ("partial", "unconfined"):
+                self.assertIn(("function added with #[%s]" % mark, name), got)
+        self.assertNotIn(("function added with #[partial]", "first"), got)
+
+    def test_a_function_that_only_moved_or_was_renamed_is_still_no_row(self):
+        got = self.rows(self.OLD, self.OLD.replace("first", "renamed"))
+        self.assertFalse([r for r in got if r[0].startswith("function added with")], got)
+
+    def test_one_function_that_left_explains_only_one_that_turned_up(self):
+        got = self.rows(self.OLD, self.OLD.replace("first", "renamed") + self.NEW % "second")
+        self.assertEqual([r for r in got if r[0].startswith("function added with")],
+                         [("function added with #[partial]", "second"), ("function added with #[unconfined]", "second")])
+
+
+class SpecItems(unittest.TestCase):
+    """A changed line of a spec belongs to the definition that it is part of: under another name nothing cites it."""
+
+    def of(self, text, name):
+        items = c.parse_antt(text)
+        self.assertIn(name, items)
+        return items[name][1]
+
+    def test_an_unfolding_line_starts_no_definition(self):
+        self.assertIn("10", self.of("pub Fine : ℕ → Type 0\nunfolding helper\nFine n = n < 10\n", "Fine"))
+
+    def test_a_definition_with_no_keyword_is_an_item(self):
+        for text in ("pub helper : ℕ\nhelper = 1\n\nunfolding helper\nFine : ℕ → Type 0\nFine n = n < 10\n",
+                     "pub helper : ℕ\nhelper = 1\nFine {ℓ} : Type ℓ\nFine = 10\n",
+                     "pub helper : ℕ\nhelper = 1\nmutual\n  Fine : ℕ → Type 0\n  Fine n = n < 10\n"):
+            with self.subTest(text=text):
+                self.assertIn("Fine", c.parse_antt(text))
+                self.assertIn("10", self.of(text, "Fine"))
+                self.assertNotIn("10", self.of(text, "helper"))
+
+    def test_no_line_before_the_first_definition_is_lost(self):
+        items = c.parse_antt("unfolding helper\nFine (n : ℕ) : Type 0\nFine n = n < 10\n")
+        self.assertIn("10", [t for _, toks, _ in items.values() for t in toks])
+
+    def test_a_marked_mutual_block_is_a_block_too(self):
+        for marks in ("abbrev", "unfoldable", "unfoldable abbrev"):
+            with self.subTest(marks):
+                text = "%s mutual\n  even : ℕ → Bool\n  even n = true\n  odd : ℕ → Bool\n  odd n = false\n" % marks
+                items = c.parse_antt(text)
+                self.assertEqual(list(items), ["even", "odd"])
+                for name in items:  # a mark that the block loses is a change of each of them
+                    self.assertEqual(list(items[name][1][: len(marks.split()) + 1]), marks.split() + ["mutual"])
+
+    def test_the_lines_of_a_mutual_block_are_its_definitions_not_the_one_before(self):
+        text = "helper : ℕ\nhelper = 1\nmutual\n  unfolding f\n  even : ℕ\n  even = 2\n  odd : ℕ\n  odd = 3\n"
+        self.assertEqual(self.of(text, "helper"), ("helper", ":", "ℕ", "helper", "=", "1"))
+        for name in ("even", "odd"):
+            self.assertIn("mutual unfolding f", " ".join(self.of(text, name)))
+
+    def test_no_line_of_a_block_without_a_known_definition_is_lost(self):
+        block = "abbrev mutual\n  f (n : ℕ) : ℕ\n  f n = 10\n"
+        for text in (block, block + "helper : ℕ\nhelper = 1\n"):
+            items = c.parse_antt(text)
+            self.assertIn("mutual", items)
+            self.assertIn("10", items["mutual"][1])
+            self.assertEqual(items["mutual"][2], 1)
+        self.assertIn("10", self.of("helper : ℕ\nhelper = 1\n" + block, "helper"))
+
+    def test_level_names_written_in_several_words(self):
+        for levels in ("{α β}", "{α (β ≥ 1)}"):
+            with self.subTest(levels):
+                text = "helper : ℕ\nhelper = 1\nFine %s : Type α\nFine = 10\n" % levels
+                self.assertNotIn("10", self.of(text, "helper"))
+                self.assertIn("10", self.of(text, "Fine"))
+
+    def test_the_definitions_under_a_mod_header_of_several_lines(self):
+        items = c.parse_antt("mod _ (a : A)\n    (b : B) where\n  Fine : ℕ\n  Fine = 10\n")
+        self.assertIn("_::Fine", items)
+        self.assertIn("10", items["_::Fine"][1])
+        self.assertIn("B)", items["_"][1])
+
+    def test_a_pattern_needs_no_pub(self):
+        self.assertIn("10", self.of("helper : ℕ\nhelper = 1\npattern abbrev Fine : ℕ\nFine = 10\n", "Fine"))
+
+    def test_a_set_of_lemmas_is_an_item_of_its_name(self):
+        for head in ("ruleset", "pub ruleset", "pub instances"):
+            with self.subTest(head):
+                self.assertIn("(10)", self.of("helper : ℕ\nhelper = 1\n%s Fine = (10)\n" % head, "Fine"))
+
+    def test_a_definition_named_like_a_mark(self):
+        for name in ("instance", "private", "irreducible"):
+            with self.subTest(name):
+                self.assertIn(name, c.parse_antt("abbrev %s : ℕ\n" % name))
+
+
+class OtherClauses(unittest.TestCase):
+    """A `ghost` or `for` clause does not end the list of a function's clauses."""
+
+    def kinds(self, between):
+        text = "fn f(x: u64) -> u64\n    requires { x ≡ 0 }\n    %s\n    ensures { result ≡ x }\n{ x }\n" % between
+        return [clause[0] for clause in c.parse_rt(text).fns["f"].clauses]
+
+    def test_the_clauses_after_a_ghost_or_a_for_clause_are_read(self):
+        self.assertEqual(self.kinds("ghost n: { ℕ }"), ["requires", "ghost", "ensures"])
+        self.assertEqual(self.kinds('for "rax" { r }'), ["requires", "for", "ensures"])
+
+    def test_a_ghost_clause_first_in_the_list(self):
+        fn = c.parse_rt("fn f()\n    ghost n: { ℕ }\n    ensures { a }\n{ }\n").fns["f"]
+        self.assertEqual([clause[0] for clause in fn.clauses], ["ghost", "ensures"])
+
+
+class SearchLimits(unittest.TestCase):
+    """A limit on the search for citations never turns a changed definition into one that nobody cites, and no
+    small file can make the comparison write out or walk through far more than the file holds."""
+
+    def spec_rows(self, head, base=None):
+        return {r.subject: (r.tier, r.kind) for r in run(head, base) if r.kind.startswith("spec definition")}
+
+    def test_a_definition_after_the_first_150_is_not_taken_for_uncited(self):
+        many = "stack/x/specs/A.antt"  # sorts before Lib.antt
+        base = dict(BASE, **{many: "".join("abbrev pub zz%d : ℕ\nzz%d = 1\n\n" % (i, i) for i in range(c.MAX_NAMES))})
+        head = dict(base, **{many: base[many].replace(" = 1\n", " = 2\n"), SPECP: SPECS.replace("max = 100", "max = 100000")})
+        tier, kind = self.spec_rows(head, base)["max"]
+        self.assertEqual((tier, kind), (c.UNKNOWN, "spec definition changed (not every citation was searched)"))
+
+    def chain(self, length):
+        steps = "".join("abbrev pub step%d : ℕ\nstep%d = step%d\n\n" % (i, i, i - 1) for i in range(1, length))
+        specs = "abbrev pub step0 : ℕ\nstep0 = 1\n\n" + steps
+        lib = "fn f(n: u8)\n    requires { n < specs.step%d }\n{}\n" % (length - 1)
+        base = dict(BASE, **{"stack/x/specs/C.antt": specs, "stack/x/src/c.rt": lib})
+        head = dict(base, **{"stack/x/specs/C.antt": specs.replace("step0 = 1", "step0 = 2")})
+        return self.spec_rows(head, base)["step0"]
+
+    def test_a_long_chain_of_definitions_is_followed_to_the_contract(self):
+        self.assertEqual(self.chain(8), (c.UNKNOWN, "spec definition changed"))
+
+    def test_a_chain_past_the_last_step_is_not_taken_for_uncited(self):
+        self.assertEqual(self.chain(c.MAX_STEPS + 3), (c.UNKNOWN, "spec definition changed (not every citation was searched)"))
+
+    def test_an_anonymous_check_is_no_definition_that_somebody_could_cite(self):
+        specs = "_ : ℕ\n_ = 1\n\nabbrev pub step0 : ℕ\nstep0 = 1\n\n_ : ℕ\n_ = step0\n"
+        lib = "fn f(n: u8)\n    requires { n < specs.step0 }\n{}\n"
+        base = dict(BASE, **{"stack/x/specs/C.antt": specs, "stack/x/src/c.rt": lib})
+        head = dict(base, **{"stack/x/specs/C.antt": specs.replace("_ = 1", "_ = 2")})
+        rows = self.spec_rows(head, base)
+        self.assertEqual([k for _, k in rows.values() if "not every" in k], [], rows)
+
+    def test_too_many_citing_files_are_not_taken_for_none(self):
+        from unittest import mock
+
+        head = edit((SPECP, "max = 100", "max = 100000"))
+        with mock.patch.object(c, "MAX_CITING_FILES", 0):
+            self.assertEqual(self.spec_rows(head)["max"][0], c.UNKNOWN)
+
+    def unread(self, path, text):
+        rows = run(dict(BASE, **{path: text}))
+        self.assertIn((c.UNKNOWN, "file could not be read (ValueError)"), kinds(rows))
+
+    def test_names_that_write_out_to_too_much_are_refused_before_they_are_written(self):
+        big = "A = [%s]\n" % ("'a', " * 2000)
+        self.unread("stack/z/BUILD.bazel", big + "t(name = 'n', srcs = [%s])\n" % ("A, " * 2000))
+
+    def test_calls_inside_calls_are_refused(self):
+        self.unread("stack/z/BUILD.bazel", "f(" * 20000 + ")" * 20000)
+
+    def test_macros_inside_macros_are_refused(self):
+        deep = "fn f() {}\n"
+        for i in range(c.MAX_MACRO_DEPTH + 2):
+            deep = "macro_rules! m%d { %s }\n" % (i, deep)
+        self.unread("stack/z/src/lib.rt", deep)
+
+    def test_a_long_mutual_header_is_not_copied_without_end(self):
+        text = "mutual\n  unfolding " + "w " * 2000 + "\n" + "".join("  d%d : ℕ\n  d%d = 1\n" % (i, i) for i in range(2000))
+        self.unread("stack/z/specs/M.antt", text)
+
+    def test_many_parentheses_around_a_clause_cost_one_pass(self):
+        deep = ["("] * 100000 + ["x"] + [")"] * 100000
+        start = time.monotonic()
+        self.assertEqual(c.strip_parens(deep), ["x"])
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(c.strip_parens("( a ) b ( c )".split()), "( a ) b ( c )".split())
+        self.assertEqual(c.strip_parens("( ( a ) b )".split()), "( a ) b".split())
+
+    def test_a_run_that_takes_too_long_says_that_it_could_not_compare(self):
+        code = "import contracts as c, time; c.MAX_SECONDS = 0.2; c.compare = lambda argv: time.sleep(30); c.main([])"
+        try:
+            done = subprocess.run([sys.executable, "-B", "-c", code], cwd=os.path.dirname(os.path.abspath(__file__)),
+                                  capture_output=True, timeout=25)
+        except subprocess.TimeoutExpired:
+            self.fail("the run went on after its deadline")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn(b"could not compare", done.stderr)
+
+
+class SeveralMergeBases(unittest.TestCase):
+    """main and the change each merged the other's earlier commit: one of the two merge bases lacks a contract."""
+
+    def test_a_removal_that_one_merge_base_does_not_know_is_seen(self):
+        repo = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, repo, True)
+        git(repo, "init", "-q", "-b", "main")
+        clock = [1000000000]
+
+        def commit(path, text, *merge):
+            full = os.path.join(repo, path)
+            with open(full, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            git(repo, "add", "-A")
+            tree = git(repo, "write-tree").strip()
+            parents = list(merge) or [git(repo, "rev-parse", "HEAD").strip()]
+            clock[0] += 1000
+            date = "%d +0000" % clock[0]
+            env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
+                       GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+            args = ["git", "-C", repo, "commit-tree", tree, "-m", "c"]
+            for parent in parents:
+                args += ["-p", parent]
+            sha = subprocess.run(args, check=True, capture_output=True, env=env).stdout.decode().strip()
+            git(repo, "reset", "-q", "--hard", sha)
+            return sha
+
+        without = "pub fn get(i: usize) -> usize\n{ i }\n"
+        with_it = "pub fn get(i: usize) -> usize\n    ensures { result ≡ i }\n{ i }\n"
+        with open(os.path.join(repo, "lib.rt"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(without)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "root")
+        root = git(repo, "rev-parse", "HEAD").strip()
+        contract = commit("lib.rt", with_it)
+        git(repo, "reset", "-q", "--hard", root)
+        other = commit("other.txt", "x\n")  # newer, and without the contract
+        git(repo, "reset", "-q", "--hard", contract)
+        main = commit("other.txt", "x\n", contract, other)
+        git(repo, "reset", "-q", "--hard", other)
+        change = commit("lib.rt", without, other, contract)
+        self.assertEqual(len(git(repo, "merge-base", "--all", main, change).split()), 2)
+        from io import StringIO
+        from unittest import mock
+
+        with mock.patch("sys.stdout", new=StringIO()) as out:
+            code = c.main(["--repo", repo, "--merge-base", "--base", main, "--head", change])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("ensures removed", out.getvalue())
 
 
 if __name__ == "__main__":

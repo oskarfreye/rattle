@@ -8,6 +8,7 @@ command that does not exist, and the refusal of a program that starts another pr
 Run: python3 -m unittest discover -s tests -v
 """
 
+import json
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -126,6 +127,42 @@ class NoMain(ProveBase):
         self.assertEqual(self.ask("build", self.work / "tiny", refused=False)[0], 0)
 
 
+class SaidTwice(ProveBase):
+    """The compiler says some errors of a contract twice, word for word (`<=`, `ensures { true }`, a name that
+    specs/ does not define): `prove` says each once."""
+
+    ERROR = "error: `<=` is not in scope\n --> src/main.rt:4:18\n  |\n4 |     requires { a <= b }\n  |\n\n"
+    OTHER = "error: `<=` is not in scope\n --> src/main.rt:9:18\n  |\n9 |     requires { c <= d }\n  |\n\n"
+
+    def ask(self, says, *extra):
+        folder = self.work / "hello"
+        if not folder.exists():
+            self.assertEqual(self.run_in(self.work, "new", "hello")[0], 0)
+
+        def proof(cmd, cwd, env, what):
+            return (1, "", says) if cmd[1] == "theorem" else self.exec(cmd, cwd, env, what)
+        with mock.patch.object(cargo_rattle, "_prove_exec", proof):
+            return self.run_in(folder, "prove", "--compiler", str(self.compiler), *extra)
+
+    def test_the_same_error_twice_in_a_row_is_said_and_counted_once(self):
+        code, _, err = self.ask(self.ERROR * 2 + "found 2 errors\n")
+        self.assertEqual(code, 101, err)
+        self.assertEqual(err.count("error: `<=` is not in scope"), 1, err)
+        self.assertIn("found 1 error\n", err)
+
+    def test_two_errors_that_differ_both_stay(self):
+        _, _, err = self.ask(self.ERROR + self.OTHER * 2 + "found 3 errors\n")
+        self.assertEqual(err.count("error: `<=` is not in scope"), 2, err)
+        self.assertIn("found 2 errors\n", err)
+
+    def test_json_has_one_line_for_it_and_counts_one(self):
+        _, out, err = self.ask(self.ERROR * 2 + "found 2 errors\n", "--message-format", "json")
+        lines = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual([x["reason"] for x in lines], ["error", "prove-finished"], out + err)
+        self.assertEqual(lines[-1]["errors"], 1)
+        self.assertNotIn("errors_found", lines[-1])
+
+
 class NameHint(Base):
     def test_a_name_with_other_letters_gets_one_that_keeps_them(self):
         for given, hint in (("mein Pr\u00fcfstand", "mein-prufstand"), ("Caf\u00e9", "cafe"),
@@ -183,6 +220,8 @@ class UnknownCommand(Base):
                 code, _, err = self.run_in(self.work, given)
                 self.assertEqual(code, 2)
                 first = err.index("did you mean `%s`?" % near)
+                self.assertEqual(err.count("did you mean"), 1)
+                self.assertNotIn("maybe you meant", err)
                 self.assertLess(first, err.index("usage:"))
                 self.assertLess(first, err.index("choose from"))
                 self.assertIn("`%s`" % given, err.splitlines()[0])

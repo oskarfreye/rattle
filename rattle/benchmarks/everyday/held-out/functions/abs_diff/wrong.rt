@@ -1,0 +1,11 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: `saturating_sub` takes care of one order only.
+#[total]
+pub fn abs_diff(a: u32, b: u32) -> u32
+    ensures up { a ≤ b → a + result ≡ b }
+    ensures down { b ≤ a → b + result ≡ a }
+{
+    a.saturating_sub(b)
+}

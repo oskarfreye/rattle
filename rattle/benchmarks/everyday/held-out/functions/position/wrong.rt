@@ -1,0 +1,22 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: it goes on after a hit and so gives the last place.
+#[total]
+pub fn position(values: &[u32], key: u32) -> Option<usize>
+    ensures hit { (i : ℕ) → result ≡ Some i → get_elem? values.now i ≡ Some key }
+    ensures first { (i j : ℕ) → result ≡ Some i → j < i → get_elem? values.now j ≢ Some key }
+    ensures miss { result ≡ None → (j : ℕ) → get_elem? values.now j ≢ Some key }
+{
+    let mut found = None;
+    let mut i = 0;
+    while i < values.len() {
+        if values[i] == key {
+            found = Some(i);
+        }
+        i += 1;
+    }
+    found
+}

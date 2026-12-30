@@ -14,10 +14,14 @@ import random
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 H = sys.argv[1].rstrip("/") + "/"
 W = "old"
 L = sys.argv[2]
 ROOT = sys.argv[3].rstrip("/") + "/"
+refuse_links(ROOT)
 OUT = ROOT + "z/"
 meta = {m["fid"]: m for m in json.load(open(H + W + "/meta.json"))}
 rows = [l.rstrip("\n").split("\t") for l in open(H + W + "/fails-" + L + ".tsv")]

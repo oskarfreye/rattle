@@ -7,6 +7,8 @@ load("//tests:defs.bzl", "program_test")
     program_test(
         name = name,
         srcs = [name + ".rs"],
+        # `late` has statics of `Once` and an atomic, which a constant needs the code of.
+        const_eval = name == "late",
         interpret = False,
         output = name + ".stdout",
         root = name + ".rs",
@@ -15,6 +17,7 @@ load("//tests:defs.bzl", "program_test")
     for name in [
         "channels",
         "downgrading",
+        "late",
         "locking",
         "nesting",
         "pointing",

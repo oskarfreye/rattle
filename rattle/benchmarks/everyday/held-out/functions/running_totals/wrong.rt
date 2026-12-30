@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it pushes before it adds, so each entry is one step behind.
+#[total]
+pub fn running_totals(values: &[u32]) -> Vec<u64>
+    requires { length values.now < 2 ^ 32 }
+    ensures { result ≡ specs.totals_from 0 values.now }
+{
+    let mut totals = Vec::new();
+    let mut total: u64 = 0;
+    for &value in values {
+        totals.push(total);
+        total += value as u64;
+    }
+    totals
+}

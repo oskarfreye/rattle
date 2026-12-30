@@ -6,6 +6,8 @@
 use core::marker::Model;
 use crate::ghash::ghash_of;
 use aead::aead::Error;
+
+ghost { from Rattle.aead.types use TooShort, TooLong, Forged };
 use aead::ct;
 
 /// Bytes in the nonce.
@@ -126,6 +128,9 @@ impl<C: BlockCipher> Gcm<C> {
         ensures long_text { specs.max_plaintext < text → specs.is_ok result ≡ false }
         ensures long_aad { specs.max_aad < length aad.now → specs.is_ok result ≡ false }
         ensures fine { text ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad → specs.is_ok result ≡ true }
+        ensures named {
+            (specs.max_plaintext < text) ⊎ (specs.max_aad < length aad.now) → result ≡ Err TooLong
+        }
     {
         if text > MAX_PLAINTEXT || aad.len() as u64 > MAX_AAD {
             return Err(Error::TooLong);
@@ -174,6 +179,15 @@ impl<C: BlockCipher> Gcm<C> {
         ensures refused {
             (specs.max_aad < length aad.now) ⊎ (specs.max_plaintext + 16 < length buf.old) →
                 (specs.is_ok result ≡ false) × (buf.new ≡ buf.old)
+        }
+        ensures too_short { length buf.old < 16 → result ≡ Err TooShort }
+        ensures too_long {
+            16 ≤ length buf.old → (specs.max_plaintext < length buf.old - 16) ⊎ (specs.max_aad < length aad.now) →
+                result ≡ Err TooLong
+        }
+        ensures forged_tag {
+            16 ≤ length buf.old → length buf.old - 16 ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad →
+                specs.gcm_open ((self.now C-BlockCipher.key).0) nonce.now aad.now buf.old ≡ None → result ≡ Err Forged
         }
     {
         let text_len = match buf.len().checked_sub(TAG_LEN) {

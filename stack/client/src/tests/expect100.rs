@@ -6,7 +6,7 @@
 //! kept, so an answer split across the wait is still read whole.
 
 use crate::request::Request;
-use crate::{send, Error, Options, CONTINUE_WAIT};
+use crate::{send, Error, Options, CONTINUE_WAIT, MAX_INTERIM};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
@@ -34,6 +34,12 @@ enum Script {
     EarlyContinue(Vec<u8>),
     /// Send another interim (`103`) before a final status.
     EarlyFinal(u16),
+    /// Send `before` other interims, then `100 Continue`, read the body, then
+    /// `after` more interims before the final answer.
+    Interim { before: usize, after: usize },
+    /// Send `before` other interims without a `100 Continue`, read the body
+    /// once the wait ends, then `after` more interims and the final answer.
+    InterimTimeout { before: usize, after: usize },
 }
 
 /// A fake server: reads the request head, acts by `script`, and gives back
@@ -88,6 +94,31 @@ fn fake_server(script: Script) -> (SocketAddr, std::thread::JoinHandle<Vec<u8>>)
                 stream.write_all(b"HTTP/1.1 103 Early Hints\r\n\r\n").unwrap();
                 let answer = format!("HTTP/1.1 {status} Final\r\nContent-Length: 0\r\n\r\n");
                 stream.write_all(answer.as_bytes()).unwrap();
+            }
+            Script::Interim { before, after } => {
+                for _ in 0..before {
+                    stream.write_all(b"HTTP/1.1 103 Early Hints\r\n\r\n").unwrap();
+                }
+                stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").unwrap();
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).unwrap();
+                received.extend_from_slice(&body);
+                for _ in 0..after {
+                    let _ = stream.write_all(b"HTTP/1.1 103 Early Hints\r\n\r\n");
+                }
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+            Script::InterimTimeout { before, after } => {
+                for _ in 0..before {
+                    stream.write_all(b"HTTP/1.1 103 Early Hints\r\n\r\n").unwrap();
+                }
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).unwrap();
+                received.extend_from_slice(&body);
+                for _ in 0..after {
+                    let _ = stream.write_all(b"HTTP/1.1 103 Early Hints\r\n\r\n");
+                }
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
             }
         }
         received
@@ -202,6 +233,30 @@ fn other_interim_answers_are_skipped_on_the_way() {
 }
 
 #[test]
+fn interim_answers_share_their_limit_across_the_expect_wait() {
+    // Eight before the 100 plus one after it is nine: over MAX_INTERIM.
+    let (address, thread) = fake_server(Script::Interim { before: MAX_INTERIM, after: 1 });
+    assert!(matches!(send(&post(address), &options()), Err(Error::TooLarge(_))));
+    thread.join().unwrap();
+    // Eight before the 100 and none after is exactly the limit.
+    let (address, thread) = fake_server(Script::Interim { before: MAX_INTERIM, after: 0 });
+    let r = send(&post(address), &options()).unwrap();
+    assert_eq!((r.status, r.body.as_slice()), (200, &b"ok"[..]));
+    thread.join().unwrap();
+    // Three before and four after is seven, under the limit, and the final
+    // answer still arrives whole.
+    let (address, thread) = fake_server(Script::Interim { before: 3, after: 4 });
+    let r = send(&post(address), &options()).unwrap();
+    assert_eq!((r.status, r.body.as_slice()), (200, &b"ok"[..]));
+    thread.join().unwrap();
+    // The same budget applies when the wait times out without a 100: eight
+    // before the wait and one after the body is nine.
+    let (address, thread) = fake_server(Script::InterimTimeout { before: MAX_INTERIM, after: 1 });
+    assert!(matches!(send(&post(address), &options()), Err(Error::TooLarge(_))));
+    thread.join().unwrap();
+}
+
+#[test]
 fn an_empty_body_with_the_opt_in_takes_the_normal_path() {
     // No body to wait for: the head and the (empty) body go together, and a
     // `100 Continue` from the server is skipped like any other interim.
@@ -294,10 +349,9 @@ fn the_wait_for_100_never_passes_the_overall_timeout() {
 
 #[test]
 fn a_final_head_split_across_the_wait_is_not_lost() {
-    // The server starts a final answer during the wait, pauses past
-    // `CONTINUE_WAIT`, then finishes it. The client sends the body after
-    // its wait, as RFC 9110 section 10.1.1 allows, and must still return
-    // the 417: the bytes read during the wait are the start of the answer.
+    // Finish the 417 only once the client sends the body after its wait.
+    // A sleep can end before a busy client reads the first part. It then
+    // sees a complete 417 and rightly sends no body.
     let (listener, address) = bind();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -305,10 +359,10 @@ fn a_final_head_split_across_the_wait_is_not_lost() {
         let head = read_request_head(&mut stream);
         let length = content_length(&head);
         stream.write_all(b"HTTP/1.1 417 Ex").unwrap();
-        std::thread::sleep(CONTINUE_WAIT + Duration::from_millis(100));
-        stream.write_all(b"pectation Failed\r\nContent-Length: 0\r\n\r\n").unwrap();
         let mut body = vec![0u8; length];
+        stream.set_read_timeout(Some(options().timeout)).unwrap();
         stream.read_exact(&mut body).unwrap();
+        stream.write_all(b"pectation Failed\r\nContent-Length: 0\r\n\r\n").unwrap();
         let mut received = head;
         received.extend_from_slice(&body);
         received
@@ -325,10 +379,8 @@ fn a_final_head_split_across_the_wait_is_not_lost() {
 
 #[test]
 fn a_100_continue_split_across_the_wait_is_not_lost() {
-    // The server starts a `100 Continue` during the wait, pauses past
-    // `CONTINUE_WAIT`, then finishes it, reads the body the client sends
-    // after its wait, and answers. The split head is one interim answer,
-    // not a malformed final one.
+    // As with the 417, wait for the body before completing the head.
+    // The client must put the two parts of the interim answer together.
     let (listener, address) = bind();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -336,10 +388,10 @@ fn a_100_continue_split_across_the_wait_is_not_lost() {
         let head = read_request_head(&mut stream);
         let length = content_length(&head);
         stream.write_all(b"HTTP/1.1 100 Cont").unwrap();
-        std::thread::sleep(CONTINUE_WAIT + Duration::from_millis(100));
-        stream.write_all(b"inue\r\n\r\n").unwrap();
         let mut body = vec![0u8; length];
+        stream.set_read_timeout(Some(options().timeout)).unwrap();
         stream.read_exact(&mut body).unwrap();
+        stream.write_all(b"inue\r\n\r\n").unwrap();
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
         let mut received = head;
         received.extend_from_slice(&body);

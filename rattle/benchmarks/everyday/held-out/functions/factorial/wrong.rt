@@ -1,0 +1,15 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: `..` in place of `..=`, so the last factor is missing.
+#[total]
+pub fn factorial(n: u32) -> u64
+    requires { n ≤ 20 }
+    ensures { result ≡ specs.factorial n }
+{
+    let mut product: u64 = 1;
+    for i in 1..n {
+        product *= i as u64;
+    }
+    product
+}

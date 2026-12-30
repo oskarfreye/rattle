@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// A rectangle with its top left corner and its size.
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Wrong on purpose: a plus for a times.
+#[total]
+pub fn area(rect: &Rect) -> u64
+    ensures { result ≡ rect.now.width * rect.now.height }
+{
+    rect.width as u64 + rect.height as u64
+}

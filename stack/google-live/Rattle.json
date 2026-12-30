@@ -1,0 +1,26 @@
+{
+  "name": "google_live",
+  "version": "0.1.0",
+  "crates": {
+    "google_live": {"path": ".", "deps": ["std", "client", "json", "tls", "google", "secrets"]}
+  },
+  "packages": {
+    "client": {"version": "0.1.0", "path": "../client"},
+    "json": {"version": "0.1.0", "path": "../json"},
+    "tls": {"version": "0.1.0", "path": "../tls"},
+    "google": {"version": "0.1.0", "path": "../google"},
+    "secrets": {"version": "0.1.0", "path": "../secrets"},
+    "http": {"version": "0.1.0", "path": "../http"},
+    "ws": {"version": "0.1.0", "path": "../ws"},
+    "server": {"version": "0.1.0", "path": "../server"},
+    "x509": {"version": "0.1.0", "path": "../x509"},
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "no_panic": {"version": "0.1.0", "path": "../no-panic"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
+    "object_store": {"version": "0.1.0", "path": "../object-store"},
+    "compress": {"version": "0.2.0", "path": "../compress"},
+    "http2": {"version": "0.1.0", "path": "../http2"},
+    "runtime": {"version": "0.1.0", "path": "../runtime"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"}
+  }
+}

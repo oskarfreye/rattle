@@ -110,10 +110,11 @@ impl Store {
     }
 
     /// The URL of `path` on the endpoint, with the scheme that the endpoint
-    /// names, or `http://`.
+    /// names (in any case, as URLs have it), or `http://` if it names none.
+    /// Another scheme than `http` and `https` is refused when the URL is read.
     fn url_of(&self, path: &str) -> String {
         let endpoint = &self.config.endpoint;
-        if endpoint.starts_with("https://") || endpoint.starts_with("http://") {
+        if endpoint.contains("://") {
             format!("{}{path}", endpoint.trim_end_matches('/'))
         } else {
             format!("http://{endpoint}{path}")

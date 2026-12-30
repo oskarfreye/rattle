@@ -1,0 +1,10 @@
+name = "dmoracle"
+defaultTargets = ["dm-oracle"]
+
+[[require]]
+name = "arm64"
+path = "../dm/arm64-semantics/Arm64"
+
+[[lean_exe]]
+name = "dm-oracle"
+root = "DmOracle"

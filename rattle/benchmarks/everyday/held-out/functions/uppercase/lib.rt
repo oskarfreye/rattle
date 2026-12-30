@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Turns the small ASCII letters of a text into capitals, for a heading or a code.
+///
+/// The contract in words: the answer is as long as the input. The bytes 97 to 122 become 32 less, and all others stay as they are.
+#[total]
+pub fn uppercase(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.uppercased text.now }
+{
+    let mut upper = Vec::new();
+    for &byte in text {
+        if byte >= b'a' && byte <= b'z' {
+            upper.push(byte - 32);
+        } else {
+            upper.push(byte);
+        }
+    }
+    upper
+}

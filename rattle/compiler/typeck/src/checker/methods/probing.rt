@@ -121,6 +121,7 @@ impl<'src> Checker<'src> {
         for &method in inherent {
             if takes_self_in(&self.cx, method, pointer)
                 && self.takes_inherent(method, ty, taken, in_scope)
+                && !self.gives_way(method, ty, in_scope)
             {
                 self.doubt_inherent(method, ty);
                 is_ambiguous = found.is_some();
@@ -324,6 +325,84 @@ impl<'src> Checker<'src> {
             return true;
         }
         !self.cx.fails_impl(id, ty)
+    }
+
+    /// The library has some methods that Rust's types lack, such as `Vec::try_push`. Rust calls a
+    /// trait's method of that name, so such a method is passed over if the program has a trait with it.
+    #[cold]
+    fn gives_way(&self, method: Method, ty: Ty, in_scope: &[Method<'src>]) -> bool
+        requires { HasTy self.now.cx ty }
+    {
+        method.item.is_in_library()
+            && self.passed_over(ty, method.item.name(), in_scope).is_some()
+    }
+
+    /// The library's type whose extra method of this name gives way to a trait of the program's.
+    pub(super) fn passed_over(&self, ty: Ty, name: &str, in_scope: &[Method<'src>]) -> Option<ItemId>
+        requires { HasTy self.now.cx ty }
+    {
+        // Rust never takes a function without `self` for a call with a dot.
+        if !self.is_beside_rust(ty, name)
+            || !in_scope
+                .iter()
+                .any(|own| !own.item.is_in_library() && own.signature.receiver().is_some())
+        {
+            return None;
+        }
+        match self.cx.head(ty) {
+            Head::Named(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a method that the library's type has and Rust's lacks.
+    fn is_beside_rust(&self, ty: Ty, name: &str) -> bool
+        requires { HasTy self.now.cx ty }
+    {
+        let Head::Named(id) = self.cx.head(ty) else {
+            return false;
+        };
+        let Some(owner) = self.cx.items().find(id) else {
+            return false;
+        };
+        match owner.name() {
+            "Vec" => matches!(
+                name,
+                "destroy_empty"
+                    | "extend_from_bytes"
+                    | "extend_from_copies"
+                    | "extend_repeating"
+                    | "extend_with_copies"
+                    | "move_tail"
+                    | "one_zeroed"
+                    | "push_within_capacity"
+                    | "remove_last"
+                    | "resize_with_copies"
+                    | "try_extend_from_copies"
+                    | "try_extend_from_slice"
+                    | "try_insert"
+                    | "try_push"
+                    | "try_resize"
+                    | "zeroed"
+            ),
+            "String" => matches!(
+                name,
+                "make_ascii_lowercase" | "make_ascii_uppercase" | "try_push" | "try_push_str"
+            ),
+            "File" => matches!(
+                name,
+                "close" | "create_dir" | "metadata_of" | "remove" | "remove_dir" | "rename"
+            ),
+            "Box" => matches!(name, "into_inner" | "into_raw_linear" | "try_new_in"),
+            "BTreeMap" | "BTreeSet" => matches!(name, "from_native" | "into_native" | "try_put"),
+            "BinaryHeap" | "HashSet" => matches!(name, "from_native" | "into_native"),
+            "HashMap" => matches!(name, "destroy_empty" | "from_native" | "into_native"),
+            "LinkedList" | "VecDeque" => name == "destroy_empty",
+            "OnceCell" => matches!(name, "get_or_insert" | "try_insert"),
+            "Mutex" | "RwLock" => name == "with_level",
+            "Scope" => matches!(name, "defer" | "defer_without_panics" | "spawn_with_stack"),
+            _ => false,
+        }
     }
 
     fn doubt_inherent(&mut self, method: Method, ty: Ty)

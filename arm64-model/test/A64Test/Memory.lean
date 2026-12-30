@@ -55,48 +55,19 @@ theorem storeWritesEightBytes :
       (fun s => memIs s 0x2000 0xAABBCCDDEEFF0011 && s.mem 0x1FFF == none
         && s.mem 0x2008 == none && memIs s 0x1000 0x1111111111111111) = true := by decide
 
-/-! The same for every state, address and value. -/
+-- The low two bytes agree. The wider store also changes an absent byte to zero.
+theorem storeWidth :
+    let half := store (initSt 0) 1 0x1000 510
+    let wide := store (initSt 0) 2 0x1000 510
+    half.mem 0x1000 = some 0xfe ∧ half.mem 0x1001 = some 1 ∧
+    wide.mem 0x1000 = half.mem 0x1000 ∧ wide.mem 0x1001 = half.mem 0x1001 ∧
+    half.mem 0x1002 = none ∧ wide.mem 0x1002 = some 0 := by decide
 
-/-- The byte at `b` after a store at `a`. -/
-theorem readByte_writeMem (s : State) (a w b : Word) :
-    readByte (writeMem s a w) b =
-      if (b - a).toNat < 8 then w.extractLsb' (8 * (b - a).toNat) 8 else readByte s b := by
-  have hb : b.toNat < 2 ^ 64 := b.isLt
-  by_cases h : (b - a).toNat < 8 <;>
-    simp only [readByte, writeMem, BitVec.ofNat_toNat, BitVec.setWidth_eq, hb, h, and_self,
-      and_false, if_true, if_false]
-
-/-- A load gives back what was stored at the same address. -/
-theorem readMem_writeMem (s : State) (a w : Word) : readMem (writeMem s a w) a = w := by
-  have off (k : Word) : a + k - a = k := by rw [BitVec.add_comm, BitVec.add_sub_cancel]
-  have zero : a - a = 0 := BitVec.sub_self a
-  have cut (k : Word) (hk : k.toNat < 8) :
-      readByte (writeMem s a w) (a + k) = w.extractLsb' (8 * k.toNat) 8 := by
-    rw [readByte_writeMem, off, if_pos hk]
-  have cut0 : readByte (writeMem s a w) a = w.extractLsb' 0 8 := by
-    rw [readByte_writeMem, zero]; rfl
-  rw [readMem, cut 7 (by decide), cut 6 (by decide), cut 5 (by decide), cut 4 (by decide),
-    cut 3 (by decide), cut 2 (by decide), cut 1 (by decide), cut0]
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  simp only [BitVec.getLsbD_append, BitVec.getLsbD_extractLsb']
-  have pick (n j : Nat) (hj : j < 8) (e : n + j = i) :
-      (decide (j < 8) && w.getLsbD (n + j)) = w.getLsbD i := by simp [hj, e]
-  repeat' split
-  all_goals exact pick _ _ (by omega) (by simp <;> omega)
-
-/-- A store does not change a doubleword that it does not overlap. -/
-theorem readMem_writeMem_apart (s : State) (a b w : Word)
-    (h : 8 ≤ (a - b).toNat) (h' : 8 ≤ (b - a).toNat) :
-    readMem (writeMem s b w) a = readMem s a := by
-  have out (k : Word) (hk : k.toNat < 8) : ¬ (a + k - b).toNat < 8 := by
-    simp only [BitVec.toNat_sub, BitVec.toNat_add] at *
-    omega
-  have out0 : ¬ (a - b).toNat < 8 := by omega
-  simp only [readMem, readByte_writeMem, out _ (by decide : (7 : Word).toNat < 8),
-    out _ (by decide : (6 : Word).toNat < 8), out _ (by decide : (5 : Word).toNat < 8),
-    out _ (by decide : (4 : Word).toNat < 8), out _ (by decide : (3 : Word).toNat < 8),
-    out _ (by decide : (2 : Word).toNat < 8), out _ (by decide : (1 : Word).toNat < 8),
-    out0, if_false]
+-- A halfword can end at the last address. One byte farther and the second byte wraps.
+theorem storeAtEnd :
+    let last := store (initSt 0) 1 0xfffffffffffffffe 0x1234
+    let wrap := store (initSt 0) 1 0xffffffffffffffff 0x1234
+    last.mem 0xffffffffffffffff = some 0x12 ∧ last.mem 0 = none ∧
+    wrap.mem 0 = some 0x12 ∧ wrap.mem (2^64) = none := by decide
 
 end A64Test

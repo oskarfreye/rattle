@@ -7,6 +7,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import queue
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -41,7 +42,15 @@ def browser():
 class Handler(SimpleHTTPRequestHandler):
     results = queue.Queue()
 
+    # Set for each run. Only the browser that the run starts is told it.
+    token = None
+
     def do_POST(self):
+        # Another program on this machine can post to the port too.
+        if self.path != f"/result{Handler.token}":
+            self.send_response(403)
+            self.end_headers()
+            return
         Handler.results.put(self.rfile.read(int(self.headers["Content-Length"])).decode())
         self.send_response(204)
         self.end_headers()
@@ -57,9 +66,10 @@ def run(work):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         # The page posts its result: --dump-dom with a budget of virtual time
         # often printed the page before its fetch was done on a busy machine.
+        Handler.token = secrets.token_hex(16)
         chrome = subprocess.Popen([browser(), "--headless", "--no-first-run", "--disable-background-networking",
                                    f"--user-data-dir={work / 'profile'}",
-                                   f"http://127.0.0.1:{server.server_port}/test.html"],
+                                   f"http://127.0.0.1:{server.server_port}/test.html#{Handler.token}"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             result = Handler.results.get(timeout=60)

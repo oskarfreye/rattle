@@ -1,0 +1,122 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- THEOREM about the bytes of the function `main` of `fn main() -> u8 { 42 }`, as the ARM64 backend writes it, for all start states that
+-- satisfy `Start`. It is stated for any base address `b` and any list of words `ws` that has the same 11 words as the compiled function at the
+-- places that are run; the word at index 3 (the `b` of the stack-overflow path, which is not taken) is free. Main42Linux.antt and Main42Mac.antt
+-- say that the words of each file are such a list, and the files' own sha256 and bytes are in Main42.antt and Main42Mac.antt.
+--
+-- NOT SAID: nothing about the compiler (that it wrote these bytes for that source, or that they mean the source), about how the system starts
+-- `main`, what x28 holds when it does, or whether its SP is a multiple of 16 (the statement has x28 and the alignment, `Start.align`, as premises: the
+-- processor faults on a load or store through an SP that is not a multiple of 16, and the model stops there), about threads, interrupts, signals or
+-- caches (the model has a single thread and flat memory), or about any state that fails `Start`. The model was compared with 35 recorded cases and an
+-- emulator (qemu) so far, no chip.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌, ap, sym, ◌∙◌
+from a64.Word use Word, wadd
+from a64.State use State, readMem, writeMem
+from a64.Proof use runN
+from a64.Replay use nth
+from a64.MemLemmas use mem-other, readMem-below, readMem-same
+from a64.Main42Run use A, B, E0, E1, E10, E11, E2, E3, E4, E5, E6, E7, E8, E9, L1, L2, M2, R8, step1, step10, step11, step2, step3, step4, step5, step6, step7, step8, step9
+
+
+-- The 11 words that are run (index 3 is not): every list that has them there is a `main` for this theorem.
+pub record Core (ws : List ℕ) : Type 0 where
+  pub c0 : nth ws 0 ≡ 0xd102c3e9
+  pub c1 : nth ws 1 ≡ 0xeb1c013f
+  pub c2 : nth ws 2 ≡ 0x5400004a
+  pub c4 : nth ws 4 ≡ 0xa9bf7bfd
+  pub c5 : nth ws 5 ≡ 0x910003fd
+  pub c6 : nth ws 6 ≡ 0xd10283ff
+  pub c7 : nth ws 7 ≡ 0xd2800549
+  pub c8 : nth ws 8 ≡ 0xaa0903e0
+  pub c9 : nth ws 9 ≡ 0x910003bf
+  pub c10 : nth ws 10 ≡ 0xa8c17bfd
+  pub c11 : nth ws 11 ≡ 0xd65f03c0
+
+-- What the start state must be.
+pub record Start (b : ℕ) (ws : List ℕ) (s : State) : Type 0 where
+  -- the program counter is at the first byte of `main`
+  pub atMain : s.pc ≡ b
+  -- the 12 words of `main` lie below 2^64
+  pub fits : b + 48 < 18446744073709551616
+  -- the 12 words of `main` are mapped at their addresses (other addresses may hold anything, also code)
+  pub mapped : (i : ℕ) → i < 12 → s.code (b + 4 * i) ≡ some (nth ws i)
+  -- every register holds a 64-bit number
+  pub word : (i : ℕ) → s.regs i < 18446744073709551616
+  -- the stack pointer is a user address (below 2^63)
+  pub user : s.sp < 9223372036854775808
+  -- the stack limit register (x28) is at least 0xb0 = 176 bytes below the stack pointer: the check in the first instructions of `main`
+  pub room : s.regs 28 + 176 ≤ s.sp
+  -- the stack pointer is a multiple of 16: the processor faults on a load or store through an SP that is not, and the model stops there
+  -- (`spFault`). Linux starts a program with such an SP; here it is a premise, and no step of `main` changes it before its first store.
+  pub align : s.sp % 16 ≡ 0
+
+-- What stays the same, and what changes.
+pub record Frame (s r : State) : Type 0 where
+  -- x0 is 42
+  pub result : r.regs 0 ≡ 42
+  -- the program counter is the return address that was in x30
+  pub returns : r.pc ≡ s.regs 30
+  -- the stack pointer is as before
+  pub stack : r.sp ≡ s.sp
+  -- every register but x0 and x9 is as before (this includes x19 to x30, x29, x30 and x28)
+  pub kept : (i : ℕ) → i ≢ 0 → i ≢ 9 → r.regs i ≡ s.regs i
+  -- the code map is as before
+  pub code : r.code ≡ s.code
+  -- memory is as before outside the 16 bytes just below the old stack pointer
+  pub mem : (x : ℕ) → (x < s.sp - 16 ⊎ s.sp ≤ x) → r.mem x ≡ s.mem x
+
+-- The 11 steps, one after another.
+run11 : (b : ℕ) (ws : List ℕ) → Core ws → (s : State) → Start b ws s → runN 11 (E0 b s) ≡ some (E11 b s)
+run11 b ws c s st = rw (step1 b s st.fits (m 0 omega c.c0), step2 b s st.fits (m 1 omega c.c1), step3 b s st.fits st.room st.user (m 2 omega c.c2), step4 b s st.fits st.align (m 4 omega c.c4), step5 b s st.fits (m 5 omega c.c5),
+    step6 b s st.fits (m 6 omega c.c6), step7 b s st.fits (m 7 omega c.c7), step8 b s st.fits (m 8 omega c.c8), step9 b s st.fits (m 9 omega c.c9), step10 b s st.fits st.align st.user omega (m 10 omega c.c10), step11 b s st.fits (m 11 omega c.c11)) refl
+  where
+    m : (i : ℕ) → i < 12 → {w : ℕ} → nth ws i ≡ w → s.code (b + 4 * i) ≡ some w
+    m i hi e = st.mapped i hi ∙ ap some e
+
+-- What the two stores and the two loads do to memory: x29 and x30 come back as they were.
+a-below : (s : State) → s.sp < 9223372036854775808 → 176 ≤ s.sp → A s < 18446744073709551616
+a-below s h1 h2 = omega
+
+b-is-a : (s : State) → s.sp < 9223372036854775808 → B s ≡ A s
+b-is-a s h = omega
+
+l1-is : (b : ℕ) (s : State) → ((i : ℕ) → s.regs i < 18446744073709551616) → s.sp < 9223372036854775808 → 176 ≤ s.sp → L1 b s ≡ s.regs 29
+l1-is b s w h1 h2 = rw (b-is-a s h1) (readMem-below (writeMem s (A s) (s.regs 29)) (A s) (s.regs 30) (a-below s h1 h2)
+  ∙ readMem-same s (A s) (s.regs 29) (a-below s h1 h2) (w 29))
+
+l2-is : (b : ℕ) (s : State) → ((i : ℕ) → s.regs i < 18446744073709551616) → s.sp < 9223372036854775808 → 176 ≤ s.sp → L2 b s ≡ s.regs 30
+l2-is b s w h1 h2 = rw (b-is-a s h1) (readMem-same (writeMem s (A s) (s.regs 29)) (wadd (A s) 8) (s.regs 30) omega (w 30))
+
+kept-of : (b : ℕ) (s : State) → ((i : ℕ) → s.regs i < 18446744073709551616) → s.sp < 9223372036854775808 → 176 ≤ s.sp
+  → (i : ℕ) → i ≢ 0 → i ≢ 9 → (E11 b s).regs i ≡ s.regs i
+kept-of b s w h1 h2 i n0 n9 = split30 (eqb i 30) refl
+  where
+    split30 : (d : Bool) → eqb i 30 ≡ d → (E11 b s).regs i ≡ s.regs i
+    split30 true e = rw ((eqb-eq-true_iff i 30).0 e) (l2-is b s w h1 h2)
+    split30 false e30 = split29 (eqb i 29) refl
+      where
+        split29 : (c : Bool) → eqb i 29 ≡ c → (E11 b s).regs i ≡ s.regs i
+        split29 true e = rw ((eqb-eq-true_iff i 29).0 e) (l1-is b s w h1 h2)
+        split29 false e29 = rw (e30, e29, (eqb-eq-false_iff i 0).1 n0, (eqb-eq-false_iff i 9).1 n9) refl
+
+mem-of : (b : ℕ) (s : State) → s.sp < 9223372036854775808 → 176 ≤ s.sp → (x : ℕ) → (x < s.sp - 16 ⊎ s.sp ≤ x) → (E11 b s).mem x ≡ s.mem x
+mem-of b s h1 h2 x (inl lo) = mem-other (writeMem s (A s) (s.regs 29)) (wadd (A s) 8) (s.regs 30) x (λ hx. omega)
+  ∙ mem-other s (A s) (s.regs 29) x (λ hx. omega)
+mem-of b s h1 h2 x (inr hi) = mem-other (writeMem s (A s) (s.regs 29)) (wadd (A s) 8) (s.regs 30) x (λ hx. omega)
+  ∙ mem-other s (A s) (s.regs 29) x (λ hx. omega)
+
+-- The whole statement.
+pub main42 : (b : ℕ) (ws : List ℕ) → Core ws → (s : State) → Start b ws s → (r : State) × (runN 11 s ≡ some r) × Frame s r
+main42 b ws c s st =
+  ( E11 b s
+  , ap (λ t. runN 11 t) (ap (λ p. record s { pc = p }) st.atMain) ∙ run11 b ws c s st
+  , record { result = refl; returns = l2-is b s st.word st.user omega; stack = omega; kept = kept-of b s st.word st.user omega
+           ; code = refl; mem = mem-of b s st.user omega } )

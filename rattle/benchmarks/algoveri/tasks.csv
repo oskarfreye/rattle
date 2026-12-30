@@ -1,0 +1,77 @@
+exercise,outcome,charged_attempts,saved_replies,last_saved_result,input_tokens,output_tokens,measured_tokens,unknown_token_attempts,saved_model_s,saved_post_model_s,saved_round_s,untimed_attempts,blocked_prompt_bytes,over_guard_bytes
+ac_automata,context_limit,10,9,loop,297842,74691,372533,1,1655.064,265.949,1921.013,1,226596,17348
+bellman_ford,context_limit,8,7,response format or edit policy,176195,95699,271894,1,2014.897,136.124,2151.021,1,210214,966
+bfs,proved,8,7,proved,157986,67339,225325,1,1441.094,168.834,1609.928,1,,
+binary_search,proved,7,6,proved,82251,8491,90742,0,187.284,81.780,269.064,1,,
+bipartite_check,proved,7,6,proved,148743,61571,210314,1,1348.347,141.951,1490.298,1,,
+bracket_matching,proved,6,5,proved,89967,20538,110505,0,366.985,61.243,428.228,1,,
+bst_delete,proved,10,9,proved,96813,10839,107652,1,280.866,128.792,409.658,1,,
+bst_insert,proved,3,3,proved,24994,1077,26071,0,42.690,43.735,86.425,0,,
+bst_search,proved,4,4,proved,34349,3569,37918,0,95.803,49.685,145.488,0,,
+bst_zig,proved,5,4,proved,35676,5180,40856,1,130.563,57.200,187.763,1,,
+bst_zigzag,proved,7,6,proved,65205,10856,76061,1,257.764,92.472,350.236,1,,
+bst_zigzig,proved,6,5,proved,46422,6649,53071,1,161.838,78.290,240.128,1,,
+bubble_sort,proved,8,7,proved,123592,32124,155716,1,692.383,118.532,810.915,1,,
+coin_change,proved,10,9,proved,346597,84723,431320,1,1777.528,132.344,1909.872,1,,
+cycle_detection,proved,11,10,proved,336036,81805,417841,1,1751.176,246.052,1997.228,1,,
+dfs,proved,9,8,proved,219398,76075,295473,1,1621.508,166.917,1788.425,1,,
+dijkstra,context_limit,11,10,safety,293250,88365,381615,1,1866.583,228.792,2095.375,1,218548,9300
+edmond_karp,context_limit,9,8,proof file,257648,88670,346318,1,1869.151,302.849,2172.000,1,229467,20219
+fast_exponential,proved,6,5,proved,73987,22513,96500,1,497.149,105.078,602.227,1,,
+gcd,proved,9,8,proved,133329,26919,160248,1,589.770,177.793,767.563,1,,
+house_robber,proved,8,8,proved,198773,43946,242719,0,942.766,126.523,1069.289,0,,
+insertion_sort,proved,14,10,proved,290917,67767,358684,3,1431.870,178.326,1610.196,4,,
+integer_exponential,proved,6,6,proved,77569,15036,92605,0,380.491,143.079,523.570,0,,
+jump_game,proved,6,6,proved,119707,30277,149984,0,655.709,134.350,790.059,0,,
+k_smallest,proved,9,9,proved,208341,49582,257923,0,1083.985,200.010,1283.995,0,,
+kmp,proved,10,10,proved,242007,70578,312585,0,1553.346,160.198,1713.544,0,,
+knapsack_01,proved,10,10,proved,308585,62977,371562,0,1347.933,160.401,1508.334,0,,
+knapsack_unbounded,proved,8,8,proved,242426,68478,310904,0,1431.198,161.885,1593.083,0,,
+kruskal,context_limit,9,9,proof file,272022,100187,372209,0,2126.720,289.673,2416.393,0,247871,38623
+lca,proved,7,7,proved,94053,25222,119275,0,552.311,107.456,659.767,0,,
+linear_search,proved,7,7,proved,97259,12594,109853,0,308.194,83.675,391.869,0,,
+linearsys_gf2,context_limit,8,8,proof file,247606,81511,329117,0,1693.932,185.960,1879.892,0,222553,13305
+llrbt_delete,context_limit,11,10,loop,305585,73763,379348,1,1658.112,241.595,1899.707,1,218592,9344
+llrbt_flipcolor,proved,1,1,proved,8885,222,9107,0,10.272,26.392,36.664,0,,
+llrbt_insert,proved,8,8,proved,210402,83222,293624,0,1752.834,197.013,1949.847,0,,
+llrbt_rotateleft,proved,4,4,proved,44495,10110,54605,0,227.225,100.401,327.626,0,,
+llrbt_rotateright,proved,2,2,proved,18858,3350,22208,0,92.095,65.235,157.330,0,,
+longest_common_subsequence,proved,12,12,proved,305434,47050,352484,0,1036.169,166.825,1202.994,0,,
+longest_increasing_subsequence,proved,8,8,proved,278966,78514,357480,0,1635.515,160.315,1795.830,0,,
+longest_palindrome_substring,proved,6,6,proved,130869,39728,170597,0,1034.183,88.534,1122.717,0,,
+matrix_multiplication,proved,9,9,proved,169500,22911,192411,0,533.047,152.499,685.546,0,,
+max_matching,context_limit,8,8,proof file,255447,94102,349549,0,2041.629,163.211,2204.840,0,235521,26273
+maxheap_popmax,proved,5,5,proved,101428,44082,145510,0,928.684,102.278,1030.962,0,,
+maxheap_push,proved,8,8,proved,202985,50473,253458,0,1070.583,165.527,1236.110,0,,
+maximum_subarray_sum,proved,6,6,proved,109813,29815,139628,0,640.277,90.561,730.838,0,,
+merge_sort,proved,13,11,proved,389259,95396,484655,1,1828.976,227.527,2056.503,2,,
+polymul_karatsuba,context_limit,14,12,proof file,399668,111777,511445,2,2369.563,295.735,2665.298,2,267841,58593
+polymul_naive,proved,9,9,proved,191378,41830,233208,0,955.391,174.552,1129.943,0,,
+prim,context_limit,8,6,proof file,161162,95150,256312,2,2030.326,106.753,2137.079,2,241926,32678
+push_relabel,context_limit,12,9,safety,259447,82579,342026,3,1778.847,287.343,2066.190,3,213610,4362
+queue_dequeue,proved,1,1,proved,7636,29,7665,0,5.941,16.179,22.12,0,,
+queue_enqueue,proved,1,1,proved,7581,13,7594,0,6.045,18.311,24.356,0,,
+quick_sort,proved,11,9,proved,205782,62821,268603,2,1323.050,235.071,1558.121,2,,
+ringbuffer_dequeue,proved,6,6,proved,60514,7132,67646,0,187.202,123.224,310.426,0,,
+ringbuffer_enqueue,proved,4,4,proved,50113,16309,66422,0,369.980,94.323,464.303,0,,
+rod_cutting,proved,7,7,proved,154234,40909,195143,0,875.376,138.646,1014.022,0,,
+scc_tarjan,context_limit,12,10,proof file,322622,85890,408512,2,1813.954,254.201,2068.155,2,245826,36578
+segmenttree_build,proved,3,3,proved,27134,640,27774,0,29.449,78.742,108.191,0,,
+segmenttree_modify,proved,3,3,proved,27725,1598,29323,0,51.655,76.899,128.554,0,,
+segmenttree_query,proved,3,3,proved,29798,11171,40969,0,269.493,71.650,341.143,0,,
+sieve_method,proved,14,12,proved,252882,58314,311196,2,1330.526,223.826,1554.352,2,,
+splaytree_splay,proved,7,7,proved,91530,19710,111240,0,459.170,105.584,564.754,0,,
+stack_pop,proved,1,1,proved,7664,36,7700,0,7.089,16.630,23.719,0,,
+stack_push,proved,1,1,proved,7590,13,7603,0,7.372,15.065,22.437,0,,
+string_search_naive,proved,6,6,proved,85729,19240,104969,0,430.198,134.650,564.848,0,,
+ternarysearchtree_delete,proved,7,7,proved,102323,18092,120415,0,450.554,190.444,640.998,0,,
+ternarysearchtree_insert,proved,9,8,proved,117600,24803,142403,1,566.859,206.752,773.611,1,,
+ternarysearchtree_search,proved,3,3,proved,27166,1011,28177,0,47.668,72.066,119.734,0,,
+topological_sort,context_limit,12,10,source,285146,77617,362763,2,1711.083,194.638,1905.721,2,215958,6710
+trial_division_naive,proved,3,3,proved,29912,5786,35698,0,144.581,52.318,196.899,0,,
+trial_division_optimized,proved,4,4,proved,51787,18470,70257,0,401.333,84.359,485.692,0,,
+trie_delete,proved,9,7,proved,101708,25947,127655,2,564.716,187.268,751.984,2,,
+trie_insert,proved,11,10,proved,225542,44592,270134,1,966.364,241.298,1207.662,1,,
+trie_search,proved,4,4,proved,42083,9438,51521,0,216.389,98.023,314.412,0,,
+unionfind_find,proved,9,7,proved,95162,29914,125076,2,645.804,165.622,811.426,2,,
+unionfind_linkroots,proved,12,10,proved,253282,38292,291574,1,808.393,272.396,1080.789,2,,

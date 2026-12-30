@@ -14,9 +14,11 @@
 //! `Host`, or whose `Sec-Fetch-Site` says it came from another site.
 
 use crate::{Context, Outcome, Value};
+use http::origin::is_this_site;
 use http::response::Response;
 use http::router::percent_decode;
 use server::Call;
+use std::collections::BTreeSet;
 
 pub const URLENCODED: &str = "application/x-www-form-urlencoded";
 pub const MULTIPART: &str = "multipart/form-data";
@@ -123,14 +125,27 @@ impl Form {
 
     /// A boundary found in no value, name or file.
     fn boundary(&self) -> String {
-        let used = |b: &str| {
-            let b = b.as_bytes();
-            let within = |x: &[u8]| x.windows(b.len()).any(|w| w == b);
-            self.fields.iter().any(|(n, v)| within(n.as_bytes()) || within(v.as_bytes()))
-                || self.files.iter().any(|f| within(&f.bytes) || within(f.name.as_bytes()) || within(f.field.as_bytes()))
-        };
-        (0u64..).map(|n| format!("rattle-form-{n:016x}")).find(|b| !used(b)).expect("some boundary is unused")
+        // The numbers of the boundaries that the content holds, read in one pass over it: trying one boundary
+        // after another would read all of it once for each that it holds. In a tree: the content picks the
+        // numbers, and Rattle's hash table has a fixed seed.
+        let fields = self.fields.iter().flat_map(|(n, v)| [n.as_bytes(), v.as_bytes()]);
+        let files = self.files.iter().flat_map(|f| [f.bytes.as_slice(), f.name.as_bytes(), f.field.as_bytes()]);
+        let used: BTreeSet<u64> = fields.chain(files).flat_map(|x| x.windows(BOUNDARY.len() + 16)).filter_map(boundary_number).collect();
+        let free = (0u64..).find(|n| !used.contains(n)).expect("some boundary is unused");
+        format!("{BOUNDARY}{free:016x}")
     }
+}
+
+/// How a boundary of ours starts; 16 lower-case hex digits follow.
+const BOUNDARY: &str = "rattle-form-";
+
+/// The number of the boundary that `window` is, if it is one.
+fn boundary_number(window: &[u8]) -> Option<u64> {
+    let digits = window.strip_prefix(BOUNDARY.as_bytes())?;
+    if !digits.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    u64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
 /// Writes a name inside quotes the way browsers do: `"`, CR and LF as
@@ -182,8 +197,27 @@ fn read_urlencoded(body: &[u8]) -> Result<Form, BadForm> {
     Ok(form)
 }
 
+/// Where `needle` first starts at or after `from`.
+///
+/// The search looks at the byte of the haystack under the needle's last one,
+/// and moves on by as much as that byte allows (Horspool). A boundary has
+/// some 40 bytes, so most of an uploaded file is never looked at.
 fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    haystack.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|i| i + from)
+    let tail = haystack.get(from..)?;
+    let last = needle.len().checked_sub(1)?;
+    // How far the needle can move on when the byte under its last one is this.
+    let mut skip = [needle.len(); 256];
+    for (i, &byte) in needle.iter().take(last).enumerate() {
+        skip[usize::from(byte)] = last - i;
+    }
+    let mut at = 0;
+    while let Some(window) = tail.get(at..at + needle.len()) {
+        if window == needle {
+            return Some(from + at);
+        }
+        at += skip[usize::from(window[last])];
+    }
+    None
 }
 
 fn read_multipart(boundary: &[u8], body: &[u8]) -> Result<Form, BadForm> {
@@ -251,10 +285,17 @@ fn authority(url: &str) -> Option<&str> {
     Some(rest.split(['/', '?', '#']).next().unwrap_or(""))
 }
 
+/// Put in the `State` of an app that browsers reach over TLS (served with `https`, or behind a proxy that ends
+/// it): a form function or a socket then takes no `http://` origin. Without it both schemes are taken, since the
+/// app cannot see what a proxy does, and `Sec-Fetch-Site`, where a browser sends it, still refuses.
+#[derive(Clone, Copy, Debug)]
+pub struct OverTls;
+
 /// Whether the request came from a page of another site.
 pub(crate) fn from_elsewhere(cx: &Context<'_>) -> bool {
     let host = cx.header("host");
-    let origin_elsewhere = cx.header("origin").is_some_and(|o| authority(o).is_none_or(|a| Some(a) != host));
+    let over_tls = cx.state::<OverTls>().is_some();
+    let origin_elsewhere = cx.header("origin").is_some_and(|o| !host.is_some_and(|host| is_this_site(o, host, over_tls)));
     let fetched_elsewhere = cx.header("sec-fetch-site").is_some_and(|s| !matches!(s.trim(), "same-origin" | "none"));
     origin_elsewhere || fetched_elsewhere
 }
@@ -276,7 +317,9 @@ fn back(cx: &Context<'_>) -> String {
         _ => "",
     };
     let path = path.split('#').next().unwrap_or("");
-    if path.starts_with('/') && !path.starts_with("//") { path.to_string() } else { "/".to_string() }
+    // A backslash is not a URI character (RFC 3986 section 2.3) and a client reads it as a slash,
+    // so `/\evil.test` would go to another host: only a plain path of this host goes back.
+    if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') { path.to_string() } else { "/".to_string() }
 }
 
 pub(crate) type FormRun = Box<dyn Fn(&mut Context<'_>, Form) -> Outcome + Send + Sync>;

@@ -4,7 +4,7 @@
 -- What the tactic of `str.rt` leaves.
 from RattleGenerated.Prelude use ThisTarget
 mod Str {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
 use Rattle.core.crate.needs {𝓁} as needs
 from Rattle.core.specs.Lemmas.Text.Str use
     after_first, before_last, between, boundary_in_front, test_cut, test_in, test_out
@@ -70,6 +70,14 @@ one_more (_ ∷ _) (_ ∷ _) zero _ _ e _ _ = grind only e
 one_more (_ ∷ target) (_ ∷ source) (suc index) byte old e f same =
     grind only (same, one_more target source index byte old e f (cc only same))
 
+-- A write below `n` leaves what is from `n` on.
+drop_past_set : (xs : List ℕ) (index n byte : ℕ) → index < n → drop n (set xs index byte) ≡ drop n xs
+drop_past_set [] _ _ _ _ = grind
+drop_past_set (_ ∷ _) _ zero _ below = absurd (omega below)
+drop_past_set (_ ∷ _) zero (suc _) _ _ = grind
+drop_past_set (_ ∷ rest) (suc index) (suc n) byte below =
+    grind (drop_past_set rest index n byte (omega below))
+
 pub char-impl-char-encode_utf8-loop-index-preserved :
     needs.char-impl-char-encode_utf8-loop-index-preserved-goal
 char-impl-char-encode_utf8-loop-index-preserved it =
@@ -77,7 +85,9 @@ char-impl-char-encode_utf8-loop-index-preserved it =
     let copied =
       one_more now.buffer it.encode.result now.index _ _ it.element-bytes.is
         it.element-buffer.is grind in
-    let is_next : it.index.result ≡ suc now.index = grind in (grind, cc only (copied, is_next))
+    let is_next : it.index.result ≡ suc now.index = grind in (
+      grind, cc only (copied, is_next),
+      grind (drop_past_set now.buffer now.index it.len_utf8.result it.element-bytes.value grind))
 
 pub str-index-impl-RefStr-a-between-cut_at-2-requires :
     needs.str-index-impl-RefStr-a-between-cut_at-2-requires-goal
@@ -96,9 +106,16 @@ str-impl-RefStr-a-cut_at-invariant_of-result-2 it =
 
 pub char-convert-impl-FromStr-for-char-from_str-returns :
     needs.char-convert-impl-FromStr-for-char-from_str-returns-goal
-char-convert-impl-FromStr-for-char-from_str-returns it c =
-    (grind (length-eq-zero_iff it.borrow-next.new),
-      λ only. grind (takes_first c [] it.next.result it.borrow-next.new only grind))
+char-convert-impl-FromStr-for-char-from_str-returns it =
+    record {
+      value = λ c.
+        (grind (length-eq-zero_iff it.borrow-next.new),
+          λ only. grind (takes_first c [] it.next.result it.borrow-next.new only grind));
+      rejects = λ error is. elim it.after-match-next.branch [
+        | inl way ↦ absurd (cc only (is, way.value-is))
+        | inr way ↦ cc only (is, way.value-is, way.is_empty-else-next.ensures.value)
+      ];
+    }
 
 pub str-edges-impl-RefStr-a-floor_char_boundary-returns-clause-within :
     needs.str-edges-impl-RefStr-a-floor_char_boundary-returns-clause-within-goal

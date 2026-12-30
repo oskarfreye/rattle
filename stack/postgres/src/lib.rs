@@ -256,6 +256,16 @@ fn failure(e: io::Error) -> Error {
     }
 }
 
+/// What setting a timeout came to. macOS refuses it with `InvalidInput` on a connection that has
+/// ended both ways, as a reset leaves it. A read or a write there returns at once, and only it says
+/// what happened, so the refusal is left out. (`left` never gives the other invalid input, zero.)
+fn unless_ended(set: io::Result<()>) -> io::Result<()> {
+    match set {
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        other => other,
+    }
+}
+
 /// Runs `look`, a lookup of a host's addresses, and waits for it only until
 /// `deadline`. The system's lookup cannot be given a time limit, so it runs
 /// in a thread of its own; one that is too slow is left to finish alone.
@@ -318,7 +328,7 @@ impl Wire {
             let slice = &bytes[..bytes.len().min(WRITE_SLICE)];
             let result = match &mut self.transport {
                 Transport::Plain(stream) => {
-                    stream.set_write_timeout(Some(Self::left(deadline)?)).map_err(failure)?;
+                    unless_ended(stream.set_write_timeout(Some(Self::left(deadline)?))).map_err(failure)?;
                     stream.write(slice)
                 }
                 Transport::Tls(stream) => {
@@ -345,14 +355,15 @@ impl Wire {
     }
 
     fn read_message(&mut self, deadline: Instant) -> Result<Backend, Error> {
-        let mut chunk = [0u8; 32 * 1024];
         loop {
             if let Some(message) = self.decoder.next_message()? {
                 return Ok(message);
             }
+            // Zeroed only when a read is needed: most of a long answer is already decoded from the last one.
+            let mut chunk = [0u8; 32 * 1024];
             let result = match &mut self.transport {
                 Transport::Plain(stream) => {
-                    stream.set_read_timeout(Some(Self::left(deadline)?)).map_err(failure)?;
+                    unless_ended(stream.set_read_timeout(Some(Self::left(deadline)?))).map_err(failure)?;
                     stream.read(&mut chunk)
                 }
                 Transport::Tls(stream) => {
@@ -412,7 +423,7 @@ fn request_tls(stream: &mut TcpStream, deadline: Instant) -> Result<(), Error> {
     let request = frontend::ssl_request();
     let mut at = 0;
     while at < request.len() {
-        stream.set_write_timeout(Some(Wire::left(deadline)?)).map_err(failure)?;
+        unless_ended(stream.set_write_timeout(Some(Wire::left(deadline)?))).map_err(failure)?;
         match stream.write(&request[at..]) {
             Ok(0) => return Err(Error::Io(io::ErrorKind::WriteZero)),
             Ok(n) => at += n,
@@ -422,7 +433,7 @@ fn request_tls(stream: &mut TcpStream, deadline: Instant) -> Result<(), Error> {
     }
     let mut byte = [0u8; 1];
     loop {
-        stream.set_read_timeout(Some(Wire::left(deadline)?)).map_err(failure)?;
+        unless_ended(stream.set_read_timeout(Some(Wire::left(deadline)?))).map_err(failure)?;
         match stream.read(&mut byte) {
             Ok(0) => return Err(Error::Io(io::ErrorKind::UnexpectedEof)),
             Ok(_) => break,
@@ -805,13 +816,18 @@ impl Connection {
     /// Starts a transaction. The guard rolls back when it is dropped without
     /// `commit`.
     pub fn transaction(&mut self) -> Result<Transaction<'_>, Error> {
+        self.transaction_with("BEGIN")
+    }
+
+    /// `transaction`, begun with the caller's statement: one that names an isolation level.
+    pub(crate) fn transaction_with(&mut self, begin: &str) -> Result<Transaction<'_>, Error> {
         if self.unusable {
             return Err(Error::Unusable);
         }
         if self.tx != TxStatus::Idle {
             return Err(Error::BadRequest("already in a transaction"));
         }
-        self.query("BEGIN", &[])?;
+        self.query(begin, &[])?;
         Ok(Transaction { conn: self, done: false })
     }
 
@@ -888,6 +904,8 @@ mod frame_tests;
 mod migrate_tests;
 #[cfg(test)]
 mod notify_tests;
+#[cfg(test)]
+mod row_tests;
 
 #[cfg(test)]
 mod value_tests;

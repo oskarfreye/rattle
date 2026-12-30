@@ -568,6 +568,16 @@ impl<'a> CrateItems<'a> {
         }
     }
 
+    /// Whether the type that has this id is one of `core`, `alloc` or `std`.
+    #[never_panics]
+    pub fn is_library(&self, id: ItemId) -> bool {
+        let Some(known) = self.all_at(id).first() else {
+            return false;
+        };
+        let root = self.root_of(known.module);
+        ["core", "alloc", "std"].iter().any(|name| self.crates.get(*name) == Some(&root))
+    }
+
     /// Whether it is the one of `core`, which has no `#[must_use]` of its own.
     #[never_panics]
     fn is_the_result(&self, ty: Known<'a>) -> bool {
@@ -650,7 +660,7 @@ pub fn type_name(ty: Type<'_>) -> Option<&str> {
 
 /// The names of a type's path, if it is one.
 #[never_panics]
-fn names_of(ty: Type<'_>) -> Option<Vec<&str>> {
+pub fn names_of(ty: Type<'_>) -> Option<Vec<&str>> {
     let TypeKind::Path(path) = ty.kind() else {
         return None;
     };

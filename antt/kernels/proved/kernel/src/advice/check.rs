@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+// (no work of this module is a walk: native::walked)
+use super::spend as tick;
 
 #[derive(Default)]
 pub struct State {

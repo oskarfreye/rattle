@@ -19,3 +19,6 @@ modules-paths-named_by = record {
 
 abbrev pub modules-paths-within : goal.modules-paths-within-given {0}
 modules-paths-within = record { loop-part = λ now. Unit }
+
+abbrev pub modules-paths-within_either : goal.modules-paths-within_either-given {0}
+modules-paths-within_either = record { loop-c = λ now. Unit }

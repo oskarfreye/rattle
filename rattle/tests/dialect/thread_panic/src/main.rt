@@ -1,0 +1,22 @@
+// Copyright 2026 The Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+use std::thread;
+
+fn main() {
+    thread::spawn(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let thread = thread::current();
+            println!("hook on {}", thread.name().unwrap_or("<unnamed>"));
+            let _ = info;
+        }));
+        // A panic ends a Rattle program, so the hook runs and the program aborts: `join` never returns.
+        if thread::current().name().is_none() {
+            panic!("boom");
+        }
+    })
+    .join()
+    .unwrap_err();
+}

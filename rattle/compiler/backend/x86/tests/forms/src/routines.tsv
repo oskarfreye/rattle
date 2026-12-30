@@ -1,0 +1,69 @@
+routine overflow mov r11, r15	4d89fb	compare
+routine overflow sub r11, rsp	4929e3	compare
+routine overflow dec r11	49ffcb	compare
+routine overflow shr r11, 40	49c1eb28	compare
+routine overflow jz rsp	743f	compare
+routine overflow mov r11, r15	4d89fb	compare
+routine overflow sub r11, rax	4929c3	compare
+routine overflow dec r11	49ffcb	compare
+routine overflow shr r11, 40	49c1eb28	compare
+routine overflow jz rax	7430	compare
+routine overflow mov r11, r15	4d89fb	compare
+routine overflow sub r11, rcx	4929cb	compare
+routine overflow dec r11	49ffcb	compare
+routine overflow shr r11, 40	49c1eb28	compare
+routine overflow jz rcx	7421	compare
+routine overflow mov r11, r15	4d89fb	compare
+routine overflow sub r11, rdx	4929d3	compare
+routine overflow dec r11	49ffcb	compare
+routine overflow shr r11, 40	49c1eb28	compare
+routine overflow jz rdx	7412	compare
+routine overflow mov r11, r15	4d89fb	compare
+routine overflow sub r11, r10	4d29d3	compare
+routine overflow dec r11	49ffcb	compare
+routine overflow shr r11, 40	49c1eb28	compare
+routine overflow jz r10	7403	compare
+routine overflow int3	cc	the recorder ends every run with it
+routine overflow ud2	0f0b	compare
+routine overflow test r14, r14	4d85f6	compare
+routine overflow lea rsi, [rip + named]	488d356c000000	compare
+routine overflow mov edx, 80	ba50000000	compare
+routine overflow jnz write	750c	compare
+routine overflow lea rsi, [rip + main_text]	488d3513000000	compare
+routine overflow mov edx, 75	ba4b000000	compare
+routine overflow mov edi, 2	bf02000000	compare
+routine overflow mov eax, 1	b801000000	compare
+routine overflow syscall	0f05	it enters the kernel, whose work is no part of the processor's
+routine overflow jmp trap	ebd2	compare
+routine stub lea rax, [rip + 0]	488d0500000000	compare
+routine stub rorx rax, rax, 31	c4e3fbf0c01f	compare
+routine stub lea rax, [rax * 1 + 0]	488d040500000000	compare
+routine stub rorx rax, rax, 33	c4e3fbf0c021	compare
+routine stub lea rsi, [rip + 0]	488d3500000000	compare
+routine stub rorx rsi, rsi, 31	c4e3fbf0f61f	compare
+routine stub lea rsi, [rsi * 1 + 0]	488d343500000000	compare
+routine stub rorx rsi, rsi, 33	c4e3fbf0f621	compare
+routine stub lea r8, [rip + 0]	4c8d0500000000	compare
+routine stub rorx r8, r8, 31	c443fbf0c01f	compare
+routine stub lea r8, [r8 * 1 + 0]	4e8d040500000000	compare
+routine stub rorx r8, r8, 33	c443fbf0c021	compare
+routine stub lea r15, [rip + 0]	4c8d3d00000000	compare
+routine stub rorx r15, r15, 31	c443fbf0ff1f	compare
+routine stub lea r15, [r15 * 1 + 0]	4e8d3c3d00000000	compare
+routine stub rorx r15, r15, 33	c443fbf0ff21	compare
+routine windows mov rax, gs:[0x10]	65488b042510000000	its segment base is the operating system's, not the program's
+quick spread vpbroadcastd xmm0, [rip - 13]	c4e2795805f3ffffff	compare
+quick spread vpbroadcastd xmm3, [rip - 13]	c4e279581df3ffffff	compare
+quick spread vpbroadcastd xmm7, [rip - 13]	c4e279583df3ffffff	compare
+quick spread vpbroadcastd xmm8, [rip - 13]	c462795805f3ffffff	compare
+quick spread vpbroadcastd xmm11, [rip - 13]	c46279581df3ffffff	compare
+quick spread vpbroadcastd xmm15, [rip - 13]	c46279583df3ffffff	compare
+quick spread vpbroadcastq xmm0, [rip - 17]	c4e2795905efffffff	compare
+quick spread vpbroadcastq xmm3, [rip - 17]	c4e279591defffffff	compare
+quick spread vpbroadcastq xmm7, [rip - 17]	c4e279593defffffff	compare
+quick spread vpbroadcastq xmm8, [rip - 17]	c462795905efffffff	compare
+quick spread vpbroadcastq xmm11, [rip - 17]	c46279591defffffff	compare
+quick spread vpbroadcastq xmm15, [rip - 17]	c46279593defffffff	compare
+quick switch lea r11, [rip + 5]	4c8d1d05000000	compare
+quick switch add rax, r11	4903c3	compare
+quick call_descriptor call [r10 + disp32]	41ff9290000000	its address register is not one that the recorder points at memory

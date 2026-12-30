@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Counts the vowels of a text.
+///
+/// The contract in words: the answer is how many of the text's bytes are one of the ASCII letters a, e, i, o, u, small or capital.
+#[total]
+pub fn count_vowels(text: &str) -> usize
+    ensures { result ≡ specs.vowels text.now }
+{
+    let mut count = 0;
+    for byte in text.bytes() {
+        match byte {
+            b'a' | b'e' | b'i' | b'o' | b'u' | b'A' | b'E' | b'I' | b'O' | b'U' => count += 1,
+            _ => {}
+        }
+    }
+    count
+}

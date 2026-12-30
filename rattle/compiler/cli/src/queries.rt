@@ -72,6 +72,16 @@ fn alone(options: &[String], answer: Result<String, String>) -> Result<String, S
     }
 }
 
+/// Whether the target of this name, as `--target` spells it, is Windows.
+fn is_windows(target: &str) -> Result<bool, String> {
+    for &(name, is_windows) in TARGETS {
+        if name == target {
+            return Ok(is_windows);
+        }
+    }
+    Err(format!("error: unknown target `{target}`"))
+}
+
 fn targets() -> Result<String, String> {
     let mut text = String::new();
     for &(name, _) in TARGETS {
@@ -96,7 +106,7 @@ fn compiler_path() -> Result<String, String> {
 
 /// A line for each condition that holds in the crate's `.rs` files.
 fn conditions(options: &[String]) -> Result<String, String> {
-    let (mut krate, mut tests) = ("", Tests::Erased);
+    let (mut krate, mut tests, mut target) = ("", Tests::Erased, "x86_64-linux");
     let (mut features, mut without_debug_assertions) = (Vec::new(), Vec::new());
     let mut target = Target::X86_64Linux;
     let mut words = options.iter();
@@ -115,6 +125,7 @@ fn conditions(options: &[String]) -> Result<String, String> {
             "--crate-name" => krate = parse_name(value.as_str())?,
             "--target" => target = parse_target(value.as_str())?,
             "--feature" => features.push(parse_feature(value.as_str())?),
+            "--target" => target = value.as_str(),
             _ => without_debug_assertions.push(parse_name(value.as_str())?),
         }
     }
@@ -130,6 +141,7 @@ fn conditions(options: &[String]) -> Result<String, String> {
         }
     }
     configuration.has_debug_assertions = !without_debug_assertions.contains(&krate);
+    configuration.is_windows = is_windows(target)?;
 
     let mut text = String::new();
     for setting in configuration.settings() {

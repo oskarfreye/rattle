@@ -13,7 +13,7 @@
 $ cargo rattle prove
 error: `insertion_point` has goals that its tactic doesn't prove
     goal loop-low-smaller, line 13 : (insertion_point.loop-low-measure…
-error: the theorem of `point` failed, so nothing is proved
+error: the proof of `point` failed, so nothing is proved
 ```
 
 **Exercise.** Write `contains(items, key)` on top of it, and promise both answers.

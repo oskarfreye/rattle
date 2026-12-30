@@ -57,7 +57,9 @@ pub struct ParseCharError {
 
 impl ParseCharError {
     /// Otherwise the text had several characters.
-    pub fn was_empty(&self) -> bool {
+    pub fn was_empty(&self) -> bool
+        ensures { result ≡ self.now.was_empty }
+    {
         self.was_empty
     }
 }
@@ -67,6 +69,9 @@ impl FromStr for char {
 
     ghost from_str_gives = {
         λ text result. (c : ℕ) → result ≡ Ok c ↔ specs.utf8.IsFirst text c []
+    };
+    ghost from_str_rejects = {
+        λ text result. (error : _) → result ≡ Err error → error.was_empty ≡ eqb (length text) 0
     };
 
     fn from_str(text: &str) -> Result<char, ParseCharError> {

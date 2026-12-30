@@ -4,6 +4,8 @@
 //! The strategy of conversion, after antt-judge's conv.rs. Two calls of one definition are first compared by their arguments (an
 //! attempt, whose no is never the answer); else the later definition is unfolded.
 use super::*;
+// (no work of this module is a walk: native::walked)
+use super::spend as tick;
 use crate::eval::principal_at;
 use store::{Memo, word};
 

@@ -11,6 +11,7 @@ that does not exist, a type that was set aside. The project in each test is made
 Run: python3 -m unittest discover -s tests -p 'test_try.py' -v
 """
 
+import argparse
 import hashlib
 import json
 import os
@@ -53,6 +54,8 @@ class FakeRattle:
         self.seconds.append(seconds)
         if command[1] == "--print":
             lines = ["unix", "debug_assertions", 'target_os="linux"', 'target_pointer_width="64"']
+            if "x86_64-windows" in command:
+                lines = ["windows", "debug_assertions", 'target_os="windows"', 'target_pointer_width="64"']
             for i, word in enumerate(command):
                 if word == "--feature":
                     lines.append('feature="%s"' % command[i + 1].partition("/")[2])
@@ -495,6 +498,27 @@ pub fn windows_only() -> u32 { 3 }
         self.assertEqual(data["functions"]["looked_at"], 2)
 
 
+class TargetDependencies(Base):
+    """A dependency under `[target.'cfg(..)'.dependencies]` is one only where the compiler's `cfg` for the target
+    says so. So the compiler has to be asked about that target."""
+
+    TABLES = ('[target.\'cfg(unix)\'.dependencies]\non_unix = { path = "on_unix" }\n'
+              '[target.\'cfg(target_os = "windows")\'.dependencies]\non_windows = { path = "on_windows" }\n')
+
+    def dependencies(self, windows):
+        folder = self.project({"src/lib.rs": CLEAN}, CARGO + self.TABLES)
+        compiler = cargo_rattle.Compiler(self.compiler / cargo_rattle.compiler_names()[0], self.compiler / "std")
+        compiler.target = "x86_64-windows" if windows else "x86_64-linux"
+        env = cargo_rattle._TryEnv(compiler, argparse.Namespace(), folder, folder)
+        package = cargo_rattle._try_open_package(folder, cargo_rattle.run_holds(env))
+        asked = [command for command, _ in self.fake.calls if command[1] == "--print"][-1]
+        return sorted(package.deps), "--target" in asked
+
+    def test_each_target_takes_its_own(self):
+        self.assertEqual(self.dependencies(windows=False), (["on_unix"], False))
+        self.assertEqual(self.dependencies(windows=True), (["on_windows"], True))
+
+
 class Walls(Base):
     def test_a_dependency_is_named_with_where_it_comes_from_and_what_to_do(self):
         cargo = CARGO + '[dependencies]\nserde = "1"\n'
@@ -688,6 +712,17 @@ class Layout(Base):
                                "src/a/deep.rs": "pub fn two() {}\n", "src/b.rs": "pub fn three() {}\n"})
         code, data, _ = self.try_(folder, json_out=True)
         self.assertEqual((data["files"]["read"], data["functions"]["looked_at"]), (4, 3))
+
+    def test_a_module_with_a_raw_name_is_followed_to_the_file_without_the_mark(self):
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "src"
+            (src / "loop").mkdir(parents=True)
+            (src / "lib.rs").write_text("mod r#match;\nmod r#loop { mod r#in; }\n", encoding="utf-8")
+            (src / "match.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+            (src / "loop" / "in.rs").write_text("pub fn g() {}\n", encoding="utf-8")
+            crate = cargo_rattle._TryCrate(folder, "src/lib.rs", set(), [])
+            self.assertEqual(sorted(crate.files), ["src/lib.rs", "src/loop/in.rs", "src/match.rs"])
+            self.assertEqual(crate.not_found, [])
 
     def test_a_module_with_no_file_is_set_aside_and_the_rest_is_still_tried(self):
         folder = self.project({"src/lib.rs": "mod missing;\nuse missing::Thing;\npub fn f() -> u32 { 1 }\n"})

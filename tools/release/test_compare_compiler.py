@@ -77,6 +77,55 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(compare_zip(archive, io.BytesIO(b"first\x00last")), (WINDOWS, None))
         self.assertEqual(compare_zip(archive, io.BytesIO(b"next")), (WINDOWS, 0))
 
+    def test_a_second_member_that_unpacks_over_the_compiler_is_refused(self):
+        folder = LINUX.split("/")[0]
+        for second in ("./" + LINUX, folder + "//rattle", folder + "/./rattle", folder + "/Rattle", folder + "/x/../rattle",
+                       folder + "\\rattle", LINUX + ".", "/" + LINUX, "RATTLE~1/rattle"):
+            with self.subTest(second=second), self.assertRaises(ValueError):
+                compare_tar(self.tar_archive([LINUX, second]), io.BytesIO(b"first\x00last"))
+        top = WINDOWS.split("/")[0]
+        for second in (top + "/Rattle.exe", "./" + WINDOWS, top + "//rattle.exe", WINDOWS + " ", WINDOWS + "::$DATA"):
+            with self.subTest(second=second), self.assertRaises(ValueError):
+                compare_zip(self.zip_archive([WINDOWS, second]), io.BytesIO(b"first\x00last"))
+
+    def test_links_stay_beside_their_file(self):
+        folder = LINUX.split("/")[0]
+
+        def linked(name, to, kind=tarfile.SYMTYPE, then=()):
+            archive = self.directory / "release.tar.gz"
+            with tarfile.open(archive, "w:gz") as package:
+                for member_name in [LINUX]:
+                    member = tarfile.TarInfo(member_name)
+                    member.size = 4
+                    package.addfile(member, io.BytesIO(b"bin\n"))
+                member = tarfile.TarInfo(name)
+                member.type, member.linkname = kind, to
+                package.addfile(member)
+                for member_name in then:
+                    member = tarfile.TarInfo(member_name)
+                    member.size = 1
+                    package.addfile(member, io.BytesIO(b"x"))
+            return compare_tar(archive, io.BytesIO(b"bin\n"))
+
+        self.assertEqual(linked(folder + "/std/core.rts", "core.rto"), (LINUX, None))
+        for name, to, kind, then in ((folder + "/d", "..", tarfile.SYMTYPE, ()), (folder + "/d", "../x", tarfile.SYMTYPE, ()),
+                                     (folder, "elsewhere", tarfile.SYMTYPE, ()), (folder + "/x", LINUX, tarfile.LNKTYPE, ()),
+                                     (folder + "/d", "std", tarfile.SYMTYPE, (folder + "/d/f",))):
+            with self.subTest(name=name, to=to), self.assertRaises(ValueError):
+                linked(name, to, kind, then)
+
+    def test_data_after_the_end_of_the_archive_is_refused(self):
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as package:
+            member = tarfile.TarInfo(LINUX)
+            member.size = 4
+            package.addfile(member, io.BytesIO(b"bin\n"))
+        archive = self.directory / "release.tar.xz"
+        with lzma.open(archive, "wb") as out:
+            out.write(raw.getvalue() + b"another archive")
+        with self.assertRaisesRegex(ValueError, "after its last member"):
+            compare_tar(archive, io.BytesIO(b"bin\n"))
+
     def test_rejects_missing_or_duplicate_members(self):
         for archive, compare, name in (
             (self.tar_archive, compare_tar, LINUX),

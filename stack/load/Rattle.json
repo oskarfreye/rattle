@@ -1,0 +1,21 @@
+{
+  "name": "load",
+  "version": "0.1.0",
+  "crates": {
+    "load": {"path": ".", "deps": ["std", "http", "server", "client"]}
+  },
+  "packages": {
+    "http": {"version": "0.1.0", "path": "../http"},
+    "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
+    "client": {"version": "0.1.0", "path": "../client"},
+    "http2": {"version": "0.1.0", "path": "../http2"},
+    "runtime": {"version": "0.1.0", "path": "../runtime"},
+    "ws": {"version": "0.1.0", "path": "../ws"},
+    "tls": {"version": "0.1.0", "path": "../tls"},
+    "x509": {"version": "0.1.0", "path": "../x509"},
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "compress": {"version": "0.2.0", "path": "../compress"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"}
+  }
+}

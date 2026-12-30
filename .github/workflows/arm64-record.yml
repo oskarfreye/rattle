@@ -1,0 +1,82 @@
+# The A64 model against recordings of a real processor (#136), for every form of the model, floating point and
+# vector forms included. test/hardware/record.c runs 2,000 cases of each form on the runner and writes what the
+# chip did; a64-compare asks the model about the same cases. Linux only: record.c needs the signal frame of AArch64
+# Linux. The Mac lane of arm64-oracle.yml (cpu.c, tag_probe.c) covers macos-15. Three wrong rules are planted in
+# turn, and each must make the comparison fail.
+name: arm64-record
+
+on:
+  pull_request:
+    paths: ["arm64-model/**", ".github/workflows/arm64-record.yml"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: arm64-record-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  record:
+    name: model against recordings (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Lean, checked by its sha256
+        env:
+          VERSION: 4.33.1
+          SHA256: f7353a8b2a8741c84558523e450556f9a1c45e3cafcf54399ce68c6a24c55f07
+        run: |
+          want=$(cat arm64-model/lean-toolchain)
+          if [ "$want" != "leanprover/lean4:v$VERSION" ]; then
+            echo "::error::arm64-model asks for '$want', this step installs v$VERSION: change both, with the new sha256"
+            exit 1
+          fi
+          f="lean-$VERSION-linux_aarch64.tar.zst"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/leanprover/lean4/releases/download/v$VERSION/$f"
+          echo "$SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/lean"
+          zstd -dc "$RUNNER_TEMP/$f" | tar -x -C "$RUNNER_TEMP/lean" --strip-components=1
+          rm "$RUNNER_TEMP/$f"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+      - name: Build the model, the replay and the comparison
+        working-directory: arm64-model
+        run: lake build A64 A64Test a64-compare
+      - name: Record the 35 cases of cases.tsv again (they must match the file)
+        working-directory: arm64-model
+        run: sh ./test/hardware/record.sh
+      - name: Record 2,000 cases of every form
+        working-directory: arm64-model
+        run: |
+          python3 -I -B test/hardware/inputs.py 2000 > "$RUNNER_TEMP/inputs"
+          cc -O2 -static -fno-stack-protector -Wall -Wextra -o "$RUNNER_TEMP/record" test/hardware/record.c
+          "$RUNNER_TEMP/record" "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/records"
+          wc -l "$RUNNER_TEMP/records"
+      - name: Compare every form with the recordings
+        working-directory: arm64-model
+        run: .lake/build/bin/a64-compare "$RUNNER_TEMP/records"
+      - name: Plant three wrong rules, each must be found
+        working-directory: arm64-model
+        run: |
+          set -u
+          cp A64/Exec.lean "$RUNNER_TEMP/Exec.lean.orig"
+          plant() {
+            name=$1; expr=$2
+            cp "$RUNNER_TEMP/Exec.lean.orig" A64/Exec.lean
+            sed -i "$expr" A64/Exec.lean
+            if cmp -s A64/Exec.lean "$RUNNER_TEMP/Exec.lean.orig"; then echo "::error::plant '$name' changed nothing"; exit 1; fi
+            lake build a64-compare >/dev/null 2>&1 || { echo "::error::plant '$name' does not build"; exit 1; }
+            if .lake/build/bin/a64-compare "$RUNNER_TEMP/records" >"$RUNNER_TEMP/plant.out" 2>&1; then
+              echo "::error::the comparison did not find the planted bug '$name'"; exit 1
+            fi
+            echo "found '$name':"; grep DIFFERS "$RUNNER_TEMP/plant.out" | head -3
+          }
+          plant 'flag: carry in dropped from the carry flag' 's/c := a.toNat + b.toNat + cin ≥ 2 ^ 64/c := a.toNat + b.toNat ≥ 2 ^ 64/'
+          plant 'upper half of a 32-bit result' 's/((w.rotateRight ((readReg s rm).toNat % 32)).setWidth 64)/((w.rotateRight ((readReg s rm).toNat % 32)).signExtend 64)/'
+          plant 'SP read where XZR belongs' 's/| .orrReg rd rn rm amt => writeReg (nextPc s) rd (readReg s rn/| .orrReg rd rn rm amt => writeReg (nextPc s) rd (readRegSP s rn/'
+          cp "$RUNNER_TEMP/Exec.lean.orig" A64/Exec.lean

@@ -1,0 +1,22 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: the run is never set back when the value changes.
+#[total]
+pub fn longest_run(values: &[u32]) -> usize
+    ensures { result ≡ specs.longest values.now }
+{
+    let mut best = 0;
+    let mut run = 0;
+    let mut last = None;
+    for &value in values {
+        if last == Some(value) || last.is_none() {
+            run += 1;
+        }
+        if run > best {
+            best = run;
+        }
+        last = Some(value);
+    }
+    best
+}

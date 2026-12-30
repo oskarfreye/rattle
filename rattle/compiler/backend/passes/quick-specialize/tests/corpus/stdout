@@ -22,6 +22,7 @@ usual build: direct at least 140: true
 usual build: bytes at least 20000: true
 usual build: bytes at most 48200: true
 usual build: framed at most 18: true
+usual build: framed at least 8: true
 usual build: calls at most 640: true
 usual build: table calls at most 9: true
 fuel 6: built 5

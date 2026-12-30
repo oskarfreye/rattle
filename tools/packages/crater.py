@@ -39,6 +39,7 @@ Standard library only; Python 3.9 or newer.
 import argparse
 import collections
 import concurrent.futures
+import errno
 import hashlib
 import json
 import os
@@ -47,6 +48,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
@@ -182,16 +184,31 @@ def newest(records):
     return best
 
 
+class _Hops(urllib.request.HTTPRedirectHandler):
+    """Asks the client's rule about every address that an answer sends it on to, before it connects."""
+
+    def __init__(self):
+        self.allowed = None
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        downgrade = req.full_url.startswith("https:") and not newurl.startswith("https:")
+        if downgrade or (self.allowed and not self.allowed(newurl)):
+            raise ValueError("redirected to an address that is not allowed: %r" % newurl[:200])
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class Client:
     """One connection at a time, a pause between requests, a name for itself, a limit of bytes, a few tries."""
 
     def __init__(self, pause=1.0, tries=3, timeout=60, opener=None):
         self.pause, self.tries, self.timeout = pause, tries, timeout
         self.last = 0.0
-        self.opener = opener or urllib.request.build_opener()
+        self.hops = _Hops()
+        self.opener = opener or urllib.request.build_opener(self.hops)
         self.requests = 0
 
-    def get(self, url, limit=MOST_BYTES):
+    def get(self, url, limit=MOST_BYTES, allowed=None):
+        self.hops.allowed = allowed
         for attempt in range(self.tries):
             wait = self.last + self.pause - time.monotonic()
             if wait > 0:
@@ -284,7 +301,8 @@ class Source:
             entry["error"] = "address on a host that the index does not list"
         elif not (path.exists() and sha256_of(path) == entry["sha256"]):
             try:
-                path.write_bytes(self.client.get(entry["url"], min(MOST_BYTES, (entry["size"] or MOST_BYTES) + 1)))
+                path.write_bytes(self.client.get(entry["url"], min(MOST_BYTES, (entry["size"] or MOST_BYTES) + 1),
+                                                 allowed=lambda to: host_allowed(to, self.host, self.hosts)))
             except (urllib.error.URLError, ValueError, OSError) as e:
                 entry["error"] = "archive: %s" % e
         return entry
@@ -358,16 +376,26 @@ def split_docker(text):
     return words
 
 
+def fill_volume(docker, image, mount, folder, names):
+    """Unpacks NAMES of FOLDER in the volume of MOUNT (`volume:/place`), through a pipe: no host path is mounted, and nothing is
+    held in memory. Python writes the stream and not the system's `tar`: the one of a Mac adds a `._` entry with a file's attributes."""
+    command = docker + ["run", "-i", "--rm", "-v", mount, "--entrypoint", "tar", image, "xf", "-", "-C", mount.split(":")[1]]
+    try:
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as unpack:
+            with tarfile.open(fileobj=unpack.stdin, mode="w|", format=tarfile.GNU_FORMAT) as tar:
+                for name in names:
+                    tar.add(Path(folder, name), arcname=name)
+    except OSError as e:  # it ended before it had read all (Windows says EINVAL), and its exit status is the better answer
+        if e.errno not in (errno.EPIPE, errno.EINVAL) or unpack.returncode == 0:
+            raise
+    if unpack.returncode != 0:
+        raise subprocess.CalledProcessError(unpack.returncode, command)
+
+
 def load_volume(docker, image, volume, folder, top):
-    """Puts the folder `top` of `folder` into a new Docker volume, through a pipe (no host path is mounted, and the package,
-    which is a few GB, is never held in memory)."""
+    """Puts the folder `top` of `folder`, a package of a few GB, into a new Docker volume."""
     subprocess.run(docker + ["volume", "create", volume], check=True, stdout=subprocess.DEVNULL)
-    with subprocess.Popen(["tar", "cf", "-", "-C", str(folder), top], stdout=subprocess.PIPE) as tar:
-        subprocess.run(docker + ["run", "-i", "--rm", "-v", volume + ":/p", "--entrypoint", "tar", image, "xf", "-", "-C", "/p"],
-                       stdin=tar.stdout, check=True, stdout=subprocess.DEVNULL)
-        tar.stdout.close()
-        if tar.wait() != 0:
-            raise subprocess.CalledProcessError(tar.returncode, "tar")
+    fill_volume(docker, image, volume + ":/p", folder, [top])
 
 
 def parse_output(text, marker):
@@ -539,13 +567,35 @@ def load_jsonl(path):
         return [json.loads(line) for line in f if line.strip()]
 
 
+def index_rows(rows, expected=None):
+    """One result per name. Never let the order of the shards decide which result counts."""
+    by_name, bad = {}, set()
+    for row in rows:
+        name = row["name"]
+        if name in by_name or (expected is not None and expected.get(name) != row["version"]):
+            bad.add(name)
+        by_name[name] = row
+    for name in bad:
+        del by_name[name]
+    return by_name, sorted(bad)
+
+
+def unique_rows(rows, expected=None):
+    found, bad = index_rows(rows, expected)
+    if bad:
+        raise SystemExit("duplicate results or an unexpected package version: " + ", ".join(map(clean, bad[:50])))
+    return found
+
+
 def run(args):
     docker = split_docker(args.docker)
     manifest = load_jsonl(args.manifest)
     entries = select(manifest, args.only, args.sample, args.seed, parse_shard(args.shard) if args.shard else None)
-    done = {r["name"] for r in load_jsonl(args.out)} if args.resume and Path(args.out).exists() else set()
-    entries = [e for e in entries if e["name"] not in done]
-    if not entries:  # fewer packages than parts, as in a try with a few names: nothing to run, and tar makes no empty archive
+    if args.resume and Path(args.out).exists():
+        expected = {e["name"]: e["vers"] for e in select(manifest)}
+        done = unique_rows(load_jsonl(args.out), expected)
+        entries = [e for e in entries if e["name"] not in done]
+    if not entries:  # fewer packages than parts, as in a try with a few names: nothing to run
         Path(args.out).touch()
         print("running 0 of %d packages" % len(select(manifest)), flush=True)
         return 0
@@ -554,9 +604,7 @@ def run(args):
     args.archives_volume = "crater-archives-" + uuid.uuid4().hex[:8]
     subprocess.run(docker + ["volume", "create", args.archives_volume], check=True, stdout=subprocess.DEVNULL)
     try:
-        tar = subprocess.run(["tar", "cf", "-", "-C", args.archives, *needed], check=True, stdout=subprocess.PIPE).stdout
-        subprocess.run(docker + ["run", "-i", "--rm", "-v", args.archives_volume + ":/a", "--entrypoint", "tar", args.image, "xf", "-", "-C", "/a"],
-                       input=tar, check=True, stdout=subprocess.DEVNULL)
+        fill_volume(docker, args.image, args.archives_volume + ":/a", args.archives, needed)
         print("running %d of %d packages (%s), %d at once, %s CPUs and %s each" % (
             len(entries), len(select(manifest)),
             "sample of %d, seed %d" % (args.sample, args.seed) if args.sample else "all", args.jobs, args.cpus, args.memory), flush=True)
@@ -592,14 +640,16 @@ def causes(rows):
 
 
 def differences(a, b):
-    """Packages in both whose verdict of any step differs, and those only in one."""
-    a, b = {r["name"]: r for r in a}, {r["name"]: r for r in b}
-    diff = []
+    """Keep changes of verdict on the same version apart from changes of version and names only in one run."""
+    a, b = unique_rows(a), unique_rows(b)
+    diff, versions = [], []
     for name in sorted(set(a) & set(b)):
         x, y = a[name], b[name]
-        if x.get("summary") != y.get("summary") or x["verdict"] != y["verdict"]:
+        if x["version"] != y["version"]:
+            versions.append((name, x, y))
+        elif x.get("summary") != y.get("summary") or x["verdict"] != y["verdict"]:
             diff.append((name, x.get("summary", x["verdict"]), y.get("summary", y["verdict"]), x.get("cause", ""), y.get("cause", "")))
-    return diff, sorted(set(a) - set(b)), sorted(set(b) - set(a))
+    return diff, versions, sorted(set(a) - set(b)), sorted(set(b) - set(a))
 
 
 def seconds(rows, step):
@@ -622,10 +672,14 @@ def report(a, b=None, names=("A", "B")):
         lines += ["", "Causes of refusals, %s:" % n, ""]
         lines += ["- %d x `%s` (%s)" % (len(v), clean(k), ", ".join(v[:3])) for k, v in causes(r)] or ["- none"]
     if b is not None:
-        diff, only_a, only_b = differences(a, b)
+        diff, versions, only_a, only_b = differences(a, b)
         lines += ["", "Differences (%d): name, %s, %s, causes" % (len(diff), names[0], names[1]), ""]
         lines += ["- `%s`: %s -> %s %s" % (n, clean(x), clean(y), ("(%s | %s)" % (clean(cx), clean(cy))) if cx or cy else "")
                   for n, x, y, cx, cy in diff] or ["- none"]
+        if versions:
+            lines += ["", f"Different package versions ({len(versions)}), not compared: name, {names[0]}, {names[1]}", ""]
+            lines += [f"- `{clean(n)}`: {clean(x['version'])} ({clean(x['verdict'])}), {clean(y['version'])} ({clean(y['verdict'])})"
+                      for n, x, y in versions]
         if only_a or only_b:
             lines += ["", "Only in %s: %s. Only in %s: %s." % (names[0], ", ".join(only_a) or "-", names[1], ", ".join(only_b) or "-")]
     return "\n".join(lines) + "\n"
@@ -658,7 +712,7 @@ def main(argv=None):
     r.add_argument("--seed", type=int, default=1)
     r.add_argument("--only", nargs="*")
     r.add_argument("--shard", metavar="I/N", help="only the I-th of N equal parts of the packages (I from 0)")
-    r.add_argument("--resume", action="store_true")
+    r.add_argument("--resume", action="store_true", help="reuse rows from this manifest; use a new --out if a version changed")
     v = sub.add_parser("volume", help="put the compiler package into a Docker volume")
     v.add_argument("--docker", default="docker")
     v.add_argument("--image", default="python:3.12-slim")

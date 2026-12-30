@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// How many pages a list needs.
+///
+/// The contract in words: the caller gives at least one item per page. The pages hold all items, and one page less would not.
+#[total]
+pub fn page_count(items: u32, per_page: u32) -> u32
+    requires { 0 < per_page }
+    ensures enough { items ≤ result * per_page }
+    ensures no_spare { result * per_page < items + per_page }
+{
+    let full = items / per_page;
+    if items % per_page == 0 {
+        full
+    } else {
+        full + 1
+    }
+}

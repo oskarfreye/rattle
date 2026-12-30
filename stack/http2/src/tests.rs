@@ -883,6 +883,38 @@ fn a_get_request_gets_its_response_over_one_connection() {
 }
 
 #[test]
+fn complete_frames_and_an_unfinished_tail_survive_every_read_size() {
+    let mut bytes = start(vec![]);
+    bytes.extend(enc(&[open_post(&mut Client::new(), 1), Frame::Data {
+        stream: 1, data: b"body".to_vec(), end_stream: false,
+    }]));
+    // This short PRIORITY resets only stream 1. The PING behind it still needs its answer.
+    bytes.extend(raw(4, 0x2, 0, 1, &[0; 4]));
+    bytes.extend(enc(&[Frame::Ping { ack: false, data: *b"abcdefgh" }]));
+    let code = ErrorCode::FRAME_SIZE_ERROR;
+    let expected = vec![
+        Event::Request { stream: 1, headers: heads(&[(":method", "POST"), (":path", "/")]), end_stream: false },
+        Event::Data { stream: 1, data: b"body".to_vec(), end_stream: false },
+        Event::Reset { stream: 1, code },
+    ];
+    let answers = enc(&[
+        Frame::Settings { ack: true, params: vec![] },
+        Frame::RstStream { stream: 1, code },
+        Frame::Ping { ack: true, data: *b"abcdefgh" },
+    ]);
+    for size in 1..=bytes.len() {
+        let mut conn = Connection::new(Config::default()).unwrap();
+        conn.take_output();
+        let mut events = Vec::new();
+        for piece in bytes.chunks(size) {
+            events.extend(conn.recv(piece));
+        }
+        assert_eq!(events, expected, "read size {size}");
+        assert_eq!(conn.take_output(), answers, "read size {size}");
+    }
+}
+
+#[test]
 fn a_bad_preface_or_a_first_frame_that_is_not_settings_ends_the_connection() {
     let mut conn = Connection::new(Config::default()).unwrap();
     conn.take_output();
@@ -936,7 +968,7 @@ fn a_header_block_spans_continuations_and_nothing_may_interleave() {
         assert_eq!(conn.recv(&enc(&split(middle))), vec![]);
         assert_eq!(frames_of(&conn.take_output()), vec![goaway(ErrorCode::PROTOCOL_ERROR, 0)]);
     }
-    // Nor may a frame that can't be parsed: a PRIORITY of four bytes, which alone would end only its stream.
+    // Nor may a frame that can't be parsed: a PRIORITY of four bytes, a stream error where no block is open.
     let mut conn = ready(Config::default(), vec![]);
     let mut bytes = enc(&split(Frame::Ping { ack: false, data: [0; 8] })[..1]);
     bytes.extend([0, 0, 4, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0]);
@@ -1032,12 +1064,14 @@ fn a_broken_header_block_ends_the_connection_with_compression_error() {
     assert!(conn.is_closed());
     assert_eq!(frames_of(&conn.take_output()), vec![goaway(ErrorCode::COMPRESSION_ERROR, 1)]);
     // A HEADERS frame that depends on itself is a stream error, but its block
-    // is never read, so the whole connection ends.
+    // is never read, so the whole connection ends, also on an open stream.
     let mut conn = ready(Config::default(), vec![]);
+    conn.recv(&enc(&[get(3)]));
     conn.recv(&raw(5, 0x1, 0x20 | 0x4 | 0x1, 3, &[0, 0, 0, 3, 0]));
-    assert_eq!(frames_of(&conn.take_output()), vec![goaway(ErrorCode::PROTOCOL_ERROR, 0)]);
+    assert_eq!(frames_of(&conn.take_output()), vec![goaway(ErrorCode::PROTOCOL_ERROR, 3)]);
     // Other stream errors cost only their stream.
     let mut conn = ready(Config::default(), vec![]);
+    conn.recv(&enc(&[get(3)]));
     let events = conn.recv(&[raw(4, 0x2, 0, 3, &[0; 4]), enc(&[get(5)])].concat());
     assert_eq!(events[0], Event::Reset { stream: 3, code: ErrorCode::FRAME_SIZE_ERROR });
     assert!(matches!(events[1], Event::Request { stream: 5, .. }));
@@ -1176,4 +1210,320 @@ fn responses_fit_the_clients_frame_size_and_windows() {
     assert_eq!(conn.state(1), State::Closed);
     conn.go_away();
     assert_eq!(frames_of(&conn.take_output()), vec![goaway(ErrorCode::NO_ERROR, 1)]);
+}
+
+/// The Huffman decoder as it was in meaning, and in nothing else: one bit at a time against the codes of RFC 7541
+/// Appendix B, with no table and no tree of the crate's own.
+fn huffman_reference(input: &[u8]) -> Result<Vec<u8>, Error> {
+    use std::collections::HashMap;
+    let codes: HashMap<(u32, u8), usize> = CODES.iter().enumerate().map(|(sym, &(code, len))| ((code, len), sym)).collect();
+    let mut out = Vec::new();
+    let (mut code, mut len) = (0u32, 0u8);
+    for &byte in input {
+        for shift in (0..8).rev() {
+            code = code << 1 | u32::from(byte >> shift & 1);
+            len += 1;
+            if let Some(&sym) = codes.get(&(code, len)) {
+                if sym == 256 {
+                    return Err(Error::HuffmanEos);
+                }
+                out.push(sym as u8);
+                (code, len) = (0, 0);
+            }
+        }
+    }
+    // What is left is padding: at most 7 bits, all ones (section 5.2).
+    if len > 7 || code != (1 << len) - 1 {
+        return Err(Error::InvalidHuffmanPadding);
+    }
+    Ok(out)
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+#[test]
+fn the_table_decoder_says_what_the_bit_by_bit_decoder_says_on_every_short_input() {
+    // Every input of one byte and of two, and a spread of three.
+    for a in 0..=255u8 {
+        assert_eq!(huffman::decode(&[a]), huffman_reference(&[a]), "{a:02x}");
+        for b in 0..=255u8 {
+            assert_eq!(huffman::decode(&[a, b]), huffman_reference(&[a, b]), "{a:02x} {b:02x}");
+        }
+    }
+    for a in (0..=255u8).step_by(5) {
+        for b in (0..=255u8).step_by(3) {
+            for c in 0..=255u8 {
+                assert_eq!(huffman::decode(&[a, b, c]), huffman_reference(&[a, b, c]), "{a:02x} {b:02x} {c:02x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_table_decoder_says_what_the_bit_by_bit_decoder_says_on_random_and_broken_input() {
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let (mut good, mut padding, mut eos) = (0, 0, 0);
+    for case in 0..100_000 {
+        let input: Vec<u8> = match case % 4 {
+            // Bytes that favour ones: long runs of them are padding or the EOS code.
+            0 => (0..random.below(40)).map(|_| [0xff, 0xff, 0xfe, 0xfc, 0xf8, 0x80, 0x00, random.below(256) as u8][random.below(8) as usize]).collect(),
+            // Plain noise, long and short.
+            1 => (0..random.below(70)).map(|_| random.below(256) as u8).collect(),
+            // What an encoder writes, broken at the end or in the middle.
+            _ => {
+                let text: Vec<u8> = (0..random.below(50)).map(|_| if random.below(3) == 0 { random.below(256) as u8 } else { 32 + random.below(95) as u8 }).collect();
+                let mut out = Vec::new();
+                huffman::encode(&text, &mut out);
+                match random.below(6) {
+                    0 => {}
+                    1 => out.push(0xff),
+                    2 => out.extend([0xff; 4]),
+                    3 => {
+                        if let Some(last) = out.last_mut() {
+                            *last &= !(1 << random.below(8));
+                        }
+                    }
+                    4 => {
+                        if !out.is_empty() {
+                            let at = random.below(out.len() as u64) as usize;
+                            out[at] ^= 1 << random.below(8);
+                        }
+                    }
+                    _ => out.truncate(random.below(out.len() as u64 + 1) as usize),
+                }
+                out
+            }
+        };
+        let result = huffman::decode(&input);
+        assert_eq!(result, huffman_reference(&input), "{input:02x?}");
+        match result {
+            Ok(_) => good += 1,
+            Err(Error::InvalidHuffmanPadding) => padding += 1,
+            Err(_) => eos += 1,
+        }
+    }
+    assert!(good > 5_000 && padding > 5_000 && eos > 500, "{good} decoded, {padding} bad padding, {eos} EOS");
+}
+
+#[test]
+fn every_padding_that_rfc_7541_forbids_is_refused_and_each_that_it_allows_is_not() {
+    let mut random = Random(77);
+    for _ in 0..2_000 {
+        let text: Vec<u8> = (0..1 + random.below(30)).map(|_| random.below(256) as u8).collect();
+        let mut whole = Vec::new();
+        huffman::encode(&text, &mut whole);
+        assert_eq!(huffman::decode(&whole).unwrap(), text);
+        // A byte of ones more is a padding of over seven bits.
+        let mut more = whole.clone();
+        more.push(0xff);
+        assert_eq!(huffman::decode(&more), Err(Error::InvalidHuffmanPadding), "a byte of padding more");
+        // Padding of 1 to 7 bits that has a zero in it, wherever.
+        let used: usize = text.iter().map(|&b| usize::from(CODES[usize::from(b)].1)).sum();
+        let pad = (8 - used % 8) % 8;
+        for zero in 0..pad {
+            let mut bad = whole.clone();
+            *bad.last_mut().unwrap() &= !(1 << zero);
+            // Refused, unless the changed bits make a code of their own: then that is one symbol more.
+            match huffman::decode(&bad) {
+                Err(error) => assert_eq!(error, Error::InvalidHuffmanPadding, "padding of {pad} bits with a zero at {zero}"),
+                Ok(longer) => assert!(longer.len() > text.len() && longer.starts_with(&text), "padding of {pad} bits with a zero at {zero}"),
+            }
+            assert_eq!(huffman::decode(&bad), huffman_reference(&bad));
+        }
+        // The EOS code, after the text and before it.
+        let mut eos = whole.clone();
+        eos.extend([0xff, 0xff, 0xff, 0xff]);
+        assert_eq!(huffman::decode(&eos), huffman_reference(&eos));
+        assert!(huffman::decode(&eos).is_err());
+        let mut inside = vec![0xff, 0xff, 0xff, 0xfc];
+        inside.extend(&whole);
+        assert_eq!(huffman::decode(&inside), Err(Error::HuffmanEos));
+    }
+}
+
+#[test]
+fn a_stream_error_on_an_idle_stream_ends_the_connection_without_a_reset() {
+    // RFC 9113 section 6.4: RST_STREAM is never sent for an idle stream.
+    // A PRIORITY of four bytes, one that depends on itself, and a WINDOW_UPDATE of zero.
+    for (bad, code) in [
+        (raw(4, 0x2, 0, 3, &[0; 4]), ErrorCode::FRAME_SIZE_ERROR),
+        (raw(5, 0x2, 0, 3, &[0, 0, 0, 3, 0]), ErrorCode::PROTOCOL_ERROR),
+        (raw(4, 0x8, 0, 3, &[0; 4]), ErrorCode::PROTOCOL_ERROR),
+    ] {
+        let mut conn = ready(Config::default(), vec![]);
+        assert_eq!(conn.recv(&bad), vec![]);
+        assert_eq!(frames_of(&conn.take_output()), vec![goaway(code, 0)]);
+    }
+    // On a stream that was opened, the same frame still ends only that stream.
+    let mut conn = ready(Config::default(), vec![]);
+    conn.recv(&enc(&[get(3)]));
+    let code = ErrorCode::FRAME_SIZE_ERROR;
+    assert_eq!(conn.recv(&raw(4, 0x2, 0, 3, &[0; 4])), vec![Event::Reset { stream: 3, code }]);
+    assert_eq!(frames_of(&conn.take_output()), vec![Frame::RstStream { stream: 3, code }]);
+    assert!(!conn.is_closed());
+}
+
+#[test]
+fn requests_reset_in_one_call_do_not_pile_up_their_header_lists() {
+    use crate::conn::MAX_RESET_HEADERS;
+    let size = |events: &[Event]| -> usize {
+        let lists = events.iter().filter_map(|e| match e {
+            Event::Request { headers, .. } | Event::Trailers { headers, .. } => Some(headers),
+            _ => None,
+        });
+        lists.flatten().map(|h| h.name.len() + h.value.len() + 32).sum()
+    };
+    let mut client = Client::new();
+    let mut conn = ready(Config { max_concurrent_streams: 4, ..Config::default() }, vec![]);
+    let big = "v".repeat(3000);
+    let mut list = vec![(":method", "POST"), (":path", "/")];
+    list.extend([("x-big", big.as_str()); 20]);
+    let head = |client: &mut Client, stream| {
+        let block = client.block(&list);
+        Frame::Headers { stream, end_stream: false, end_headers: true, priority: None, block }
+    };
+    // Seen by the caller in an earlier call: its reset is told whatever this call holds.
+    conn.recv(&enc(&[head(&mut client, 1)]));
+    conn.take_output();
+    let mut bytes = Vec::new();
+    for i in 1..=200_u32 {
+        let stream = 2 * i + 1;
+        bytes.extend(enc(&[head(&mut client, stream), Frame::Data { stream, end_stream: false, data: vec![7; 100] }]));
+        // A reset by the client, and one by the server for the client's WINDOW_UPDATE of 0.
+        if i % 2 == 0 {
+            bytes.extend(enc(&[Frame::RstStream { stream, code: ErrorCode::CANCEL }]));
+        } else {
+            bytes.extend(raw(4, 0x8, 0, stream, &[0; 4]));
+        }
+    }
+    bytes.extend(enc(&[Frame::RstStream { stream: 1, code: ErrorCode::CANCEL }, head(&mut client, 403)]));
+    let events = conn.recv(&bytes);
+    assert!(!conn.is_closed());
+    let one = 21 * 3100;
+    assert!(size(&events) <= MAX_RESET_HEADERS + 2 * one, "{} octets of headers", size(&events));
+    assert!(events.contains(&Event::Reset { stream: 1, code: ErrorCode::CANCEL }));
+    // The request after them all arrives whole: the tables are in step.
+    assert!(matches!(events.last(), Some(Event::Request { stream: 403, headers, .. }) if headers.len() == 22));
+    // Nothing is told of a stream that was left out, and its body's room is given back.
+    assert!(!events.iter().any(|e| matches!(e, Event::Reset { stream: 401, .. } | Event::Data { stream: 401, .. })));
+    let returned: u32 = frames_of(&conn.take_output()).iter().map(|f| match f {
+        Frame::WindowUpdate { stream: 0, increment } => *increment,
+        _ => 0,
+    }).sum();
+    let handed_on: usize = events.iter().map(|e| match e { Event::Data { data, .. } => data.len(), _ => 0 }).sum();
+    assert_eq!(returned as usize + handed_on, 200 * 100);
+}
+
+#[test]
+fn a_request_is_not_left_out_after_its_reset_was_told() {
+    let mut client = Client::new();
+    let mut conn = ready(Config::default(), vec![]);
+    let big = "v".repeat(3000);
+    let mut list = vec![(":method", "POST"), (":path", "/")];
+    list.extend([("x-big", big.as_str()); 20]);
+    let head = |client: &mut Client, stream| {
+        let block = client.block(&list);
+        Frame::Headers { stream, end_stream: false, end_headers: true, priority: None, block }
+    };
+    // Reset while little is held: its request and the reset are both handed on.
+    let mut bytes = enc(&[head(&mut client, 1), Frame::RstStream { stream: 1, code: ErrorCode::CANCEL }]);
+    for i in 1..=20_u32 {
+        bytes.extend(enc(&[head(&mut client, 2 * i + 1)]));
+    }
+    // Now much is held, and a WINDOW_UPDATE of 0 makes the server reset the same stream again.
+    bytes.extend(raw(4, 0x8, 0, 1, &[0; 4]));
+    let events = conn.recv(&bytes);
+    assert!(!conn.is_closed());
+    assert!(matches!(events.first(), Some(Event::Request { stream: 1, .. })));
+    assert!(events.contains(&Event::Reset { stream: 1, code: ErrorCode::CANCEL }));
+}
+
+#[test]
+fn trailers_that_cross_a_reset_of_ours_are_ignored() {
+    // RFC 9113 section 5.1: what the client sent before it saw the RST_STREAM is no connection error.
+    let mut client = Client::new();
+    let mut conn = ready(Config::default(), vec![]);
+    let head = client.block(&[(":method", "POST"), (":path", "/")]);
+    conn.recv(&enc(&[Frame::Headers { stream: 1, end_stream: false, end_headers: true, priority: None, block: head }]));
+    conn.reset(1, ErrorCode::NO_ERROR);
+    conn.take_output();
+    let trailers = client.block(&[("x-sum", "kept-in-the-table")]);
+    let late = Frame::Headers { stream: 1, end_stream: true, end_headers: true, priority: None, block: trailers };
+    assert_eq!(conn.recv(&enc(&[late])), vec![]);
+    assert!(!conn.is_closed());
+    assert_eq!(frames_of(&conn.take_output()), vec![]);
+    // Their block was decoded all the same, so the header tables are in step.
+    let next = client.block(&[(":method", "GET"), (":path", "/"), ("x-sum", "kept-in-the-table")]);
+    let next = Frame::Headers { stream: 3, end_stream: true, end_headers: true, priority: None, block: next };
+    let want = heads(&[(":method", "GET"), (":path", "/"), ("x-sum", "kept-in-the-table")]);
+    assert_eq!(conn.recv(&enc(&[next])), vec![Event::Request { stream: 3, headers: want, end_stream: true }]);
+}
+
+/// A request whose body is still to come.
+fn open_post(client: &mut Client, stream: u32) -> Frame {
+    let block = client.block(&[(":method", "POST"), (":path", "/")]);
+    Frame::Headers { stream, end_stream: false, end_headers: true, priority: None, block }
+}
+
+fn trailers(client: &mut Client, stream: u32) -> Frame {
+    let block = client.block(&[("x-sum", "1")]);
+    Frame::Headers { stream, end_stream: true, end_headers: true, priority: None, block }
+}
+
+#[test]
+fn late_data_on_a_stream_we_reset_is_dropped_and_its_room_given_back() {
+    let mut client = Client::new();
+    let mut conn = ready(Config::default(), vec![]);
+    conn.recv(&enc(&[open_post(&mut client, 1), open_post(&mut client, 3)]));
+    conn.reset(1, ErrorCode::NO_ERROR);
+    conn.reset(3, ErrorCode::NO_ERROR);
+    conn.take_output();
+    // More frames of one stream than are remembered push no other stream out.
+    for _ in 0..200 {
+        assert_eq!(conn.recv(&enc(&[Frame::Data { stream: 1, end_stream: false, data: vec![7; 10] }])), vec![]);
+        assert_eq!(frames_of(&conn.take_output()), vec![Frame::WindowUpdate { stream: 0, increment: 10 }]);
+    }
+    assert_eq!(conn.recv(&enc(&[trailers(&mut client, 3)])), vec![]);
+    assert_eq!(conn.recv(&enc(&[Frame::Data { stream: 1, end_stream: true, data: vec![7] }])), vec![]);
+    assert!(!conn.is_closed());
+    conn.take_output();
+    // Its END_STREAM has come, so the stream is closed as any other.
+    conn.recv(&enc(&[trailers(&mut client, 1)]));
+    assert!(conn.is_closed());
+}
+
+#[test]
+fn headers_on_a_stream_that_had_ended_end_the_connection_even_after_late_data() {
+    let mut client = Client::new();
+    let mut conn = ready(Config::default(), vec![]);
+    conn.recv(&enc(&[open_post(&mut client, 1), trailers(&mut client, 1)]));
+    conn.send_headers(1, &heads(&[(":status", "200")]), true).unwrap();
+    conn.recv(&enc(&[Frame::Data { stream: 1, end_stream: false, data: vec![7] }]));
+    assert!(!conn.is_closed());
+    conn.recv(&enc(&[trailers(&mut client, 1)]));
+    assert!(conn.is_closed());
+}
+
+#[test]
+fn the_streams_we_reset_are_remembered_up_to_a_bound() {
+    for (late, closed) in [(1_u32, true), (3, false)] {
+        let mut client = Client::new();
+        let mut conn = ready(Config::default(), vec![]);
+        for i in 0..129_u32 {
+            let stream = 2 * i + 1;
+            conn.recv(&enc(&[open_post(&mut client, stream)]));
+            conn.reset(stream, ErrorCode::CANCEL);
+        }
+        conn.recv(&enc(&[trailers(&mut client, late)]));
+        assert_eq!(conn.is_closed(), closed, "stream {late}");
+    }
 }

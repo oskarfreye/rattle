@@ -373,45 +373,107 @@ pub fn read_terms(path: &Path) -> R<(Vec<Ask>, Vec<u8>)> {
     Ok((asks, bytes))
 }
 
+/// Owns the library copies until Agda has finished with them.
+pub struct CopyDirectory(PathBuf);
+
+impl CopyDirectory {
+    fn new(work: &Path) -> R<Self> {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut dir = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dir.mode(0o700);
+        }
+        remove_left_behind(work);
+        // The caller controls the work directory itself. Create directly inside it so
+        // no existing child is traversed or reused.
+        for n in 0..128 {
+            let path = work.join(format!("libraries-copied-{}-{n}", std::process::id()));
+            match dir.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("creating {}: {e}", path.display()).into()),
+            }
+        }
+        Err(format!("no free library copy directory under {}", work.display()).into())
+    }
+}
+
+/// Removes the copies of runs that were stopped before they could remove their own (Ctrl-C,
+/// kill), told by a process number that no process has any more. Where there is no /proc to ask,
+/// they stay.
+fn remove_left_behind(work: &Path) {
+    if !Path::new("/proc/self").exists() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(work) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let numbers = (name.to_str())
+            .and_then(|n| n.strip_prefix("libraries-copied-"))
+            .and_then(|n| n.split_once('-'));
+        if let Some((process, n)) = numbers
+            && process.parse::<u32>().is_ok()
+            && n.parse::<u32>().is_ok()
+            && !Path::new("/proc").join(process).exists()
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+impl Drop for CopyDirectory {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            eprintln!("agda2antt: cannot remove {}: {e}", self.0.display());
+        }
+    }
+}
+
+/// The directory of a library's .agda-lib file ('.' for a file named without one).
+fn source_dir(lib: &AgdaLib) -> &Path {
+    lib.file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 /// Copies each library's directory (the one that holds its .agda-lib file) under 'work', and
 /// returns the libraries read from the copies: Agda writes interface files beside the sources it
 /// checks, and the sampler must not write into a directory it was only given to read. (Agda
 /// trusts a copied interface file by the hash of the source stored in it, not by times.)
-pub fn copied_libraries(libraries: &[AgdaLib], work: &Path) -> R<Vec<AgdaLib>> {
-    fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-        fs::create_dir_all(to)?;
+pub fn copied_libraries(libraries: &[AgdaLib], work: &Path) -> R<(CopyDirectory, Vec<AgdaLib>)> {
+    // (`top`, the library's directory: a link that leads out of it would put a file that the
+    // library does not hold into the copy)
+    fn copy_dir(top: &Path, from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::create_dir(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
             let (src, dst) = (entry.path(), to.join(entry.file_name()));
-            if entry.file_type()?.is_dir() {
-                copy_dir(&src, &dst)?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                copy_dir(top, &src, &dst)?;
             } else {
+                if kind.is_symlink() && !src.canonicalize()?.starts_with(top) {
+                    return Err(std::io::Error::other(format!(
+                        "{} is a link that leads outside the library's directory",
+                        src.display()
+                    )));
+                }
                 fs::copy(&src, &dst)?;
             }
         }
         Ok(())
     }
-    // (every library is looked at before any is copied: making a copy begins by removing what
-    // stands in its place)
+    let work_path = work.canonicalize()?;
     for lib in libraries {
-        let dir = lib.file.parent().unwrap_or(Path::new("."));
-        // (a copy of an earlier run given as the library: making the copy begins by removing it)
-        if let (Ok(d), Ok(c)) = (
-            dir.canonicalize(),
-            work.join("libraries-copied").canonicalize(),
-        ) && d.starts_with(&c)
-        {
-            return Err(format!(
-                "--library {} is itself a copy that 'sample' made under --work {}: give the library it was copied from",
-                lib.file.display(),
-                work.display()
-            )
-            .into());
-        }
+        let dir = source_dir(lib);
         // (the copy would copy itself)
-        if let (Ok(d), Ok(w)) = (dir.canonicalize(), work.canonicalize())
-            && w.starts_with(&d)
-        {
+        if work_path.starts_with(dir.canonicalize()?) {
             return Err(format!(
                 "--work {} lies inside the library's directory {}: give a work directory outside it",
                 work.display(),
@@ -420,9 +482,10 @@ pub fn copied_libraries(libraries: &[AgdaLib], work: &Path) -> R<Vec<AgdaLib>> {
             .into());
         }
     }
+    let copies = CopyDirectory::new(work)?;
     let mut out = Vec::new();
     for (k, lib) in libraries.iter().enumerate() {
-        let dir = lib.file.parent().unwrap_or(Path::new("."));
+        let dir = source_dir(lib);
         // (the library's name is whatever its file says: only its plain characters go into a path)
         let plain: String = lib
             .name
@@ -435,14 +498,31 @@ pub fn copied_libraries(libraries: &[AgdaLib], work: &Path) -> R<Vec<AgdaLib>> {
                 }
             })
             .collect();
-        let to = work.join("libraries-copied").join(format!("{k}-{plain}"));
-        let _ = fs::remove_dir_all(&to);
-        copy_dir(dir, &to)
+        let to = copies.0.join(format!("{k}-{plain}"));
+        dir.canonicalize()
+            .and_then(|top| copy_dir(&top, dir, &to))
             .map_err(|e| format!("copying {} to {}: {e}", dir.display(), to.display()))?;
         let file = to.join(lib.file.file_name().unwrap_or_default());
-        out.push(AgdaLib::read(&file)?);
+        let copy = AgdaLib::read(&file)?;
+        // Agda writes interface files beside what it reads: every include must be in the copy
+        let top = to.canonicalize()?;
+        for include in &copy.include {
+            match include.canonicalize() {
+                Ok(at) if !at.starts_with(&top) => {
+                    return Err(format!(
+                        "--library {} includes {}, outside its own directory: 'sample' cannot copy it, and Agda would write beside its sources",
+                        lib.file.display(),
+                        at.display()
+                    )
+                    .into());
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        out.push(copy);
     }
-    Ok(out)
+    Ok((copies, out))
 }
 
 /// The first 16 hexadecimal digits of a SHA-256.
@@ -703,6 +783,96 @@ mod tests {
     use super::*;
 
     #[test]
+    fn library_copies_use_fresh_directories() {
+        let scratch = CopyDirectory::new(&std::env::temp_dir()).unwrap();
+        let source = scratch.0.join("source");
+        let work = scratch.0.join("work");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        let file = source.join("test.agda-lib");
+        fs::write(&file, "name: test\ninclude: nested\n").unwrap();
+        fs::write(source.join("nested/M.agda"), "module M where\n").unwrap();
+        let old = work.join("libraries-copied/0-test");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("keep"), "previous run").unwrap();
+        let occupied = work.join(format!("libraries-copied-{}-0", std::process::id()));
+        fs::write(&occupied, "occupied").unwrap();
+
+        let lib = AgdaLib::read(&file).unwrap();
+        let (first, a) = copied_libraries(std::slice::from_ref(&lib), &work).unwrap();
+        let (second, b) = copied_libraries(&[lib], &work).unwrap();
+        assert_ne!(a[0].file, b[0].file);
+        assert_eq!(
+            fs::read_to_string(a[0].include[0].join("M.agda")).unwrap(),
+            "module M where\n"
+        );
+        assert_eq!(
+            fs::read_to_string(old.join("keep")).unwrap(),
+            "previous run"
+        );
+        assert_eq!(fs::read_to_string(occupied).unwrap(), "occupied");
+        drop(first);
+        assert!(!a[0].file.exists());
+        assert!(b[0].file.is_file());
+        drop(second);
+        assert!(!b[0].file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_library_copy_holds_the_library_s_own_files_only() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::files::fresh_dir("agda2antt-sample-links");
+        let (source, work) = (dir.join("source"), dir.join("work"));
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(dir.join("outside")).unwrap();
+        fs::write(dir.join("outside/secret"), "secret").unwrap();
+        let file = source.join("test.agda-lib");
+        let copy = || {
+            let lib = AgdaLib::read(&file).unwrap();
+            copied_libraries(&[lib], &work).map(|_| ())
+        };
+        fs::write(&file, "name: test\ninclude: .\n").unwrap();
+        fs::write(source.join("M.agda"), "module M where\n").unwrap();
+        symlink("M.agda", source.join("Same.agda")).unwrap();
+        copy().unwrap();
+        symlink(dir.join("outside/secret"), source.join("N.agda")).unwrap();
+        let said = copy().unwrap_err().to_string();
+        assert!(said.contains("leads outside"), "{said}");
+        fs::remove_file(source.join("N.agda")).unwrap();
+        for include in [dir.join("outside").display().to_string(), "../../..".into()] {
+            fs::write(&file, format!("name: test\ninclude: {include}\n")).unwrap();
+            let said = copy().unwrap_err().to_string();
+            assert!(said.contains("outside its own directory"), "{said}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_library_named_without_a_directory_is_in_the_current_one() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let file = fixture.join("fixtures/modules/agda/modules.agda-lib");
+        let mut lib = AgdaLib::read(&file).unwrap();
+        lib.file = "modules.agda-lib".into();
+        assert_eq!(source_dir(&lib), Path::new("."));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_copies_of_a_stopped_run_are_removed() {
+        let work = crate::files::fresh_dir("agda2antt-sample-left");
+        let gone = work.join("libraries-copied-4294967295-0");
+        let running = work.join(format!("libraries-copied-{}-7", std::process::id()));
+        let other = work.join("libraries-copied-by-hand");
+        for dir in [&gone, &running, &other] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        remove_left_behind(&work);
+        assert!(!gone.exists() && running.is_dir() && other.is_dir());
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
     fn sha256_of_the_standard_vectors() {
         let hex = |parts: Vec<Vec<u8>>| -> String {
             let mut h = Sha256::new();
@@ -762,7 +932,7 @@ mod tests {
 "#
         );
         let lib = crate::emit::Library::parse(&dump).unwrap();
-        let root = std::env::temp_dir().join(format!("agda2antt-sample-{}", std::process::id()));
+        let root = crate::files::fresh_dir("agda2antt-sample");
         for module in [
             "M",
             "Agda/Builtin/Nat",

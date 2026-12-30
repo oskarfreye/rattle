@@ -1430,6 +1430,43 @@ fn what_the_front_end_caught_is_told_by_info_and_tokens() {
     );
 }
 
+/// What a terminal is given holds no character that acts on it, and a file's name ends no line.
+#[test]
+fn info_writes_no_control_character_to_a_terminal() {
+    fn lc(text: &str) -> Box<dyn Fn(usize) -> crate::info::Pos + '_> {
+        Box::new(move |off| (1, text[..off].chars().count() + 1))
+    }
+    let i = crate::info::info(&[&Stub], "/a\nb\u{7}.antt", "def", 0, &lc).expect("handled");
+    let r = i.render();
+    assert!(
+        !r.chars()
+            .any(|c| c != '\n' && (c.is_control() || c == '\u{202e}')),
+        "{r:?}"
+    );
+    assert!(r.starts_with("/a\\u{a}b\\u{7}.antt:1:1: "), "{r:?}");
+}
+
+/// The same of what comes out of the file: what was said of its text.
+#[test]
+fn info_writes_no_control_character_of_the_file_to_a_terminal() {
+    fn lc(text: &str) -> Box<dyn Fn(usize) -> crate::info::Pos + '_> {
+        Box::new(move |off| (1, text[..off].chars().count() + 1))
+    }
+    let mut i = crate::info::info(&[&Stub], "a.antt", "bad", 0, &lc).expect("handled");
+    i.diagnostics[0].2.message = "x\u{1b}[2J\u{202e}".into();
+    let r = i.render();
+    assert!(r.contains("x\\u{1b}[2J\\u{202e}"), "{r:?}");
+}
+
+#[test]
+fn a_message_stays_one_line_of_the_log() {
+    let path = "/a\nantt lsp: forged\r\u{1b}.antt";
+    assert_eq!(
+        crate::server::written(format_args!("antt lsp: {path}: front end")),
+        "antt lsp: /a\\u{a}antt lsp: forged\\u{d}\\u{1b}.antt: front end\n"
+    );
+}
+
 #[test]
 fn info_renders_the_same_answers_for_the_command_line() {
     let text = "def x\nuse bad";

@@ -32,7 +32,8 @@ def server(test, send):
             except OSError:  # the client has gone, as it should
                 pass
     running = Server(("127.0.0.1", 0), Answer)
-    threading.Thread(target=running.serve_forever, daemon=True).start()
+    # The end of a test waits for `shutdown`, which the server looks for this often (the default is half a second).
+    threading.Thread(target=running.serve_forever, args=(0.01,), daemon=True).start()
     test.addCleanup(running.server_close)
     test.addCleanup(running.shutdown)
     return "http://127.0.0.1:%d/x" % running.server_address[1]

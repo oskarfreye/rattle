@@ -343,6 +343,31 @@ class DoctorCheckStdlibTests(unittest.TestCase):
         self.assertIn("3 crates", detail)
 
 
+class DoctorTrialTests(unittest.TestCase):
+    def test_a_proof_names_its_target_on_windows(self):
+        """There the package was built as an `.exe`, and no proof is about that."""
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = _fake_compiler(tmp, with_prove_kit=True)
+            for windows, said in ((True, "a new package was proved for x86_64-linux, not for Windows in 3 s"), (False, "a new package was proved in 3 s")):
+                with self.subTest(windows=windows), interface_package(windows=windows), \
+                        mock.patch.object(cargo_rattle, "_tables_in_memory", return_value=None), \
+                        mock.patch.object(cargo_rattle, "_doctor_step", return_value=(0, "", "42", 3)):
+                    self.assertEqual(cargo_rattle._doctor_trial(compiler)[1], ("ok", "Trial proof", said, None))
+
+    def test_a_folder_that_can_not_hold_the_tables_of_a_proof_is_a_warning(self):
+        with tempfile.TemporaryDirectory() as tmp, interface_package():
+            compiler = _fake_compiler(tmp, with_prove_kit=True)
+            with mock.patch.object(cargo_rattle, "_doctor_step", return_value=(0, "", "42", 3)), \
+                    mock.patch.object(cargo_rattle, "_tables_in_memory", return_value="too little room"):
+                got, label, _, remedy = cargo_rattle._doctor_trial(compiler)[1]
+            self.assertEqual((got, label, remedy), ("warning", "Trial proof", "too little room"))
+            with mock.patch.object(cargo_rattle, "_doctor_step", side_effect=lambda args, *_: (int(args == ["prove"]), "it ended", "42", 3)), \
+                    mock.patch.object(cargo_rattle, "_tables_in_memory", return_value="too little room"):
+                got, label, _, remedy = cargo_rattle._doctor_trial(compiler)[1]
+            self.assertEqual((got, label), ("error", "Trial proof"))
+            self.assertTrue(remedy.startswith("too little room. If that isn't it, run `cargo rattle new hello`"), remedy)
+
+
 class DoctorCheckProveKitTests(unittest.TestCase):
     """_doctor_check_prove_kit: prove/KIT.json beside the compiler."""
 
@@ -370,13 +395,24 @@ class DoctorCheckProveKitTests(unittest.TestCase):
         self.assertIn("no proof kit", detail)
         self.assertIsNotNone(remedy)
 
-    def test_windows_skips(self):
+    def test_a_windows_package_without_a_kit_skips(self):
         with tempfile.TemporaryDirectory() as tmp:
             compiler = _fake_compiler(tmp)
             with interface_package(windows=True):
-                status, _, detail, _ = cargo_rattle._doctor_check_prove_kit(compiler)
-        self.assertEqual(status, "skip")
-        self.assertIn("Linux", detail)
+                status, _, detail, remedy = cargo_rattle._doctor_check_prove_kit(compiler)
+        self.assertEqual(status, "skip")  # it can build and run, as it was made to
+        self.assertIn("proves nothing", detail)
+        self.assertIn("a `prove` folder", remedy)
+
+    def test_a_windows_package_whose_kit_is_a_link_that_leads_nowhere_is_broken(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = _fake_compiler(tmp)
+            try:
+                os.symlink(Path(tmp) / "gone", compiler.exe.parent / "prove", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("no links here")
+            with interface_package(windows=True):
+                self.assertEqual(cargo_rattle._doctor_check_prove_kit(compiler)[0], "error")
 
     def test_kit_permission_denied_returns_error_not_crash(self):
         _real = Path.is_file
@@ -981,12 +1017,12 @@ class DoctorJsonOutputTests(unittest.TestCase):
 
     def test_no_remedy_key_for_ok(self):
         """An ok check has no 'remedy' key in JSON, even if the internal tuple has one;
-        a skip keeps its note (`proofs need Linux` says how to get there)."""
+        a skip keeps its note (`Proof kit` says how to get one)."""
         results = [("ok", "Python", "3.12.0", "needs 3.11+"),
-                   ("skip", "Proof kit", "proofs need Linux", "use WSL")]
+                   ("skip", "Proof kit", "this package has none", "get one")]
         data = cargo_rattle._doctor_json(results)
         self.assertNotIn("remedy", data["checks"][0])
-        self.assertEqual(data["checks"][1]["remedy"], "use WSL")
+        self.assertEqual(data["checks"][1]["remedy"], "get one")
 
     def test_warning_has_remedy_key(self):
         results = [("warning", "C compiler", "not found", "install gcc")]

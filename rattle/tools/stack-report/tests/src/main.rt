@@ -1,0 +1,485 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reads small executables, written here byte by byte. Most have an error that the report has to name.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+mod image;
+
+use finished_stack::elf::Elf;
+use finished_stack::{decode, graph, report};
+use image::Piece::{Address, Call, Code, End, Jump, Runtime, Table};
+use image::{Piece, image};
+use std::process::ExitCode;
+
+struct Case<'a> {
+    name: &'a str,
+    /// Each function's code. The first is the program's entry.
+    functions: &'a [&'a [Piece<'a>]],
+    /// A line that the report starts with, or an error that it has.
+    expected: &'a str,
+}
+
+const PUSH: Piece = Code(b"\x53");
+const POP: Piece = Code(b"\x5b");
+const RETURN: Piece = Code(b"\xc3");
+const TAKE_24: Piece = Code(b"\x48\x83\xec\x18");
+const GIVE_24: Piece = Code(b"\x48\x83\xc4\x18");
+/// cmp rax, 1; ja over the jump to the next `ret`; lea rdi, [rip + 16], which is the table
+const COMPARED_WITH_1: Piece = Code(b"\x48\x83\xf8\x01\x77\x10\x48\x8d\x3d\x10\0\0\0");
+/// movsxd rcx, [rdi + 4 * rax]; add rcx, rdi; jmp rcx
+const TABLE_JUMP: Piece = Code(b"\x48\x63\x0c\x87\x48\x01\xf9\xff\xe1");
+const LEAF: &[Piece] = &[TAKE_24, GIVE_24, RETURN];
+
+const CASES: &[Case] = &[
+    // What it has to follow
+    Case {
+        name: "a chain of calls",
+        functions: &[
+            &[PUSH, Call(1), POP, RETURN],
+            &[TAKE_24, Call(2), GIVE_24, RETURN],
+            LEAF,
+        ],
+        expected: "f0: at most 72 bytes\n",
+    },
+    Case {
+        name: "the deeper of two callees",
+        functions: &[&[Call(1), Call(2), RETURN], &[RETURN], LEAF],
+        expected: "f0: at most 32 bytes\n",
+    },
+    Case {
+        name: "a jump to a function that returns for this one",
+        functions: &[&[TAKE_24, GIVE_24, Jump(1)], LEAF],
+        expected: "f0: at most 24 bytes\n",
+    },
+    Case {
+        name: "a jump with a frame to a function that never returns",
+        functions: &[&[TAKE_24, Jump(1)], &[PUSH, Code(b"\x0f\x0b")]],
+        expected: "f0: at most 32 bytes\n",
+    },
+    Case {
+        name: "a frame under `rbp`, left by `leave`",
+        // push rbp; mov rbp, rsp; sub rsp, 256; .. leave
+        functions: &[
+            &[
+                Code(b"\x55\x48\x89\xe5\x48\x81\xec\x00\x01\x00\x00"),
+                Call(1),
+                Code(b"\xc9"),
+                RETURN,
+            ],
+            LEAF,
+        ],
+        expected: "f0: at most 296 bytes\n",
+    },
+    Case {
+        name: "a frame aligned to 64 bytes, which keeps the old `rsp`",
+        // mov rax, rsp; and rsp, -64; sub rsp, 8; mov [rsp], rax; .. mov rsp, [rsp]
+        functions: &[
+            &[
+                Code(b"\x48\x89\xe0\x48\x83\xe4\xc0\x48\x83\xec\x08\x48\x89\x04\x24"),
+                Call(1),
+                Code(b"\x48\x8b\x24\x24"),
+                RETURN,
+            ],
+            LEAF,
+        ],
+        expected: "f0: at most 103 bytes\n",
+    },
+    Case {
+        name: "a jump table, one of whose two cases calls",
+        // cmp rax, 1; ja to `ret`; lea rdi, [rip + table]; movsxd rcx, [rdi + 4 * rax]; add rcx, rdi; jmp rcx
+        functions: &[
+            &[
+                Code(b"\x48\x83\xf8\x01\x77\x10\x48\x8d\x3d\x10\x00\x00\x00"),
+                Code(b"\x48\x63\x0c\x87\x48\x01\xf9\xff\xe1"),
+                RETURN,
+                Call(1),
+                RETURN,
+                Table(&[22, 23]),
+            ],
+            LEAF,
+        ],
+        expected: "f0: at most 32 bytes\n",
+    },
+    Case {
+        name: "a call through a pointer",
+        // lea rax, [rip + f1]; call rax
+        functions: &[&[Address(1), Code(b"\xff\xd0"), RETURN], LEAF],
+        expected: "f0: at most 32 bytes\n",
+    },
+    Case {
+        name: "the same with no comparison, where the table ends with the function",
+        functions: &[
+            &[
+                Code(b"\x48\x8d\x3d\x10\x00\x00\x00"),
+                Code(b"\x48\x63\x0c\x87\x48\x01\xf9\xff\xe1"),
+                RETURN,
+                Call(1),
+                RETURN,
+                Table(&[16, 17]),
+            ],
+            LEAF,
+        ],
+        expected: "f0: at most 32 bytes\n",
+    },
+    Case {
+        name: "the address of a recursive function that nothing calls",
+        functions: &[&[Address(1), RETURN], &[Call(1), RETURN]],
+        expected: "f0: at most 0 bytes\n",
+    },
+    Case {
+        name: "a jump table behind its function",
+        functions: &[
+            &[
+                COMPARED_WITH_1,
+                TABLE_JUMP,
+                RETURN,
+                Call(1),
+                RETURN,
+                End,
+                Table(&[22, 23]),
+            ],
+            LEAF,
+        ],
+        expected: "f0: at most 32 bytes\n",
+    },
+    Case {
+        name: "a stack that the runtime was given, with more room taken than its calls need",
+        // mov rsp, rdi; sub rsp, 64; add rsp, 64; .. ud2
+        functions: &[
+            &[Call(1), RETURN],
+            &[
+                Runtime,
+                Code(b"\x48\x89\xfc\x48\x83\xec\x40\x48\x83\xc4\x40"),
+                Call(2),
+                Code(b"\x0f\x0b"),
+            ],
+            LEAF,
+        ],
+        expected: "_f1, on a stack that it was given: at most 64 bytes\n",
+    },
+    // What it has to notice
+    Case {
+        name: "a jump table that leads out of its function",
+        functions: &[
+            &[
+                COMPARED_WITH_1,
+                TABLE_JUMP,
+                RETURN,
+                Call(1),
+                RETURN,
+                Table(&[22, 64]),
+            ],
+            LEAF,
+        ],
+        expected: "no bound: a jump that this can't follow, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a jump table with no entry in its function, and no comparison",
+        functions: &[
+            &[
+                Code(b"\x48\x8d\x3d\x10\x00\x00\x00"),
+                TABLE_JUMP,
+                RETURN,
+                Call(1),
+                RETURN,
+                Table(&[64, 64]),
+            ],
+            LEAF,
+        ],
+        expected: "no bound: a jump that this can't follow, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a computed jump with more places than there is code",
+        // mov ecx, 0x7fffffff; lea rcx, [rcx + rcx]; lea rax, [rip + f0]; add rax, rcx; jmp rax
+        functions: &[&[
+            Code(b"\xb9\xff\xff\xff\x7f\x48\x8d\x0c\x09"),
+            Address(0),
+            Code(b"\x48\x01\xc8\xff\xe0"),
+        ]],
+        expected: "no bound: a jump that this can't follow, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a pop of 2 bytes",
+        // push rbp; mov rbp, rsp; sub rsp, 8; pop ax; sub rsp, 24; leave
+        functions: &[&[
+            Code(b"\x55\x48\x89\xe5\x48\x83\xec\x08\x66\x58\x48\x83\xec\x18\xc9"),
+            RETURN,
+        ]],
+        expected: "no bound: an instruction that this can't read, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a stack pointer from `fs`",
+        // push rbp; mov rbp, rsp; rdfsbase rsp; leave
+        functions: &[&[Code(b"\x55\x48\x89\xe5\xf3\x48\x0f\xae\xc4\xc9"), RETURN]],
+        expected: "no bound: a stack pointer that this can't follow, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a stack pointer from another place with the same range",
+        // push rbp; mov rbp, rsp; lea rsi, [rsp - 40]; lea rsp, [rsp - 32]; jne over xchg by moves;
+        // mov rax, rsp; mov rsp, rsi; mov rsi, rax; mov rcx, rbp + 8; mov [rsp], rcx; mov rsp, [rsi]
+        functions: &[&[
+            Code(b"\x55\x48\x89\xe5\x48\x8d\x74\x24\xd8\x48\x8d\x64\x24\xe0\x75\x09"),
+            Code(b"\x48\x89\xe0\x48\x89\xf4\x48\x89\xc6"),
+            Code(b"\x48\x8d\x4d\x08\x48\x89\x0c\x24\x48\x8b\x26\xc9"),
+            RETURN,
+        ]],
+        expected: "no bound: a stack pointer that this can't follow, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a function that calls itself",
+        functions: &[&[Call(1), RETURN], &[PUSH, Call(1), POP, RETURN]],
+        expected: "no bound: recursion of 1 functions: f1\n",
+    },
+    Case {
+        name: "two functions that call each other, one by a jump",
+        functions: &[
+            &[Call(1), RETURN],
+            &[PUSH, Call(2), POP, RETURN],
+            &[Jump(1)],
+        ],
+        expected: "no bound: recursion of 2 functions: f1, f2\n",
+    },
+    Case {
+        name: "recursion through a pointer",
+        functions: &[&[Address(0), Code(b"\xff\xd0"), RETURN]],
+        expected: "no bound: recursion of 2 functions: (through a pointer), f0\n",
+    },
+    Case {
+        name: "a frame that is given back short",
+        functions: &[&[PUSH, TAKE_24, GIVE_24, RETURN]],
+        expected: "no bound: a return with `rsp` moved, in 1 functions: f0 (such as at 0x1009)\n",
+    },
+    Case {
+        name: "the same before a jump to a function that returns",
+        functions: &[&[PUSH, TAKE_24, GIVE_24, Jump(1)], LEAF],
+        expected: "no bound: a return with `rsp` moved, in 1 functions: f0 (such as at 0x1009)\n",
+    },
+    Case {
+        name: "the same with another jump between",
+        functions: &[&[TAKE_24, Jump(1)], &[Jump(2)], LEAF],
+        expected: "no bound: a return with `rsp` moved, in 1 functions: f0 (such as at 0x1004)\n",
+    },
+    Case {
+        name: "a `leave` after `rbp` has moved",
+        functions: &[&[Code(b"\x55\x48\x89\xe5\x48\x83\xed\x08\xc9"), RETURN]],
+        expected: "no bound: a return with `rsp` moved, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a call to code with no symbol",
+        // An empty function gets no symbol.
+        functions: &[&[Call(1), RETURN], &[]],
+        expected: "no bound: a call to code with no symbol, from f0\n",
+    },
+    Case {
+        name: "an entry with no symbol",
+        functions: &[&[], LEAF],
+        expected: "no bound: the program starts at code with no symbol\n",
+    },
+    Case {
+        name: "a loop that pushes",
+        // jne to the push
+        functions: &[&[PUSH, Code(b"\x75\xfd"), RETURN]],
+        expected: "no bound: a loop that takes more stack each time, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a frame as large as a register says",
+        // sub rsp, rax
+        functions: &[&[Code(b"\x55\x48\x89\xe5\x48\x29\xc4\xc9"), RETURN]],
+        expected: "no bound: a frame whose size only a run knows, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a stack pointer from another register",
+        // mov rsp, rax
+        functions: &[&[Code(b"\x48\x89\xc4"), RETURN]],
+        expected: "no bound: a stack pointer that this can't follow, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a jump through a register, inside a frame",
+        functions: &[&[TAKE_24, Code(b"\xff\xe0")]],
+        expected: "no bound: a jump that this can't follow, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a byte that is no instruction",
+        functions: &[&[Code(b"\x06"), RETURN]],
+        expected: "no bound: an instruction that this can't read, in 1 functions: f0 ",
+    },
+    Case {
+        name: "a jump into the middle of an instruction",
+        // jne to the last byte of the next one's number, which is also `ret`
+        functions: &[&[Code(b"\x75\x09\x48\xb8\0\0\0\0\0\0\0\xc3"), RETURN]],
+        expected: "no bound: an instruction that this can't read, in 1 functions: f0 ",
+    },
+];
+
+/// Files that it has to refuse, since it would miss something: a kind of section and its contents.
+const REFUSED: &[(&str, usize, &[u8])] = &[
+    (
+        "relocations in the packed form",
+        19,
+        b"\x00\x10\x00\x00\x00\x00\x00\x00",
+    ),
+    (
+        "relocations with the number in place",
+        9,
+        b"\0\x10\0\0\0\0\0\0\x08\0\0\0\0\0\0\0",
+    ),
+];
+
+/// A case in which an entry may have been cut off after a comparison with 1, which says nothing here.
+fn stale_comparison(between: &[u8]) -> Vec<u8> {
+    // cmp rax, 1; ..; ja to `ret`
+    let mut code = Vec::from(b"\x48\x83\xf8\x01");
+    code.extend_from_slice(between);
+    code.extend_from_slice(b"\x77\x10\x48\x8d\x3d\x11\0\0\0\x48\x63\x0c\x87\x48\x01\xf9\xff\xe1");
+    code
+}
+
+fn report_of(file: &[u8]) -> Option<(bool, String)> {
+    Some(report::report(&graph::build(&Elf::read(file)?)))
+}
+
+/// Whether the cases that need more than a list of functions come out right.
+fn check_others() -> bool {
+    let mut is_right = true;
+    let mut check = |name: &str, is_so: bool| {
+        if !is_so {
+            is_right = false;
+            println!("{name}: wrong");
+        }
+    };
+
+    for (name, kind, contents) in REFUSED {
+        check(
+            name,
+            Elf::read(&image(&[LEAF], &[(*kind, contents)])).is_none(),
+        );
+    }
+    let mut high = image(&[LEAF], &[]);
+    // The segment's address
+    high[80..88].copy_from_slice(&(u64::MAX - 8).to_le_bytes());
+    check(
+        "a segment past the last address",
+        Elf::read(&high).is_none(),
+    );
+
+    // add rcx, 1; add rcx, rdx; sub rcx, rdx; and rcx, -16; cmp ecx, edx; and a comparison of `eax`
+    let writers: &[(&str, &[u8])] = &[
+        ("add of a number", b"\x48\x83\xc1\x01"),
+        ("add of a register", b"\x48\x01\xd1"),
+        ("sub of a register", b"\x48\x29\xd1"),
+        ("and with a number", b"\x48\x83\xe1\xf0"),
+        ("another comparison", b"\x39\xd1"),
+    ];
+    for (name, between) in writers {
+        let start = stale_comparison(between);
+        let place = start.len() as i32;
+        let file = image(
+            &[
+                &[
+                    Code(&start),
+                    RETURN,
+                    RETURN,
+                    Call(1),
+                    RETURN,
+                    Table(&[place, place + 1, place + 2]),
+                ],
+                LEAF,
+            ],
+            &[],
+        );
+        let is_so = report_of(&file).is_some_and(|it| it.1.starts_with("f0: at most 32 bytes\n"));
+        check(name, is_so);
+    }
+    // cmp eax, 1; ja to `ret`; .. which leaves the high half of `rax` open
+    let start = b"\x83\xf8\x01\x77\x10\x48\x8d\x3d\x11\0\0\0\x48\x63\x0c\x87\x48\x01\xf9\xff\xe1";
+    let file = image(
+        &[
+            &[
+                Code(start),
+                RETURN,
+                RETURN,
+                Call(1),
+                RETURN,
+                Table(&[21, 22, 23]),
+            ],
+            LEAF,
+        ],
+        &[],
+    );
+    check(
+        "a comparison of 32 bits",
+        report_of(&file).is_some_and(|it| it.1.starts_with("f0: at most 32 bytes\n")),
+    );
+
+    // A relocation that puts the address of code with no symbol into data, which `call rax` may reach.
+    let mut relocation = [0u8; 24];
+    relocation[8] = 8;
+    relocation[16..24].copy_from_slice(&0x1050u64.to_le_bytes());
+    let calls: &[Piece] = &[Code(b"\xff\xd0"), RETURN];
+    let file = image(&[calls, LEAF], &[(4, &relocation)]);
+    check(
+        "a pointer to code with no symbol",
+        report_of(&file).is_some_and(|it| {
+            !it.0
+                && it.1.contains(
+                    "no bound: a call to code with no symbol, from (through a pointer)",
+                )
+        }),
+    );
+
+    // `f2` is made a part of `f1`, and `f0` calls the `ret` behind it.
+    let mut nested = image(
+        &[
+            &[Code(b"\xe8\x43\0\0\0"), RETURN],
+            &[TAKE_24, GIVE_24, RETURN],
+            &[PUSH, POP, PUSH, POP],
+        ],
+        &[],
+    );
+    let symbol = 0x1000 + 64 * 3 + 24 * 2;
+    nested[symbol + 8..symbol + 16].copy_from_slice(&0x1044u64.to_le_bytes());
+    check(
+        "code behind a function inside another",
+        report_of(&nested).is_some_and(|it| it.1.starts_with("f0: at most 8 bytes\n")),
+    );
+
+    // `nop` after as many prefixes as an instruction has room for, and after one more
+    let mut long = vec![0x66; 15];
+    long.push(0x90);
+    let length = |bytes: &[u8]| decode::decode(bytes, 0).map(|it| it.length);
+    check(
+        "an instruction of 16 bytes",
+        length(&long[1..]) == Some(15) && length(&long).is_none(),
+    );
+    is_right
+}
+
+fn main() -> ExitCode {
+    let mut is_right = check_others();
+    for case in CASES {
+        let file = image(case.functions, &[]);
+        let (is_bounded, found) = match Elf::read(&file) {
+            Some(elf) => report::report(&graph::build(&elf)),
+            None => (false, String::from("not read")),
+        };
+        let has_error = case.expected.starts_with("no bound");
+        let is_found = if has_error {
+            found.contains(case.expected)
+        } else {
+            found.starts_with(case.expected)
+        };
+        if !is_found || is_bounded == has_error || has_error && found.contains("at most") {
+            is_right = false;
+            println!("{}:\nexpected {}\nfound {found}", case.name, case.expected);
+        }
+    }
+    println!("{} cases", CASES.len());
+    if is_right {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

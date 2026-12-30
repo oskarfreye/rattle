@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// The higher of two optional limits or readings.
+///
+/// The contract in words: with two values the answer is the larger, with one it is that one, with none it is `None`.
+#[total]
+pub fn max_present(a: Option<u32>, b: Option<u32>) -> Option<u32>
+    ensures both { (x y : ℕ) → a ≡ Some x → b ≡ Some y → result ≡ Some (max x y) }
+    ensures left { (x : ℕ) → a ≡ Some x → b ≡ None → result ≡ Some x }
+    ensures right { (y : ℕ) → a ≡ None → b ≡ Some y → result ≡ Some y }
+    ensures neither { a ≡ None → b ≡ None → result ≡ None }
+{
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if x > y { x } else { y }),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}

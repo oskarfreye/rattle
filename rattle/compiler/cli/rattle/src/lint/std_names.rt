@@ -1,0 +1,142 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Finds an `impl` for a type of `std` whose method has a name that Rust and Rattle's library give different meanings.
+//! In Rust, `x.name()` takes an inherent method of `std` before any trait's, and an inherent method that `std` lacks
+//! never wins over a trait's. The library here has some inherent methods that `std` lacks, and lacks some that `std`
+//! has. So a call that means the program's own method in one of them means the library's in the other, and nothing
+//! else says so. `std_methods.rt` lists the names, and `tools/library/std_methods.py` makes it.
+//!
+//! No type is known here: it reads the `impl`, which is where the program can be changed, and looks at the text for a
+//! call `.name(`. A path call, as `Trait::name(&x)`, means the same in both, and so is no call here.
+
+use super::Finding;
+use super::crate_items::{CrateItems, Found, Want, names_of};
+use super::levels::Lint;
+use super::page::{Entry, Page};
+use super::std_methods::ROWS;
+use base::ItemId;
+use syntax::{ItemKind, Type, Visibility};
+
+/// Of the `impl`s of the page.
+#[never_panics]
+pub fn add_std_names<'a>(
+    page: &Page<'a>,
+    pages: &[Page<'a>],
+    items: &CrateItems<'a>,
+    findings: &mut Vec<Finding>,
+) {
+    for &entry in &page.items {
+        let ItemKind::Impl(it) = entry.item.kind() else {
+            continue;
+        };
+        let Some(trait_path) = it.trait_path() else {
+            continue;
+        };
+        let Some(ty) = library_type(items, entry.module, it.self_type()) else {
+            continue;
+        };
+        let mut trait_names = Vec::new();
+        for index in 0..trait_path.segments().len() {
+            if let Some(segment) = trait_path.segments().get(index) {
+                trait_names.push(segment.name().bare());
+            }
+        }
+        let Some(&trait_name) = trait_names.last() else {
+            continue;
+        };
+        let is_open = is_public_trait(items, entry, &trait_names);
+        for index in 0..it.members().len() {
+            let Some(member) = it.members().get(index) else {
+                continue;
+            };
+            let ItemKind::Function(function) = member.kind() else {
+                continue;
+            };
+            let (name, span) = (function.name().bare(), function.name().span());
+            let Some(kind) = kind_of(ty, name, trait_name) else {
+                continue;
+            };
+            let is_called = pages.iter().any(|it| it.calls(name));
+            if !is_called && !is_open {
+                continue;
+            }
+            let note = if is_called {
+                String::new()
+            } else {
+                String::from(
+                    ", nobody here calls it that way, but its trait is `pub`, so another crate may",
+                )
+            };
+            let message = match kind {
+                Kind::Lacks => format!(
+                    "in Rust, `x.{name}()` on a `{ty}` calls the `{ty}::{name}` of `std`, which this library lacks, so \
+                     here it calls this method. Call it as `{trait_name}::{name}(&x)`, which means the same in both{note}"
+                ),
+                Kind::Adds => format!(
+                    "the library's `{ty}` has a method `{name}` of its own, which Rust's `std` lacks, so `x.{name}()` may \
+                     not mean here what it means in Rust. Call it as `{trait_name}::{name}(&x)`, which means the same in \
+                     both{note}"
+                ),
+                Kind::Shadows => format!(
+                    "here, `x.{name}()` on a `{ty}` calls the library's own `{ty}::{name}`, which Rust has only as \
+                     `{trait_name}::{name}`, and not this impl of `{trait_name}`; in Rust the impl runs. Call it as \
+                     `{trait_name}::{name}(&x)`, which means the same in both{note}"
+                ),
+            };
+            findings.push(Finding { lint: Lint::StdNameCollision, span, message });
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Rust's `std` has the method and the library lacks it.
+    Lacks,
+    /// The library has it inherent and `std` lacks it.
+    Adds,
+    /// The library has it inherent and `std` has it only as a trait's.
+    Shadows,
+}
+
+#[never_panics]
+fn kind_of(ty: &str, name: &str, trait_name: &str) -> Option<Kind> {
+    let has = |row: String| ROWS.contains(&row.as_str());
+    if has(format!("A {ty} {name}")) {
+        Some(Kind::Lacks)
+    } else if has(format!("B {ty} {name}")) {
+        Some(Kind::Adds)
+    } else if has(format!("T {ty} {name} {trait_name}")) {
+        Some(Kind::Shadows)
+    } else {
+        None
+    }
+}
+
+/// The name of the type, if the `impl` is for one of `std`, `core` or `alloc`.
+#[never_panics]
+fn library_type<'a>(items: &CrateItems<'a>, module: ItemId, ty: Type<'a>) -> Option<&'a str> {
+    let names = names_of(ty)?;
+    let last = *names.last()?;
+    match items.find(module, &names, Want::Type) {
+        Found::Here(id) if items.is_library(id) => Some(last),
+        Found::Outside(path) => match path.first() {
+            Some(first) if matches!(*first, "std" | "core" | "alloc") => Some(last),
+            // A name that nothing here has is one of the prelude's.
+            Some(_) if path.len() == 1 => Some(last),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether the trait is the crate's own and `pub`.
+#[never_panics]
+fn is_public_trait<'a>(items: &CrateItems<'a>, entry: Entry<'a>, names: &[&'a str]) -> bool {
+    let Found::Here(id) = items.find(entry.module, names, Want::Any) else {
+        return false;
+    };
+    items.all_at(id).iter().any(|it| {
+        matches!(it.item.kind(), ItemKind::Trait(_)) && matches!(it.item.visibility(), Visibility::Public)
+    })
+}

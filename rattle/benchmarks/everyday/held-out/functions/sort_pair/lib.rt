@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Puts two numbers in order, as for the two ends of a selection.
+///
+/// The contract in words: afterwards the first is not above the second, and the two are the two from before, swapped or not.
+#[total]
+pub fn sort_pair(first: &mut u32, second: &mut u32)
+    ensures low { first.new ≡ min first.old second.old }
+    ensures high { second.new ≡ max first.old second.old }
+{
+    if *first > *second {
+        let kept = *first;
+        *first = *second;
+        *second = kept;
+    }
+}

@@ -14,11 +14,29 @@ on:
       - "**/*.py"
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "**/*.antt"
-      - "**/*.stderr"
-      - "**/*.stdout"
+    # What the four scanners read. A merge that changes none of it gives the scan before it over again; the
+    # weekly run scans everything either way.
+    paths:
+      - "**/*.rs"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/rust-toolchain.toml"
+      - "**/*.py"
+      - "**/*.js"
+      - "**/*.cjs"
+      - "**/*.mjs"
+      - "**/*.jsx"
+      - "**/*.ts"
+      - "**/*.tsx"
+      - "**/*.mts"
+      - "**/*.cts"
+      - "**/*.html"
+      - "**/*.htm"
+      - "**/*.vue"
+      - "**/*.json"
+      - "**/*.yml"
+      - "**/*.yaml"
+      - ".github/**"
   schedule:
     - cron: "41 3 * * 0"
   workflow_dispatch:

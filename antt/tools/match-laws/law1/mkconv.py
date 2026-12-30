@@ -29,6 +29,9 @@ import re
 import shutil
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from .sets import SETS
@@ -49,6 +52,11 @@ OPEN = {"(": ")", "{": "}", "[": "]"}
 
 class Def:
     pass
+
+
+# Each member of a mutual block brings a copy of the whole block, with each member renamed: the text grows with the square of the block, the work
+# with its cube. The generators write blocks of two or three.
+MOST_MUTUAL = 32
 
 
 def indent(l):
@@ -362,6 +370,10 @@ def one_folder(src, dst, names, res, stat):
     known = known_names(text)
     pairs, notasked, out, members = [], [], [PRELUDE.strip("\n")], {}
     ids = collections.Counter()
+    blocks = collections.defaultdict(list)
+    for o in defs.values():
+        if o.mut:
+            blocks[o.mut].append(o)
 
     def prep(name):
         """name's copy and control, once; returns its Def, shape, or None and a reason."""
@@ -375,14 +387,18 @@ def one_folder(src, dst, names, res, stat):
         if sh is None:
             members[name] = (d, None, why, None)
             return members[name]
+        if d.mut and len(blocks[d.mut]) > MOST_MUTUAL:
+            why = "a mutual block of more than %d definitions" % MOST_MUTUAL
+            members[name] = (d, None, why, None)
+            return members[name]
         ids["m"] += 1
         m = ids["m"]
         cn, hn = "lawc%d" % m, "lawh%d" % m
         new = {name: hn}
         partners, copies = [], []
         if d.mut:
-            for o in defs.values():
-                if o.mut == d.mut and o.name != name:
+            for o in blocks[d.mut]:
+                if o.name != name:
                     new[o.name] = "%sp%d" % (hn, len(new))
                     partners.append(o.name)
                     copies.append(new[o.name])
@@ -540,6 +556,7 @@ def one_folder(src, dst, names, res, stat):
 
 def main():
     root, label = sys.argv[1:3]
+    refuse_links(root)
     for s in sys.argv[3:] or SETS:
         res, bad = load(root, s, label)
         G = groups(res)
@@ -549,7 +566,9 @@ def main():
             if len(adm) >= 2:
                 by[g.split("/")[0]][g] = adm
         O = os.path.join(root, "%s.conv.%s" % (s, label))
-        shutil.rmtree(O, ignore_errors=True)
+        # (a removal that fails stops the program: what is left is never written into)
+        if os.path.lexists(O):
+            shutil.rmtree(O)
         stat = collections.Counter()
         for folder, names in sorted(by.items()):
             one_folder(

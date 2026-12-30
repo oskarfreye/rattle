@@ -24,7 +24,7 @@ pub use crate::{
     column, compile_error, concat, env, file, include_bytes, include_str, line, module_path, option_env, stringify,
 };
 pub use crate::{
-    assert, assert_eq, assert_ne, debug_assert, debug_assert_eq, debug_assert_ne, matches, panic,
+    assert, assert_eq, assert_ne, debug_assert, debug_assert_eq, debug_assert_ne, matches, panic, r#try,
     panic as todo, panic as unimplemented, panic as unreachable,
 };
 

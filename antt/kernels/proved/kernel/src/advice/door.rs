@@ -11,8 +11,9 @@ pub const BODY: u8 = 1;
 pub const NATIVE: u8 = 2;
 pub const RANK: u8 = 3;
 
-/// A table by the wire's ids, which have gaps.
-pub struct ById<X>(Vec<Vec<X>>);
+/// A table by the wire's ids, which have gaps. Its pages of 4096 ids stand in groups of 512, so that an id costs what its own group and
+/// page do, and little for the ids below it.
+pub struct ById<X>(Vec<Vec<Vec<X>>>);
 
 impl<X> Default for ById<X> {
     fn default() -> Self {
@@ -23,7 +24,11 @@ impl<X> Default for ById<X> {
 impl<X: Default> ById<X> {
     #[inline(always)]
     pub fn get(&self, id: u64) -> Option<&X> {
-        self.0.get(id as usize >> 12)?.get(id as usize & 4095)
+        let page = self
+            .0
+            .get(id as usize >> 21)?
+            .get(id as usize >> 12 & 511)?;
+        page.get(id as usize & 4095)
     }
 
     #[inline(always)]
@@ -31,13 +36,18 @@ impl<X: Default> ById<X> {
         if self.get(id).is_none() {
             self.grow(id as usize >> 12, id as usize & 4095);
         }
-        &mut self.0[id as usize >> 12][id as usize & 4095]
+        &mut self.0[id as usize >> 21][id as usize >> 12 & 511][id as usize & 4095]
     }
 
     #[cold]
     fn grow(&mut self, page: usize, at: usize) {
-        self.0.resize_with(self.0.len().max(page + 1), Vec::new);
-        self.0[page].resize_with((at | 63) + 1, X::default);
+        let (group, page) = (page >> 9, page & 511);
+        self.0.resize_with(self.0.len().max(group + 1), Vec::new);
+        let pages = &mut self.0[group];
+        if pages.is_empty() {
+            pages.resize_with(512, Vec::new);
+        }
+        pages[page].resize_with((at | 63) + 1, X::default);
     }
 }
 
@@ -196,4 +206,21 @@ pub fn number(names: &Names, name: &[u8]) -> u64 {
 
 pub fn spelling(names: &Names, number: u64) -> Vec<u8> {
     names.0.read().expect("names").1[number as usize].clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ById;
+
+    /// The greatest key is that of the last id a frame may name, times four.
+    #[test]
+    fn a_far_id_makes_no_table_of_all_the_pages_below_it() {
+        let mut seen = ById::<u8>::default();
+        let far = (1 << 33) - 1;
+        *seen.at(far) = 1;
+        *seen.at(5) = 2;
+        assert_eq!((seen.get(far), seen.get(5)), (Some(&1), Some(&2)));
+        assert_eq!((seen.get(far - 4096), seen.get(1 << 32)), (None, None));
+        assert!(seen.0.len() <= 1 << 12, "{}", seen.0.len());
+    }
 }

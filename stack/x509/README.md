@@ -57,7 +57,7 @@ verified.leaf_spki();      // the key that signs the handshake
 - name constraints of every CA of the path (see `constraints`): `dNSName` and `iPAddress`, permitted and excluded, applied to the names in `subjectAltName` of the certificates below. A critical constraint of any other kind fails the chain, whatever the names are. The server's own certificate may not have any;
 - the list of denied keys: `denied_keys` is a list of SHA-256 hashes of `SubjectPublicKeyInfo`. It may be empty, and nothing is denied that you did not name. A key on it is refused wherever it is in the path;
 - RSA of 2048 to 4096 bits (PKCS#1 v1.5, SHA-256, 384 and 512), ECDSA P-256 with SHA-256 and P-384 with SHA-256 and SHA-384. The rest, RSA-PSS in a certificate, SHA-1, P-521, Ed25519, P-256 with SHA-384, is `UnsupportedAlgorithm`;
-- the budgets, for one call: 6 intermediates, 100 signature checks, 64 certificates of the pool tried as an issuer, 250,000 comparisons of a name with a name constraint, 256 certificates besides the server's. Failed checks count. A budget that runs out is `TooMuchWork`, and that ends the call: no other path is tried. A certificate holds at most 1,024 names (the parser's cap), so the most that one name constraint can ask for is about a million comparisons, which the budget stops.
+- the budgets, for one call: 6 intermediates, 100 signature checks, 64 certificates of the pool tried as an issuer, 250,000 comparisons of a name with a name constraint (of any kind), 256 certificates besides the server's. Failed checks count. A budget that runs out is `TooMuchWork`, and that ends the call: no other path is tried. A certificate holds at most 1,024 names (the parser's cap), so the most that one name constraint can ask for is about a million comparisons, which the budget stops.
 
 **Trust anchors are a name, a key and name constraints**, as in `webpki`: `TrustAnchor { subject, spki, name_constraints }`. The name constraints of a root (`from_certificate` keeps them, or you put the DER of the extension value in the field) are applied to every name in the path, as those of a CA are, and always as if critical. What else a root says is not read: its validity, its path length limit, its distrust-after dates, its policies, its key usage. So a root whose path length or distrust-after date you rely on is trusted more here than by a browser. A root that is expired is still a root.
 
@@ -97,7 +97,7 @@ Certificate (`certificate`, `extensions`, `name`, `algorithm`, `time`):
 | ECDSA or Ed25519 parameters present, RSA PKCS#1 parameters other than NULL | `BadAlgorithm` |
 | A point that is not `04 X Y` of the curve's length, an even RSA modulus, one under 512 or over 16384 bits, an exponent that is even, under 3 or over 2^33 - 1 | `BadPublicKey` |
 | An extension twice | `DuplicateExtension` |
-| A critical extension that is not one of the six it reads | `UnknownCriticalExtension` |
+| A critical extension that is not one of the seven it reads | `UnknownCriticalExtension` |
 | A written-out default (`cA FALSE`, `critical FALSE`) | `BadBoolean` |
 | A path length without `cA`, a `keyUsage` with trailing zero bits or none set, an empty list, a name constraint with a minimum or a maximum, a critical key identifier | `BadExtension` |
 | A host name with a bad label, over 253 bytes, a wildcard that is not the whole first label with two labels after it, an address of the wrong length, a mask that is not ones then zeros, a control character in an e-mail name or a URI | `BadGeneralName` |
@@ -119,7 +119,7 @@ Certificate (`certificate`, `extensions`, `name`, `algorithm`, `time`):
 - **The verifier against OpenSSL.** `src/testdata/openssl-verify.txt` is what `openssl verify` said about each recorded chain: as recorded, with a wrong name, a second before it starts, a second after it ends, a signature byte changed in the first or the second certificate, and with another root. The verifier must say the same (accepted or refused) for all 56, and the right error for each. `openssl_verify.py` makes the file.
 - **Built chains.** Chains of P-256 certificates, made and signed in the test, break one rule at a time: a CA flag, a key usage, a path length, a purpose, a limit.
 - **x509-limbo.** `src/testdata/limbo.txt` has 127 cases of [x509-limbo](https://github.com/C2SP/x509-limbo) (Apache-2.0), made by `limbo.py`: the rules and decisions below, name constraints and path building included. `X509_LIMBO=FILE x509-tests --ignored the_whole_limbo` runs the 9,769 cases of the whole suite that a server check can run (`limbo.py` writes the file), in about 4 seconds. Of those, 9,716 agree and 53 differ **for a reason that the test names**; a difference without a reason fails the test. All 9,572 BetterTLS cases agree (2,117 of the cases agree by a name constraint that refuses them, and 915 by being accepted). The 53 are choices: key identifiers are not required, the common name is not read, a root's own extensions are not read, no list of public suffixes, ML-DSA, and the like.
-- **Controls.** `controls.py` plants 149 bugs, one at a time, and requires that exactly the named tests fail.
+- **Controls.** `controls.py` plants 174 bugs, one at a time, and requires that exactly the named tests fail.
 
 ## Run
 

@@ -40,7 +40,7 @@ db.close()?;
 | `migrate` | Schema migrations: an ordered list of (version, name, SQL) from the caller, a `schema_migrations` table recording each applied one with the SHA-256 of its SQL, one transaction per migration and its record, and an advisory lock so two processes do not migrate at once (see below) |
 | `close` | `Terminate`; a dropped connection sends it too |
 | `Pool` | Connections kept for reuse, with a size limit and a wait limit (see below) |
-| `Error` | `Connect`, `Timeout`, `Io`, `Protocol`, `NoTls`, `Tls`, `TooLarge`, `Unsupported`, `Auth`, `Server` (with the SQLSTATE, message, detail, hint and position), `BadRequest`, `NoColumn`, `BadValue`, `RolledBack`, `Unusable` |
+| `Error` | `Connect`, `Timeout`, `Io`, `Protocol`, `NoTls`, `Tls`, `TooLarge`, `Unsupported`, `Auth`, `Server` (with the SQLSTATE, message, detail, hint and position), `BadRequest`, `Untrusted` (`migrate`, `trusted_table` or `lock_trusted_table` refused a table; see [Schema migrations](#schema-migrations)), `NoColumn`, `BadValue`, `RolledBack`, `Unusable` |
 
 ## TLS
 
@@ -58,7 +58,7 @@ let config = Config::new("db.example.com", 5432, "app").password(&secret).tls(st
 - **`SSLRequest`** is the way in by default: eight bytes, then one byte back. Only `S` goes on. `N`, an `ErrorResponse`, another byte and a closed connection are all errors (`Error::NoTls` for the first two). The server's own text is never read, because it has not proved who it is.
 - **Bytes after the `S` are refused** (CVE-2021-23214: someone on the path adds bytes to the `S` so that they are read later as if they were part of the secure channel). The answer is read one byte at a time, and the socket is looked at straight afterwards: if anything is already waiting, the connection ends with a `Protocol` error and no `ClientHello` is sent. After the handshake the protocol decoder starts empty, so nothing from before the handshake can reach it.
 - **`Tls::direct`** is `sslnegotiation=direct` (PostgreSQL 17 and later): no `SSLRequest`, the handshake starts at once, and the server has to pick the ALPN name `postgresql` or the connection is refused. (The name is also offered with `SSLRequest`, where it is not required, as libpq does.)
-- The secure channel is `tls::stream::TlsStream`: TLS 1.3 with ChaCha20-Poly1305 or AES-128-GCM, and X25519 or P-256 key exchange (the client offers both and a share of each, so a server with only P-256, such as PostgreSQL before 18, is reached); A server that allows only `TLS_AES_256_GCM_SHA384` cannot be reached. An end of the connection without the server's `close_notify` is an error (`Error::Tls(Truncated)`), so a cut answer cannot look like a whole one. The statement deadline reaches the socket as it does for plain text. A dropped connection sends `Terminate` and then `close_notify`.
+- The secure channel is `tls::stream::TlsStream`: TLS 1.3 with ChaCha20-Poly1305 or AES-128-GCM, and X25519MLKEM768, X25519 or P-256 key exchange (the client offers all three and a share of each, so the hybrid protects recorded traffic against a later quantum computer where the server takes it, certificates staying classical, and a server with only P-256, such as PostgreSQL before 18, is reached); A server that allows only `TLS_AES_256_GCM_SHA384` cannot be reached. An end of the connection without the server's `close_notify` is an error (`Error::Tls(Truncated)`), so a cut answer cannot look like a whole one. The statement deadline reaches the socket as it does for plain text. A dropped connection sends `Terminate` and then `close_notify`.
 - `Options::connect_timeout` counts the handshake too. The system clock is read once for each handshake, for the validity of the certificates.
 
 ## A hosted database
@@ -212,9 +212,9 @@ let applied = migrate(&mut db, &migrations)?;   // the versions it applied, in o
 ```
 
 - The list is a version, a name and one statement of SQL each. Versions must be strictly increasing; an empty name or SQL, or a duplicated or out-of-order version, is refused before anything is sent.
-- Each applied migration is recorded in a `schema_migrations` table (created if needed) together with the SHA-256 of its SQL text (`crypto::sha256`, as lower-case hex, with `\r\n` read as `\n`). The migration and its record run in one transaction: if either fails, both are rolled back.
+- Each applied migration is recorded in a `schema_migrations` table (created if needed) together with the SHA-256 of its SQL text (`crypto::sha256`, as lower-case hex, with `\r\n` read as `\n`). The migration and its record run in one `READ COMMITTED` transaction, whatever the database's default: if either fails, both are rolled back.
 - An advisory lock (`pg_advisory_lock`) keeps two processes from migrating at once. It is released explicitly when the connection is usable, and by the session ending otherwise.
-- The `schema_migrations` table counts only if it is a plain table of this connection's role, of the owner of the database or of a superuser, with no trigger that can run another role's function. It is looked at before it is read, and again, locked, before a record is written. A role that may create tables in the schema could otherwise make the table first, and so say what has run or have its own code run by whoever migrates. A table of any other role is refused, also when the connection's role is a member of that one, since its other members could do the same. The way out, after a look at what the table holds: migrate as the owner (`SET ROLE app_owner` before `migrate`, or once and for all `ALTER ROLE deployer SET role TO app_owner`), or give the table to the role that migrates (`ALTER TABLE schema_migrations OWNER TO deployer`). Rows are not judged, so grant nobody else `INSERT` on it. The two functions are public for a program with a table of the same kind: `trusted_table` and `lock_trusted_table`.
+- The `schema_migrations` table counts only if it is a plain table of this connection's role, of the owner of the database or of a superuser, with no trigger that can run another role's function. It is looked at before it is read, and again, locked, before a record is written. A role that may create tables in the schema could otherwise make the table first, and so say what has run or have its own code run by whoever migrates. A table of any other role is refused, also when the connection's role is a member of that one, since its other members could do the same. The way out, after a look at what the table holds: migrate as the owner (`SET ROLE app_owner` before `migrate`, or once and for all `ALTER ROLE deployer SET role TO app_owner`), or give the table to the role that migrates (`ALTER TABLE schema_migrations OWNER TO deployer`). Rows are not judged, so grant nobody else `INSERT` on it. The two functions are public for a program with a table of the same kind: `trusted_table` and `lock_trusted_table` (the latter only inside a `READ COMMITTED` transaction: under a stricter level it would not see a trigger made since the transaction began, and is refused; where the server's default is stricter, run `SET TRANSACTION ISOLATION LEVEL READ COMMITTED` as the transaction's first statement).
 - It refuses to run when the connection is already inside a transaction, when an applied migration's SQL text changed (the stored hash no longer matches), when the database has a version the list lacks, or when a version that was not applied is older than one that was. Migrations already applied with an unchanged text are skipped.
 - The migration SQL runs as written, with no values bound to it; the record's values travel in `Bind`, never inside the SQL.
 
@@ -291,3 +291,17 @@ stack/test.sh postgres
 ```
 
 The tests run a scripted fake server over loopback for the order of messages and for servers that misbehave. They also use the example of RFC 7677. The pool's tests use a fake server that takes many connections. For TLS (`src/tests/secure.rs`) the fake server speaks `SSLRequest` and then TLS with `tls::ServerConnection`, with certificates that the tests build and sign themselves: a good chain, a wrong name, an unknown root, no roots, a forged signature, an expired certificate, `N`, bytes after the `S`, direct negotiation with and without the ALPN name, a cut without `close_notify` and a silent server. Real runs against an official `postgres` image, with and without `ssl=on`, are done by hand for now (see the PR): `a_pool_against_a_real_server_shares_few_sessions_and_drops_bad_ones` is `#[ignore]`d and runs with `PGHOST` (and `PGPORT`) set, a role `alice` with the password `pencil` and a database `shop`, as `postgres-tests --ignored`.
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh message 1200   # from this folder
+```
+
+One libFuzzer target, built with rustc and linked with the libFuzzer of clang (no crate).
+
+| Target | Reads | Checks, besides the absence of a panic |
+|---|---|---|
+| `message` | any bytes as the messages of a server | bytes cut into any pieces give the same messages and the same error; the limit on a message body only refuses messages and never changes how one is read |
+
+**First run:** AlxcBTW, on Linux at `8e5bb81b4` with clang 21, ten minutes each on one core: `message` 55,687,566 inputs, nothing found.

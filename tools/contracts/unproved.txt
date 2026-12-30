@@ -1,0 +1,154 @@
+# Named `fn` declarations in `rattle/library` covered by `unproved` modules or `proved = False`.
+# Format (sorted by `crate | region | file | name`):
+#   crate | region | file | name | count | reason
+#
+# A new function or higher count in an unproved region fails `unproved.py --check` until recorded here
+# with a reason. Stale entries and excess counts fail too; run `python3 -B tools/contracts/unproved.py --write`
+# to shrink them (it never adds entries or raises counts).
+alloc | alloc-unproved | alloc/unproved.rt | assume_init | 1 | Boxes of uninitialized memory have no proof contract yet
+alloc | alloc-unproved | alloc/unproved.rt | new_uninit | 1 | Boxes of uninitialized memory have no proof contract yet
+alloc | alloc-unproved | alloc/unproved.rt | new_zeroed | 1 | Boxes of uninitialized memory have no proof contract yet
+alloc | alloc-unproved | alloc/unproved.rt | write | 1 | Boxes of uninitialized memory have no proof contract yet
+alloc | object-unproved | object/unproved.rt | downcast | 1 | Unpacking Box<dyn Any> / BoxDyn has no proof contract yet
+alloc | object-unproved | object/unproved.rt | into_parts | 1 | Unpacking Box<dyn Any> / BoxDyn has no proof contract yet
+alloc | vec-unproved | vec/unproved.rt | spare_capacity_mut | 1 | Returning Vec spare uninitialized capacity has no proof contract yet
+core | any-outline-unproved | any/outline.rt | is | 1 | Type outline equality has no proof contract yet
+core | mem-unproved | mem/unproved.rt | assume_init_read | 1 | Duplicating ownership via assume_init_read has no proof contract yet
+core | mem-unproved | mem/unproved.rt | drop | 1 | Leaving a &mut without a replacement value has no proof contract yet
+core | mem-unproved | mem/unproved.rt | take | 1 | Leaving a &mut without a replacement value has no proof contract yet
+core | mem-unproved | mem/unproved.rt | zeroed | 1 | Zero-initializing an arbitrary type has no proof contract yet
+core | object-unproved | object.rt | address_of_hidden | 1 | Extracting raw data address from RefDyn has no proof contract yet
+core | ptr-unproved | ptr/unproved.rt | $read | 1 | Volatile memory accesses have no device semantics or proof contract yet
+core | ptr-unproved | ptr/unproved.rt | $write | 1 | Volatile memory accesses have no device semantics or proof contract yet
+core | ptr-unproved | ptr/unproved.rt | read_volatile | 3 | Volatile memory accesses have no device semantics or proof contract yet
+core | ptr-unproved | ptr/unproved.rt | write_volatile | 2 | Volatile memory accesses have no device semantics or proof contract yet
+core | slice-disjoint-unproved | slice/disjoint/unproved.rt | align_to | 1 | Reinterpreting slice bytes as another element type has no proof contract yet
+core | slice-disjoint-unproved | slice/disjoint/unproved.rt | align_to_mut | 1 | Reinterpreting slice bytes as another element type has no proof contract yet
+core | slice-disjoint-unproved | slice/disjoint/unproved.rt | aligned_run | 1 | Reinterpreting slice bytes as another element type has no proof contract yet
+core | slice-disjoint-unproved | slice/disjoint/unproved.rt | greatest_divisor | 1 | Reinterpreting slice bytes as another element type has no proof contract yet
+gpu | proved = False | lib.rt | block_dim_x | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | block_dim_y | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | block_dim_z | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | block_index_x | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | block_index_y | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | block_index_z | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | clone | 2 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | get | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | grid_dim_x | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | grid_dim_y | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | grid_dim_z | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | index_x | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | is_empty | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | len | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | new | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_block_dim_x | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_block_dim_y | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_block_dim_z | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_block_index_x | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_block_index_y | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_block_index_z | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_grid_dim_x | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_grid_dim_y | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_grid_dim_z | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_sync_threads | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_thread_index_x | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_thread_index_y | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | rattle_gpu_thread_index_z | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | read | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | set | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | sync_threads | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | thread_index_x | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | thread_index_y | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | thread_index_z | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+gpu | proved = False | lib.rt | write | 1 | GPU kernel intrinsics and DevicePtr primitives are unproved (gpu sets proved = False)
+std | error-unproved | error/unproved.rt | downcast | 2 | Downcasting dyn Error lacks proof that a hidden type uniquely matches its outline
+std | error-unproved | error/unproved.rt | downcast_mut | 2 | Downcasting dyn Error lacks proof that a hidden type uniquely matches its outline
+std | error-unproved | error/unproved.rt | downcast_ref | 2 | Downcasting dyn Error lacks proof that a hidden type uniquely matches its outline
+std | error-unproved | error/unproved.rt | is | 2 | Downcasting dyn Error lacks proof that a hidden type uniquely matches its outline
+std | object-unproved | object/unproved.rt | from_box | 1 | Stopgap compiler hooks for upcasting/opening Rc<dyn> and Arc<dyn> (TODO(counted-dyn))
+std | object-unproved | object/unproved.rt | from_opened | 1 | Stopgap compiler hooks for upcasting/opening Rc<dyn> and Arc<dyn> (TODO(counted-dyn))
+std | object-unproved | object/unproved.rt | into_box | 1 | Stopgap compiler hooks for upcasting/opening Rc<dyn> and Arc<dyn> (TODO(counted-dyn))
+std | os-unproved | os/unproved.rt | execve | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | exit_group_at_once | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | fork | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | kill | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | raw_execve | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | raw_exit_group_at_once | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | raw_fork | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | raw_kill | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | raw_rt_sigaction | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | raw_rt_sigprocmask | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | raw_wait4 | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | set_signal_action | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | set_signal_mask | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.rt | wait4 | 1 | Process-spawning and signal Linux syscalls are outside the single-process proof model (#91)
+std | os-unproved | os/unproved.windows.rt | execve | 1 | Windows ENOSYS stubs matching os/unproved.rt for cross-platform process API (#91)
+std | os-unproved | os/unproved.windows.rt | exit_group_at_once | 1 | Windows ENOSYS stubs matching os/unproved.rt for cross-platform process API (#91)
+std | os-unproved | os/unproved.windows.rt | fork | 1 | Windows ENOSYS stubs matching os/unproved.rt for cross-platform process API (#91)
+std | os-unproved | os/unproved.windows.rt | kill | 1 | Windows ENOSYS stubs matching os/unproved.rt for cross-platform process API (#91)
+std | os-unproved | os/unproved.windows.rt | set_signal_action | 1 | Windows ENOSYS stubs matching os/unproved.rt for cross-platform process API (#91)
+std | os-unproved | os/unproved.windows.rt | set_signal_mask | 1 | Windows ENOSYS stubs matching os/unproved.rt for cross-platform process API (#91)
+std | os-unproved | os/unproved.windows.rt | wait4 | 1 | Windows ENOSYS stubs matching os/unproved.rt for cross-platform process API (#91)
+std | process-child | process/child.rt | flush | 1 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | fmt | 4 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | from_raw | 3 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | id | 1 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | kill | 1 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | new | 1 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | read | 2 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | read_both | 1 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | read_some | 1 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | try_wait | 1 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | wait | 1 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | wait_with_output | 1 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.rt | write | 1 | Managing child processes and pipes needs a multi-process model (#91)
+std | process-child | process/child.windows.rt | drain | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | flush | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | fmt | 4 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | from_raw | 3 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | id | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | kill | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | new | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | read | 2 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | read_both | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | read_some | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | try_wait | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | wait | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | wait_with_output | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-child | process/child.windows.rt | write | 1 | Windows twin of process/child.rt; child processes need a process model (#91)
+std | process-launch | process/launch.rt | output | 1 | Starting a child needs a process model (#91)
+std | process-launch | process/launch.rt | spawn | 1 | Starting a child needs a process model (#91)
+std | process-launch | process/launch.rt | status | 1 | Starting a child needs a process model (#91)
+std | process-spawn | process/spawn.rt | above_two | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | add_candidate | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | add_candidates | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | add_string | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | environment_of | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | fail | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | make_pipe | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | path_of | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | precedes | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | push_all | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | read_failure | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | run_child | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | set | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | start | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | stream_for | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | table_of | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | take_errors | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | take_output | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | take_writer | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.rt | wait_for | 1 | Linux fork/execve/wait4 process spawning needs a process model (#91)
+std | process-spawn | process/spawn.windows.rt | child_variables | 1 | Windows CreateProcessW spawning twin of process/spawn.rt (#91)
+std | process-spawn | process/spawn.windows.rt | error_of | 1 | Windows CreateProcessW spawning twin of process/spawn.rt (#91)
+std | process-spawn | process/spawn.windows.rt | invalid_name | 1 | Windows CreateProcessW spawning twin of process/spawn.rt (#91)
+std | process-spawn | process/spawn.windows.rt | is_path | 1 | Windows CreateProcessW spawning twin of process/spawn.rt (#91)
+std | process-spawn | process/spawn.windows.rt | start | 1 | Windows CreateProcessW spawning twin of process/spawn.rt (#91)
+std | process-spawn | process/spawn.windows.rt | stream_for | 1 | Windows CreateProcessW spawning twin of process/spawn.rt (#91)
+std | process-spawn | process/spawn.windows.rt | take_errors | 1 | Windows CreateProcessW spawning twin of process/spawn.rt (#91)
+std | process-spawn | process/spawn.windows.rt | take_output | 1 | Windows CreateProcessW spawning twin of process/spawn.rt (#91)
+std | process-spawn | process/spawn.windows.rt | take_writer | 1 | Windows CreateProcessW spawning twin of process/spawn.rt (#91)
+std | process-spawn | process/spawn.windows.rt | wide | 1 | Windows CreateProcessW spawning twin of process/spawn.rt (#91)
+std | rc-object-counts-unproved | rc/object/counts/unproved.rt | downcast | 1 | Downcasting Rc<dyn Any> has no proof contract yet
+std | string-unproved | string/unproved.rt | as_mut_vec | 1 | No clause can enforce UTF-8 validity when a mutable Vec borrow ends
+std | sync-arc-object-counts-unproved | sync/arc/object/counts/unproved.rt | downcast | 1 | Downcasting Arc<dyn Any> has no proof contract yet

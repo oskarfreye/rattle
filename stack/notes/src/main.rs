@@ -1,5 +1,6 @@
-//! Runs the notes example: `notes [ADDRESS] [--tls CHAIN KEY]`, by default 0.0.0.0:8080 (the
-//! port can also come from `PORT`, as container platforms set it). With `--tls` it speaks
+//! Runs the notes example: `notes [ADDRESS] [--tls CHAIN KEY]`, by default 127.0.0.1:8080, and
+//! 0.0.0.0 with `--tls`, `NOTES_SECURE=1` or a `PORT` (which container platforms set, and which
+//! also gives the port). With `--tls` it speaks
 //! HTTPS, with the certificate chain and the key read from those PEM files.
 //!
 //! `NOTES_DB` is the database file (default `notes.db` in the current
@@ -19,7 +20,8 @@ use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let options = match notes::parse_args(&args, std::env::var("PORT").ok().as_deref()) {
+    let behind_tls = std::env::var("NOTES_SECURE").is_ok_and(|v| v == "1");
+    let options = match notes::parse_args(&args, std::env::var("PORT").ok().as_deref(), behind_tls) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("notes: {message}");
@@ -46,8 +48,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let keys = Keys::new(&[&key]).map_err(|e| format!("NOTES_KEY: {e:?}"))?;
     let store = Store::open(&path, notes::MAX_USERS, notes::MAX_NOTES)?;
-    let listener = TcpListener::bind(&options.address)?;
-    let behind_tls = std::env::var("NOTES_SECURE").is_ok_and(|v| v == "1");
+    let listener = match TcpListener::bind(&options.address) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("notes: cannot listen on {}: {error}", options.address);
+            std::process::exit(1);
+        }
+    };
     let mut config = Config::new(keys, behind_tls);
     config.client_header = std::env::var("NOTES_CLIENT_HEADER").ok().filter(|name| !name.is_empty());
     let scheme = if tls.is_some() { "https" } else { "http" };

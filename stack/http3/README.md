@@ -1,8 +1,16 @@
 # http3
 
-HTTP/3 for the Rattle back end. So far its two ends and one part between them: the packets of QUIC version 1 ([RFC 9000](https://www.rfc-editor.org/rfc/rfc9000), [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001)), what HTTP/3 puts on QUIC's streams ([RFC 9114](https://www.rfc-editor.org/rfc/rfc9114), [RFC 9204](https://www.rfc-editor.org/rfc/rfc9204)), and the recovery of lost packets ([RFC 9002](https://www.rfc-editor.org/rfc/rfc9002)). The connection that joins them is missing, so it serves nothing yet. Tracking: [#69](https://github.com/rattle-foundation/rattle/issues/69).
+HTTP/3 for the Rattle back end. This crate reads and writes QUIC version 1 packets ([RFC 9000](https://www.rfc-editor.org/rfc/rfc9000), [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001)), handles loss recovery ([RFC 9002](https://www.rfc-editor.org/rfc/rfc9002)) and describes what HTTP/3 puts on streams ([RFC 9114](https://www.rfc-editor.org/rfc/rfc9114), [RFC 9204](https://www.rfc-editor.org/rfc/rfc9204)). The server connection reaches the first ClientHello. It cannot serve requests yet. See [#1143](https://github.com/rattle-foundation/rattle/issues/1143).
 
-All code here is pure (no sockets, no clocks, no threads, no `unsafe`, only the standard library, [`crypto`](../crypto/README.md) and the Huffman code of [`http2`](../http2/README.md)) so it can be verified in AnTT when moved from `.rs` to `.rt`. Today it is tested, not proved.
+The crate uses no sockets, clocks, threads or `unsafe`. It calls [`crypto`](../crypto/README.md), the handshake readers of [`tls`](../tls/README.md), the Huffman code of [`http2`](../http2/README.md) and [`http`](../http/README.md). It has tests. Proofs in AnTT are future work.
+
+## One server connection
+
+`conn::ServerConnection::new(original, local, deadline)` takes the client's original destination connection ID, the server's source ID and an absolute deadline in microseconds. The caller routes datagrams from one address to this connection and supplies monotone times. Call `receive(datagram, now)` for a UDP payload and `on_timeout(now)` when `timer()` is due. A peer close or expiry ends the exchange silently. A local error can send one transport close. Check `end()` for the reason.
+
+The connection opens Initial packets and tracks the 64 highest packet numbers. Once it has 64, it drops any packet below them. It sends an immediate ACK for every other new packet that asks for one. It counts a datagram once, including coalesced packets. Before address validation each byte received allows three bytes out, including the header and tag ([RFC 9000 §8.1](https://www.rfc-editor.org/rfc/rfc9000.html#section-8.1)). Initial keys stop at 2²³ packets sealed or after more than 2⁵² failed authentications ([RFC 9001 §6.6](https://www.rfc-editor.org/rfc/rfc9001.html#section-6.6)).
+
+QUIC reassembles up to 16 KiB of Initial CRYPTO data and passes only contiguous bytes to the TLS handshake reader. Overlaps must agree. `Output::hello` supplies the exact ClientHello once, without TLS records. Bytes left at this level, even beyond a gap, are an error and cannot cross a key change ([RFC 9001 §4.1.3](https://www.rfc-editor.org/rfc/rfc9001.html#section-4.1.3)). The client's transport parameters must identify its source ID. They remain `unconfirmed_params` until TLS has checked the client's Finished. Nothing here applies them.
 
 ## Current scope: packets
 
@@ -39,7 +47,7 @@ Left to the caller: what to send again, sending the probes, pacing (`pace` tells
 
 | Part | What it needs |
 |---|---|
-| A connection: TLS handshake, streams, when to acknowledge, limits on key use | The modules above and `tls`. The rules that take a connection's state (stream limits, flow control, connection IDs in use, push IDs) belong there |
+| The rest of the connection | TLS flights, key changes, address validation, Retry, loss recovery for sent data, streams, flow control, connection ID changes, idle timeout and draining. The Initial deadline above is fixed |
 | A UDP socket in `server` | A connection. On Windows its loop goes on after a reset: there `recv_from` gives `ConnectionReset` once when an earlier datagram found nobody, in Rattle as in Rust, and the next call waits as usual |
 | AES-256-GCM packets | HKDF with SHA-384 in `crypto` |
 
@@ -47,7 +55,10 @@ Left to the caller: what to send again, sending the probes, pacing (`pace` tells
 
 ```sh
 stack/test.sh http3
+python3 stack/controls.py http3
 ```
+
+A scripted client splits the ClientHello of RFC 9001 Appendix A.2, loses a packet and reorders and repeats fragments. It opens the ACKs and closes. Tests also cut the message at every byte and check both sides of the byte budget and key limits.
 
 They check the examples of both RFCs byte for byte: the integers and packet numbers of RFC 9000 Appendix A, and from RFC 9001 Appendix A the client's and the server's Initial packets, the Retry packet, the ChaCha20-Poly1305 packet and the secret after a key update. Every frame type is compared with its bytes, read back, and refused when cut anywhere. Each limit is tested on both sides of its border, each frame in each kind of packet, and a packet with any one bit changed must not open. Random and damaged input must not make a reader panic.
 
@@ -60,7 +71,7 @@ For QPACK, the whole conversation of RFC 9204 Appendix B comes out the same byte
 ## Fuzzing
 
 ```sh
-sh fuzz/run.sh frame 1200   # or qpack, packet
+sh fuzz/run.sh frame 1200   # or qpack, packet, conn
 ```
 
 libFuzzer targets, built with rustc and linked with the libFuzzer of clang (no crate).
@@ -70,7 +81,8 @@ libFuzzer targets, built with rustc and linked with the libFuzzer of clang (no c
 | `frame` | any bytes as the frames of a stream | a stream cut into any pieces gives the same frames and the same end |
 | `qpack` | any bytes as QPACK; fields made from them | what is written with the dynamic table reads back |
 | `packet` | any bytes as QUIC frames | each frame written and read again is the same |
+| `conn` | any bytes as the payloads of a client's Initial packets, sealed and coalesced | the ClientHello comes out at most once, nothing after the end, and each reply is one ACK or close that opens |
 
-On Linux (2 vCPUs of an Intel Xeon at 2.20 GHz, rustc 1.90.0, clang 18.1.3), each target ran 5 minutes under libFuzzer (`frame` 4.8 million inputs, `qpack` 0.39 million, `packet` 5.8 million), and nothing was found.
+On Linux (2 vCPUs of an Intel Xeon at 2.20 GHz, rustc 1.90.0, clang 18.1.3), each target but `conn` ran 5 minutes under libFuzzer (`frame` 4.8 million inputs, `qpack` 0.39 million, `packet` 5.8 million), and nothing was found.
 rustc 1.100.1 crashes with the coverage flags of
 `run.sh`; `RUSTUP_TOOLCHAIN=1.90.0` works.

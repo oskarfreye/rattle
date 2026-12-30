@@ -100,7 +100,7 @@ class CheckTests(Project):
             # as an earlier script left it: it gave a Mac's `lint` no `--target`, and its key named none
             job = m.Build(self.namespace(), "check")
             file = job.out / "hello.lints"
-            job.remember(file.name, job.key(["hello"], ["lint"]), [file])
+            job.remember(file.name, job.key(["hello"], ["lint"]), [file], ["hello"])
         seen = []
 
         def run(job, command, *rest, **keywords):
@@ -333,8 +333,26 @@ class CheckTests(Project):
         self.assertIsNone(watch.result.problem)
         self.assertNotIn("proved by", shown.getvalue())
 
+    def test_watch_prove_starts_no_proof_on_a_mac(self):
+        with mock.patch.object(m.Build, "run", fake_build([])), _cwd(self.folder), \
+                mock.patch.object(m._Phase, "start", side_effect=AssertionError("a proof was started")):
+            watch = m.Watch(self.namespace(prove=True, prove_after=0), io.StringIO())
+            watch.cycle()
+            self.assertTrue(watch.result.ok, watch.result.problem)
+            self.assertIsNotNone(watch.prove_at)  # it is due
+            watch.tick()
+        self.assertIsNone(watch.prove_at)
+        self.assertNotIn("prove", watch.phases)
+
     def test_the_note_after_a_check_says_where_proofs_are(self):
-        self.assertIn("on Linux only", m.not_checked_note())
+        self.assertIn("on Linux and Windows only", m.not_checked_note())
+
+    def test_status_says_why_nothing_is_proved_and_does_not_send_to_prove(self):
+        with _cwd(self.folder):
+            code, out, err = run_cargo_rattle("status")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("not proved here: `prove` runs on Linux and Windows only", out)
+        self.assertNotIn(m.NOT_PROVED_HERE, out)
 
 
 class OneStepCommandTests(Project):
@@ -352,12 +370,16 @@ class OneStepCommandTests(Project):
 
 
 class TestTests(Project):
-    def test_test_on_a_mac_without_a_bazel_module_names_what_works_there(self):
-        with _cwd(self.folder):
-            code, out, err = run_cargo_rattle("test", "--compiler", str(self.package))
-        self.assertNotEqual(code, 0)
-        self.assertIn("test --doc", err)
-        self.assertIn("nothing that is built on a Mac is proved", err)
+    def test_test_on_a_mac_names_what_works_there_and_runs_no_compiler(self):
+        """In a package, whose tests are built step by step, and in a folder with neither a package nor a Bazel module."""
+        for folder in (self.folder, self.tmp):
+            seen = []
+            with self.subTest(folder=folder.name), mock.patch.object(m.Build, "run", fake_build(seen)), _cwd(folder):
+                code, out, err = run_cargo_rattle("test", "--compiler", str(self.package))
+                self.assertNotEqual(code, 0)
+                self.assertIn("test --doc", err)
+                self.assertIn("nothing that is built on a Mac is proved", err)
+                self.assertEqual(seen, [])
 
 
 class DocTestCommand(unittest.TestCase):

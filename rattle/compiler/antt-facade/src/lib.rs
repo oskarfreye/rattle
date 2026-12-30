@@ -38,8 +38,10 @@ mod shares;
 mod stacks;
 mod term;
 mod threads;
+mod values;
 
 pub use check::check;
+pub use check::editor::{Documents, documents, serve};
 pub use import_line::names_in_import;
 pub use import_line::whole_paths;
 pub use levels::Level;

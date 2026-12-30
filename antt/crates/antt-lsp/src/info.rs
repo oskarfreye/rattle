@@ -541,13 +541,15 @@ impl Info {
     pub fn render(&self) -> String {
         let place = &self.place;
         let (l, c) = place.pos;
+        // (a file's name may hold a line end, which must not begin a line of the report)
+        let path = crate::printable::line(&self.path);
         let mut out = String::new();
         // (a file that was not analyzed has no token to speak of, not even "none here")
         if self.refused.is_none() {
             // (of a stretch: the term's own stretch, in the form in which it can be asked again)
             out += &match &place.term {
-                Some(((to_l, to_c), _)) => format!("{}:{l}:{c}-{to_l}:{to_c}: ", self.path),
-                None => format!("{}:{l}:{c}: ", self.path),
+                Some(((to_l, to_c), _)) => format!("{path}:{l}:{c}-{to_l}:{to_c}: "),
+                None => format!("{path}:{l}:{c}: "),
             };
             // a text's first line only, so that every item stays on one line
             let first_line = |s: &str| {
@@ -591,12 +593,12 @@ impl Info {
             }
         }
         let at = |site: &Site, home: &Home| match (site, home) {
-            ((p, Some(((l, c), _)), _), _) => format!("{p}:{l}:{c}"),
+            ((p, Some(((l, c), _)), _), _) => format!("{}:{l}:{c}", crate::printable::line(p)),
             ((_, None, Some(item)), Home::Built(module)) => {
                 format!("{item}, in the built module {module}")
             }
             ((_, None, None), Home::Built(module)) => format!("the built module {module}"),
-            ((p, None, _), _) => format!("{p} (position unavailable)"),
+            ((p, None, _), _) => format!("{} (position unavailable)", crate::printable::line(p)),
         };
         for (site, home) in place.definitions.iter().zip(&place.homes) {
             out += &format!("  defined at:  {}\n", at(site, home));
@@ -646,29 +648,29 @@ impl Info {
                     continue;
                 }
             }
-            out += &format!("{}:{l}:{c}: {}: {}\n", self.path, d.kind, d.message);
+            out += &format!("{}:{l}:{c}: {}: {}\n", path, d.kind, d.message);
         }
         if faults + others > 0 {
             out += &format!(
-                "  (elsewhere in the file: {faults} more errors or warnings, {others} goals or notes; antt check --allow-holes {} lists the errors, antt report everything)\n",
-                self.path
+                "  (elsewhere in the file: {faults} more errors or warnings, {others} goals or notes; antt check --allow-holes {path} lists the errors, antt report everything)\n"
             );
         }
         // (whatever else is said: a check of the front end's own failed)
         if !self.caught.is_empty() {
             out += &format!(
                 "{}: internal checks of the tool failed while this file was analyzed, {} time(s), and the analysis went on: some of its answers may be missing. That is a bug in the tool, not a mistake in your source. Please report the lines below, with the file, to the tool's owners.\n",
-                self.path,
+                path,
                 self.caught.len()
             );
         }
         for c in &self.caught {
             out += &format!(
                 "{}:   in `{}` of module `{}` ({}): {}\n",
-                self.path, c.declaration, c.module, c.during, c.what
+                path, c.declaration, c.module, c.during, c.what
             );
         }
-        out
+        // (the text that was asked about, and what was said of it, comes from the file)
+        crate::printable::lines(&out).into_owned()
     }
 
     /// For a program: one object.

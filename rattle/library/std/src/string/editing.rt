@@ -125,6 +125,12 @@ impl String {
         }
     {
         let Range { start, end } = slice::range(range, ..self.len());
+        if !self.as_str().is_char_boundary(start) {
+            core::panicking::abort("start of range should be a character boundary");
+        }
+        if !self.as_str().is_char_boundary(end) {
+            core::panicking::abort("end of range should be a character boundary");
+        }
         self.as_str().get(start..end).unwrap();
         self.replace_between(start, end, text);
     }
@@ -143,7 +149,13 @@ impl String {
         }
     {
         let Range { start, end } = slice::range(range, ..self.len());
-        self.as_str().get(start..end).expect("range out of bounds");
+        if !self.as_str().is_char_boundary(start) {
+            core::panicking::abort("assertion failed: self.is_char_boundary(start)");
+        }
+        if !self.as_str().is_char_boundary(end) {
+            core::panicking::abort("assertion failed: self.is_char_boundary(end)");
+        }
+        self.as_str().get(start..end).unwrap();
         self.repeat_between(start, end);
     }
 

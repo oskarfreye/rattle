@@ -11,7 +11,13 @@ import re
 import shutil
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 SRC, L, DST = sys.argv[1:4]
+refuse_links(SRC)
+if os.path.islink(DST):
+    sys.exit(f"{DST} is a symbolic link")
 meta = json.load(open(SRC + "/meta.json"))
 fam = {
     l.split("\t")[0]: l.rstrip("\n").split("\t")
@@ -32,7 +38,11 @@ folder = sorted(f for f, n in cnt.items() if n >= 3)[
     0
 ]  # the first folder with three clean families by clauses
 M = [m for m in meta if m["folder"] == folder]
-shutil.rmtree(DST, ignore_errors=True)
+# (the generators name a folder by letters and digits: a name with a path in it would lead out of SRC and DST)
+if not re.fullmatch(r"[A-Za-z0-9_-]+", folder):
+    sys.exit(f"{SRC}/meta.json: {folder!r} is no name of a folder of a set")
+if os.path.lexists(DST):
+    shutil.rmtree(DST)
 for k in "ve":
     os.makedirs("%s/%s/%s" % (DST, k, folder))
     for a, b in (
@@ -66,10 +76,28 @@ def edit(k, pat, old, new, times):
 
 f1, f2, f3 = ok[0], ok[1], ok[2]
 lab = lambda f: f["parts"][1]["label"]
-edit("e", r"^  g%d-%s .* = zero$" % (f1["fid"], lab(f1)), " = zero", " = suc zero", 1)
-edit("e", r"^  i%d-%s .* = zero$" % (f1["fid"], lab(f1)), " = zero", " = suc zero", 1)
-edit("v", r"^  g%d-%s .* = zero$" % (f2["fid"], lab(f2)), " = zero", " = record {}", 1)
-edit("v", r"^  w%d-%s = " % (f3["fid"], lab(f3)), " = ", " = kI ", 1)
+edit(
+    "e",
+    r"^  g%d-%s .* = zero$" % (f1["fid"], re.escape(lab(f1))),
+    " = zero",
+    " = suc zero",
+    1,
+)
+edit(
+    "e",
+    r"^  i%d-%s .* = zero$" % (f1["fid"], re.escape(lab(f1))),
+    " = zero",
+    " = suc zero",
+    1,
+)
+edit(
+    "v",
+    r"^  g%d-%s .* = zero$" % (f2["fid"], re.escape(lab(f2))),
+    " = zero",
+    " = record {}",
+    1,
+)
+edit("v", r"^  w%d-%s = " % (f3["fid"], re.escape(lab(f3))), " = ", " = kI ", 1)
 open(DST + "/folder.txt", "w").write(folder)
 print(
     "planted: TERM in family %d at %s; VERDICT in %d at %s; VOID in %d at %s"

@@ -293,6 +293,39 @@ class PublishGood(Case):
         self.refused(self.publish(folder), "requires-unsupported", "step 3", "Take `requires` out")
         self.assertEqual(self.snapshot(self.index), before)
 
+    def test_a_dep_on_an_optional_library_crate_passes_while_it_is_not_reserved(self):
+        """reserved.txt lists only the 10 names of #706/#893, but `_library(rctx)` in
+        crates.bzl still builds all eleven library crates, so `arena`, `bump`, `gpu` and
+        `half` stay valid deps (see `_LIBRARY_CRATES` in cargo-rattle)."""
+        reserved = (self.index / "reserved.txt").read_text(encoding="utf-8").splitlines()
+        for idx, (key, dep) in enumerate((("deps", "arena"), ("deps", "bump"),
+                                          ("test_deps", "gpu"), ("deps", "half"))):
+            with self.subTest(key=key, dep=dep):
+                self.assertNotIn(dep, reserved)
+                pkg = f"parser{idx}"
+                folder = self.package(
+                    name=pkg,
+                    manifest={"name": pkg, "version": "0.1.0",
+                              "crates": {pkg: {"path": ".", key: ["std", dep]}}},
+                )
+                status, out, err = self.publish(folder)
+                self.assertEqual(status, 0, out + err)
+
+    def test_a_package_may_be_named_after_an_optional_library_crate(self):
+        """arena, bump, gpu and half are free package names once reserved.txt holds only
+        the 10 names settled by #706/#893."""
+        reserved = (self.index / "reserved.txt").read_text(encoding="utf-8").splitlines()
+        for name in ("arena", "bump", "gpu", "half"):
+            with self.subTest(name):
+                self.assertNotIn(name, reserved)
+                folder = self.package(
+                    name=name,
+                    manifest={"name": name, "version": "0.1.0",
+                              "crates": {name: {"path": "."}}},
+                )
+                status, out, err = self.publish(folder)
+                self.assertEqual(status, 0, out + err)
+
     def test_a_dep_on_a_crate_of_another_package_is_refused_while_crates_bzl_refuses_it(self):
         for key in ("deps", "test_deps"):
             with self.subTest(key):
@@ -440,9 +473,20 @@ class PublishRefuses(Case):
                 self.refused(self.publish(self.package(), "--description", text), "text-form")
 
     def test_a_crate_that_is_not_named_after_the_package(self):
+        # RFC 0000 #965: the package name prefix is now a recommendation, not mandatory.
+        # A crate named "other" in package "parser" is accepted.
         folder = self.package(manifest={"name": "parser", "version": "0.1.0",
                                         "crates": {"other": {"path": "."}}})
-        self.refused(self.publish(folder), "crates-form", "parser_")
+        status, out, err = self.publish(folder)
+        self.assertEqual(status, 0, err)
+
+    def test_a_crate_name_that_is_invalid_syntax_is_refused(self):
+        for bad in ("0http", "_http", "http_A", "my-crate", "a" * 65, "con", "nul", "std", "core",
+                    "other___codec", "parser___", "parser____codec", "parser___a___b"):
+            with self.subTest(bad):
+                folder = self.package(manifest={"name": "parser", "version": "0.1.0",
+                                                "crates": {bad: {"path": "."}}})
+                self.refused(self.publish(folder), "crates-form")
 
     def test_a_requirement_the_index_does_not_have(self):
         self.other_packages_allowed()

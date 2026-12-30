@@ -19,9 +19,11 @@ see.
 """
 import argparse
 import difflib
+import json
 import os
 import subprocess
 import sys
+import threading
 from collections import Counter, defaultdict
 
 MAX_BYTES = 2 * 1024 * 1024  # a larger file is not read, and is reported
@@ -30,6 +32,11 @@ MAX_ATOMS = 300  # per function and kind of clause
 MAX_CITED = 6  # contracts named under a changed definition
 MAX_NAMES = 150  # definitions looked up in contracts at once
 MAX_CITING_FILES = 3000
+MAX_STEPS = 12  # spec definitions that use each other, followed this far to a citing contract
+MAX_EXPANDED = 200_000  # tokens that the names of one BUILD file may add by being written out
+MAX_SHARED = 2_000_000  # words of `mutual` headers, copied into each definition of their block, in one file
+MAX_MACRO_DEPTH = 8  # `macro_rules!` inside `macro_rules!`
+MAX_SECONDS = 300  # the whole comparison; a run that needs longer says that it could not compare
 MAX_ROWS = 400  # rows printed; the verdict is computed on all of them
 CELL = 110  # characters of a before or after cell
 
@@ -44,6 +51,9 @@ TRIVIAL = {"⊤", "true", "True", "tt", "Unit"}
 # Tiers, riskiest first. Tiers 0 and 1 are the risky kinds that need a name in the pull request.
 WEAKER, UNKNOWN, NOTE, ADDED = 0, 1, 2, 3
 TIER_NAME = {WEAKER: "weaker", UNKNOWN: "unknown", NOTE: "note", ADDED: "added"}
+
+JSON_VERSION = 1  # of the lines that `--message-format json` prints; see stack/cargo-rattle/CONTRACTS-JSON.md
+JSON_TEXT = 4000  # characters of a before or after text in JSON, which is read by a program and needs no table's cell
 
 
 # ---------------------------------------------------------------- output safety
@@ -169,6 +179,7 @@ class Fn:
         self.line = line
         self.marks = {}  # mark name -> line
         self.clauses = []  # (kind, label, tokens, line)
+        self.scopes = ()  # what it is written inside, outermost first: `mod x`, `impl A for B`, `trait T`, a function's name
 
 
 class RtFile:
@@ -239,11 +250,22 @@ def starts_clause(toks, i):
     return toks[i][0] in CLAUSES and (after in ("{", "*") or is_word(after[:1] or " "))
 
 
+def other_clause(toks, i):
+    """`ghost NAME: { .. }` and `for "..." { .. }` stand in a list of clauses too, and more may follow."""
+    if i + 2 >= len(toks):
+        return False
+    if toks[i][0] == "ghost":
+        return is_word(toks[i + 1][0][0]) and toks[i + 2][0] == ":"
+    return toks[i][0] == "for" and toks[i + 1][0].endswith('"')
+
+
 def parse_rt(text):
     return parse_tokens(rt_tokens(text))
 
 
-def parse_tokens(toks):
+def parse_tokens(toks, macros=0):
+    if macros > MAX_MACRO_DEPTH:
+        raise ValueError("macros are nested too deeply")
     n = len(toks)
     result = RtFile()
     scopes = []  # (depth at which the scope's block closes, label)
@@ -340,7 +362,7 @@ def parse_tokens(toks):
             closer = {"{": "}", "(": ")", "[": "]"}.get(opener, "}")
             end = match_close(toks, j, opener, closer)
             body = [x[0] for x in toks[j + 1 : end]]
-            inner = Counter(c[:3] for f in parse_tokens(toks[j + 1 : end]).fns.values() for c in f.clauses)
+            inner = Counter(c[:3] for f in parse_tokens(toks[j + 1 : end], macros + 1).fns.values() for c in f.clauses)
             result.macros[unique("macro " + name)] = (body, line, inner)
             pending = {}
             i = end + 1
@@ -379,6 +401,7 @@ def parse_tokens(toks):
             skip = 1 if toks[i + 1][0] == "$" else 0  # a function made by a macro is named `$name`
             name = ("$" if skip else "") + toks[i + 1 + skip][0]
             fn = Fn(unique(qualified(name)), name, line)
+            fn.scopes = tuple(s[1] for s in scopes)
             fn.marks = pending
             pending = {}
             j = i + 2 + skip
@@ -389,10 +412,10 @@ def parse_tokens(toks):
                     nest += 1
                 elif x in (")", "]"):
                     nest -= 1
-                elif nest <= 0 and (x in ("{", ";") or starts_clause(toks, j)):
+                elif nest <= 0 and (x in ("{", ";") or starts_clause(toks, j) or other_clause(toks, j)):
                     break
                 j += 1
-            while j < n and starts_clause(toks, j):
+            while j < n and (starts_clause(toks, j) or other_clause(toks, j)):
                 kind = toks[j][0]
                 clause_line = toks[j][1]
                 j += 1
@@ -400,7 +423,7 @@ def parse_tokens(toks):
                     kind += "*"
                     j += 1
                 label = []
-                while j < n and toks[j][0] not in ("{", ";") and not starts_clause(toks, j):
+                while j < n and toks[j][0] not in ("{", ";") and not (starts_clause(toks, j) or other_clause(toks, j)):
                     label.append(toks[j][0])
                     j += 1
                 if j < n and toks[j][0] == "{":
@@ -424,21 +447,17 @@ def parse_tokens(toks):
 
 def strip_parens(toks):
     toks = list(toks)
-    while len(toks) >= 2 and toks[0] == "(" and toks[-1] == ")" and _closes_last(toks):
-        toks = toks[1:-1]
-    return toks
-
-
-def _closes_last(toks):
-    depth = 0
+    closes = {}  # where the bracket that opens at a place is closed
+    opened = []
     for k, t in enumerate(toks):
-        if t in "([{" and len(t) == 1:
-            depth += 1
-        elif t in ")]}" and len(t) == 1:
-            depth -= 1
-            if depth == 0:
-                return k == len(toks) - 1
-    return False
+        if len(t) == 1 and t in "([{":
+            opened.append(k)
+        elif len(t) == 1 and t in ")]}" and opened:
+            closes[opened.pop()] = k
+    lo, hi = 0, len(toks)
+    while hi - lo >= 2 and toks[lo] == "(" and toks[hi - 1] == ")" and closes.get(lo) == hi - 1:
+        lo, hi = lo + 1, hi - 1
+    return toks[lo:hi]
 
 
 def split_top(toks, seps):
@@ -541,19 +560,27 @@ def compare_atoms(old, new, requires=False):
 def diff_fns(old, new, path_old, path_new, rows):
     """Compare two parsed functions (same key). Appends Rows."""
     name = new.name
-    where = dict(path=path_new, subject=name)
+    where = dict(path=path_new, subject=name, scopes=new.scopes)
     for mark in sorted(set(new.marks) - set(old.marks)):
         if mark in WEAK_MARKS:
-            rows.append(Row(WEAKER, "mark added #[%s]" % mark, line=new.marks[mark], after="#[%s]" % mark, **where))
+            rows.append(Row(WEAKER, "mark added #[%s]" % mark, line=new.marks[mark], after="#[%s]" % mark, change="added", **where))
     for mark in sorted(set(old.marks) - set(new.marks)):
+        # An explicit #[total] on this function also promises not to panic. Don't infer
+        # this from a surrounding default: #[partial] can opt out of #![total].
+        if (mark == "never_panics" and "total" in new.marks and not new.key.startswith("scope ")
+                and not any(m.startswith("cfg") for m in old.marks.keys() ^ new.marks.keys())):
+            rows.append(Row(NOTE, "no panic kept by #[total]", line=new.marks["total"],
+                            before="#[never_panics]", after="#[total]", **where))
+            continue
         if mark in STRONG_MARKS:
-            rows.append(Row(WEAKER, "mark dropped #[%s]" % mark, line=new.line, before="#[%s]" % mark, **where))
+            rows.append(Row(WEAKER, "mark dropped #[%s]" % mark, line=new.line, before="#[%s]" % mark, change="removed", **where))
     if old.clauses or new.clauses or old.key.startswith("scope "):
         for mark in sorted(set(old.marks) ^ set(new.marks)):
             if mark.startswith("cfg"):  # a condition can switch a contract off, as `#[cfg(any())]` does
                 added = mark in new.marks
                 rows.append(Row(UNKNOWN, "condition %s" % ("added" if added else "dropped"), line=new.marks.get(mark, new.line),
-                                before="" if added else "#[%s]" % mark, after="#[%s]" % mark if added else "", **where))
+                                before="" if added else "#[%s]" % mark, after="#[%s]" % mark if added else "",
+                                change="added" if added else "removed", **where))
     kinds = []
     for kind, _, _, _ in old.clauses + new.clauses:
         if kind not in kinds:
@@ -567,7 +594,7 @@ def diff_fns(old, new, path_old, path_new, rows):
         old_atoms = [(a, c) for c in olds for a in atoms(c[2])]
         new_atoms = [(a, c) for c in news for a in atoms(c[2])]
         if any(sum(1 for a, c in group if c is it) >= MAX_ATOMS for group in (old_atoms, new_atoms) for _, it in group[:: MAX_ATOMS]):
-            rows.append(Row(UNKNOWN, "%s changed, and is too long to compare" % kind, line=new.line, **where))
+            rows.append(Row(UNKNOWN, "%s changed, and is too long to compare" % kind, line=new.line, clause=kind, change="changed", **where))
         first = len(rows)
         pairs, lost, gained = compare_atoms([a for a, _ in old_atoms], [a for a, _ in new_atoms], is_req)
 
@@ -580,24 +607,25 @@ def diff_fns(old, new, path_old, path_new, rows):
         for tier, why, a, g in pairs:
             co, cn = clause_of(a, old_atoms), clause_of(g, new_atoms)
             rows.append(Row(tier, "%s %s (%s)" % (kind, "weakened" if tier == WEAKER else "changed", why), before=atom_text(a),
-                            after=atom_text(g), line=cn[3], label=cn[1] or co[1], **where))
+                            after=atom_text(g), line=cn[3], label=cn[1] or co[1], clause=kind,
+                            change="weakened" if tier == WEAKER else "changed", **where))
         for a in lost:
             co = clause_of(a, old_atoms)
             if is_req:
-                rows.append(Row(NOTE, "%s removed" % kind, before=atom_text(a), line=new.line, label=co[1], **where))
+                rows.append(Row(NOTE, "%s removed" % kind, before=atom_text(a), line=new.line, label=co[1], clause=kind, change="removed", **where))
             else:
-                rows.append(Row(WEAKER, "%s removed" % kind, before=atom_text(a), line=new.line, label=co[1], **where))
+                rows.append(Row(WEAKER, "%s removed" % kind, before=atom_text(a), line=new.line, label=co[1], clause=kind, change="removed", **where))
         for g in gained:
             cn = clause_of(g, new_atoms)
             if is_req:
-                rows.append(Row(WEAKER, "%s added" % kind, after=atom_text(g), line=cn[3], label=cn[1], **where))
+                rows.append(Row(WEAKER, "%s added" % kind, after=atom_text(g), line=cn[3], label=cn[1], clause=kind, change="added", **where))
             elif g[1] in TRIVIAL and not g[0]:
-                rows.append(Row(NOTE, "%s added, trivial" % kind, after=atom_text(g), line=cn[3], label=cn[1], **where))
+                rows.append(Row(NOTE, "%s added, trivial" % kind, after=atom_text(g), line=cn[3], label=cn[1], clause=kind, change="added", **where))
             else:
-                rows.append(Row(ADDED, "%s added" % kind, after=atom_text(g), line=cn[3], label=cn[1], **where))
+                rows.append(Row(ADDED, "%s added" % kind, after=atom_text(g), line=cn[3], label=cn[1], clause=kind, change="added", **where))
         if kind.rstrip("*") not in ORDERED and len(rows) == first and len(olds) == len(news) and sorted(c[1] for c in olds) != sorted(c[1] for c in news):
             # the same text under other names: the name of a `spec` or `canceled` clause says which one it is (a renamed `ensures` is harmless, as it always was)
-            rows.append(Row(UNKNOWN, "%s renamed" % kind, line=new.line, before=", ".join(sorted(str(c[1]) for c in olds)),
+            rows.append(Row(UNKNOWN, "%s renamed" % kind, line=new.line, clause=kind, change="changed", before=", ".join(sorted(str(c[1]) for c in olds)),
                             after=", ".join(sorted(str(c[1]) for c in news)), **where))
         if kind.rstrip("*") not in ORDERED:
             for row in rows[first:]:
@@ -657,44 +685,122 @@ def antt_lines(text):
     return out
 
 
+def starts_signature(words):
+    """Whether a line is `name : ..` or `name {levels} : ..`, which is where a definition with no keyword starts."""
+    if words[0] in ("}", ")", "]"):
+        return False
+    k = 1
+    if words[1:2] and words[1].startswith("{"):  # the level names, in as many words as they are written
+        depth = 0
+        while k < len(words):
+            if words[k] in (":", "="):  # a clause's `{x = p}`
+                return False
+            depth += words[k].count("{") - words[k].count("}")
+            k += 1
+            if depth <= 0:
+                break
+        if depth or not words[k - 1].endswith("}"):
+            return False
+    return words[k : k + 1] == [":"]
+
+
+def is_mark(words, k):
+    """Whether words[k] stands in front of what it defines. `abbrev instance : ..` defines `instance`."""
+    if starts_signature(words[k:]):
+        return False
+    if words[k] == "pattern":
+        return words[k + 1 : k + 2] in (["abbrev"], ["unfoldable"], ["pub"])
+    if words[k] in ("ruleset", "instances"):  # a set of lemmas: `ruleset NAME = (..)`
+        return words[k + 2 : k + 3] == ["="]
+    return words[k] in MODIFIERS
+
+
+def header_goes_on(header, words):
+    """Whether a line still belongs to the `mod` header `header`, which has not reached its `where`."""
+    text = " ".join(header)
+    unclosed = sum(map(text.count, "([{⦃")) > sum(map(text.count, ")]}⦄"))
+    return header[-1] != "where" and (unclosed or words[0][0] in "([{⦃" or words[-1] == "where")
+
+
+def opens_mutual(words):
+    """Whether a line is `mutual`, with or without the marks that AnTT takes in front of it (`abbrev mutual`)."""
+    return words[-1] == "mutual" and all(w in MODIFIERS or w == "pattern" for w in words[:-1])
+
+
 def parse_antt(text):
     """Top-level items as {key: (kind words, tokens, line)}; a key is `mod::name`, and repeats as `name#2`.
 
-    A `mod` header is an item of its own; the definitions indented under it are items too.
+    An item starts at a keyword or at `name :`. A line `unfolding NAME` starts none: it belongs to the definition
+    that it stands in or before. A `mod` header, in as many lines as it takes to its `where`, is an item of its own;
+    the definitions indented under it are items too. So are those under `mutual`, however it is marked: the `mutual`
+    line and the block's own lines, which stand before its first definition, are words of each of its definitions.
     """
     items = {}
     seen = Counter()
     current = None
-    mods = []  # (indent of the `mod` line, indent of its first child or None, name)
+    shared = 0  # words of `mutual` headers copied so far
+    mods = []  # [indent of the `mod` or `mutual` line, indent of its first child or None, name, block or None]
+
+    def close():
+        nonlocal current
+        block = mods.pop()[3]
+        if block and not block["members"]:  # no definition took its words: none may be lost
+            if current is None:
+                current = "mutual"
+                seen[current] += 1
+                items[current] = [(), [], block["at"]]
+            items[current][1].extend(block["head"] + block["lines"])
+
     for number, raw in enumerate(antt_lines(text), 1):
         if not raw.strip():
             continue
         words = raw.split()
         indent = len(raw) - len(raw.lstrip())
         while mods and indent <= mods[-1][0] and words[0] not in ("}", ")"):
-            mods.pop()
+            close()
+        if mods and mods[-1][1] is None and not mods[-1][3] and indent > mods[-1][0] and header_goes_on(items[current][1], words):
+            items[current][1].extend(words)
+            continue
         if mods and mods[-1][1] is None:
-            mods[-1] = (mods[-1][0], indent, mods[-1][2])
+            mods[-1][1] = indent
         top = (indent == 0) if not mods else (indent == mods[-1][1])
-        if top and words[0] in DECL_WORDS:
+        if top and opens_mutual(words):
+            mods.append([indent, None, "", {"head": words, "lines": [], "members": 0, "at": number}])
+            continue
+        block = mods[-1][3] if mods else None
+        # before the first item there is none to belong to, and no line may be lost
+        starts = words[0] in DECL_WORDS and (words[0] != "unfolding" or current is None) or words[0] not in DECL_WORDS and is_mark(words, 0) or starts_signature(words)
+        if block and not block["members"] and not (top and starts and words[0] != "unfolding"):
+            block["lines"].extend(words)  # the block's own `unfolding` line
+            continue
+        if top and starts:
             lead = []
             k = 0
-            while k < len(words) and words[k] in MODIFIERS:
+            while k < len(words) and is_mark(words, k):
                 lead.append(words[k])
                 k += 1
             is_mod = k < len(words) and words[k] == "mod"
             if is_mod:
                 lead, k = lead + ["mod"], k + 1
             name = words[k].rstrip(":") if k < len(words) else "?"
-            qualified = "::".join([m[2] for m in mods] + [name])
+            qualified = "::".join([m[2] for m in mods if m[2]] + [name])
             seen[qualified] += 1
             key = qualified if seen[qualified] == 1 else "%s#%d" % (qualified, seen[qualified])
             current = key
-            items[key] = [tuple(lead), list(words), number]
+            blocks = [m[3] for m in mods if m[3]]
+            shared += sum(len(b["head"]) + len(b["lines"]) for b in blocks)
+            if shared > MAX_SHARED:
+                raise ValueError("`mutual` headers are too long to copy into each definition")
+            own = [word for b in blocks for word in b["head"] + b["lines"]]
+            for b in blocks:
+                b["members"] += 1
+            items[key] = [tuple(lead), own + words, number]
             if is_mod:
-                mods.append((indent, None, name))
+                mods.append([indent, None, name, None])
         elif current is not None:
             items[current][1].extend(words)
+    while mods:
+        close()
     return {k: (v[0], tuple(v[1]), v[2]) for k, v in items.items()}
 
 
@@ -799,13 +905,17 @@ def assignment_end(toks, i):
     return len(toks)
 
 
-def expand_names(tokens, consts):
-    """The tokens with each name that the file assigned at top level replaced by its value, in parentheses."""
+def expand_names(tokens, consts, room):
+    """The tokens with each name that the file assigned at top level replaced by its value, in parentheses.
+    `room` is a list of one number: the tokens that the file may still add."""
     for _ in range(3):
         out = []
         changed = False
         for k, t in enumerate(tokens):
             if t in consts and not (k + 1 < len(tokens) and tokens[k + 1] == "="):
+                room[0] -= len(consts[t]) + 2
+                if room[0] < 0:
+                    raise ValueError("the names of this file write out to too many tokens")
                 out += ["("] + consts[t] + [")"]
                 changed = True
             else:
@@ -855,19 +965,30 @@ def parse_bazel(text):
     first_call = {}
     calls_in = []
     consts = {}  # NAME = value at top level, so that `srcs = NAME` is read with its value
+    room = [MAX_EXPANDED]
+    scanned = [50 * n + 100_000]  # tokens that may be looked at again: calls inside calls cost their depth
+
+    def look(count):
+        scanned[0] -= count
+        if scanned[0] < 0:
+            raise ValueError("calls or brackets of this file are nested too deeply")
+
     while i < n:
         t = toks[i][0]
         if not opened and i + 2 < n and is_word(t[0]) and toks[i + 1][0] == "=" and toks[i + 2][0] != "=":
-            consts[t] = [x[0] for x in toks[i + 2 : assignment_end(toks, i)]][:5000]
+            after = assignment_end(toks, i)
+            look(after - i)
+            consts[t] = [x[0] for x in toks[i + 2 : after]][:5000]
         if t in ("[", "(", "{"):
             opened.append((i, len(calls_in)))
             if t == "(" and i > 0 and is_word(toks[i - 1][0][0]) and toks[i - 1][0] not in ("for", "in", "if", "not", "else", "and", "or"):
                 end = match_close(toks, i, "(", ")")
+                look(end - i)
                 args = split_top([x[0] for x in toks[i + 1 : end]], (",",))
                 attrs = {}
                 for arg in args:
                     if len(arg) >= 2 and arg[1] == "=" and is_word(arg[0][0]):
-                        attrs[arg[0]] = expand_names(arg[2:], consts) if consts else arg[2:]
+                        attrs[arg[0]] = expand_names(arg[2:], consts, room) if consts else arg[2:]
                 if "name" in attrs:
                     kind = toks[i - 1][0]
                     base = "%s %s" % (kind, " ".join(attrs["name"]))
@@ -879,6 +1000,7 @@ def parse_bazel(text):
             if opened:
                 start, mark = opened.pop()
                 if t == "]":
+                    look(i - start)
                     # a comprehension: `for names in LIST` inside this bracket
                     depth = 0
                     for k in range(start + 1, i):
@@ -902,8 +1024,117 @@ def parse_bazel(text):
 
 # ---------------------------------------------------------------- rows
 
+def change_of(kind):
+    """removed, weakened, added or changed, from the words of a row's `kind` (a row that says it itself needs no guess)."""
+    words = set(kind.replace(",", " ").replace("(", " ").replace(")", " ").split())
+    if "changed" in words:
+        return "changed"
+    if words & {"removed", "dropped", "gone", "lost", "shrank"} or "taken out" in kind:
+        return "removed"
+    if "weakened" in words:
+        return "weakened"
+    if words & {"added", "gained", "grew"}:
+        return "added"
+    return "changed"
+
+
+def rule_of(kind):
+    """A name for the kind of a row that stays the same when a number or a name in it does not: lowercase words with
+    dashes, without what stands in brackets and without a number (`ensures weakened (assumption added)` is `ensures-weakened`)."""
+    text = kind.split("(")[0] if "(" in kind else kind
+    words, word = [], ""
+    for c in text.lower() + " ":
+        if c.isascii() and c.isalnum():
+            word += c
+        elif word:
+            if not word.isdigit():
+                words.append(word)
+            word = ""
+    return "-".join(words) or "row"
+
+
+def _words_of_type(words):
+    """The name that a type or a trait in an `impl` line has, without its generic arguments, a borrow or a lifetime."""
+    out, depth, skip = [], 0, False
+    previous = ""
+    for w in words:
+        if skip:
+            skip = False
+        elif w == "<":
+            depth += 1
+        elif w == ">" and previous not in ("-", "="):
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if w == "'":
+                skip = True  # a lifetime: the word after it
+            elif w not in ("&", "*", "mut", "dyn", "const"):
+                out.append(w)
+        previous = w
+    return "".join(out) or None
+
+
+def impl_parts(label):
+    """(trait, type) of the text of an `impl` scope (the tokens of `impl<T: A> B<T> for C<T> where ..`, one space apart);
+    the trait is None for an impl of the type alone."""
+    words = label.split(" ")[1:]
+    if words[:1] == ["<"]:
+        depth = 0
+        for i, w in enumerate(words):
+            if w == "<":
+                depth += 1
+            elif w == ">" and words[i - 1] not in ("-", "="):
+                depth -= 1
+                if depth == 0:
+                    words = words[i + 1:]
+                    break
+    if "where" in words:
+        words = words[: words.index("where")]
+    if "for" in words:
+        at = words.index("for")
+        return _words_of_type(words[:at]), _words_of_type(words[at + 1:])
+    return None, _words_of_type(words)
+
+
+def function_parts(path, name, scopes):
+    """(crate, module, type, trait, function): who a function is, as a program can compare it between two revisions.
+    `function` has the crate, the modules (from the file's path and from `mod x {}`), the type of a method (a method of a
+    trait impl as `<Type as Trait>`) and the name: `std::process::child::Child::kill`. None for a row that is about no function."""
+    if scopes is None:
+        return None, None, None, None, None
+    folders = path.split("/")
+    sources = [i for i, x in enumerate(folders[:-1]) if x == "src"]  # the last one: a test crate holds a crate of its own
+    at = sources[-1] if sources else next((i for i, x in enumerate(folders[:-1]) if x in ("tests", "benches", "examples", "fuzz")), None)
+    below_src = at is not None and folders[at] == "src"
+    if at is None:  # a file of some other folder: that folder is the crate
+        at = len(folders) - 1
+    crate = folders[at - 1] if at else None
+    crate = crate.replace("-", "_") if crate else None
+    parts = [x for x in (folders[at + 1:] if below_src else folders[at:]) if x]
+    if parts:
+        stem = parts[-1].rsplit(".", 1)[0]
+        parts = parts[:-1] + ([] if stem in ("lib", "main", "mod") else [stem])
+    inner, kind, trait = [], None, None
+    for label in scopes:
+        head = label.split(" ", 1)[0]
+        if head == "mod" and " " in label:
+            parts.append(label.split(" ")[1])
+        elif head == "impl":
+            trait, kind = impl_parts(label)
+        elif head == "trait" and " " in label:
+            trait = label.split(" ")[1]
+        else:
+            inner.append(label)
+    middle = "<%s as %s>" % (kind, trait) if kind and trait else (kind or trait)
+    function = "::".join([x for x in [crate] + parts + ([middle] if middle else []) + inner + [name] if x])
+    return crate, "::".join(parts) or None, kind, trait, function
+
+
 class Row:
-    def __init__(self, tier, kind, path, subject, line=0, before="", after="", label="", cited=None, base_side=False):
+    def __init__(self, tier, kind, path, subject, line=0, before="", after="", label="", cited=None, base_side=False,
+                 clause=None, change=None, scopes=None):
+        self.clause = clause  # the word of the clause as written (`ensures`, `requires*`), or None
+        self.change = change  # removed, weakened, added or changed; None: read it from `kind`
+        self.scopes = scopes  # what a function is written inside (Fn.scopes); None for a row that is about no function
         self.tier = tier
         self.kind = kind
         self.path = path
@@ -921,6 +1152,33 @@ class Row:
 
     def sort_key(self):
         return (self.tier, self.path, self.line, self.kind)
+
+    def as_json(self, number):
+        """The row as the dictionary of one `finding` line (CONTRACTS-JSON.md): every text is `printable` and cut."""
+        crate, module, kind_of, trait, function = function_parts(self.path, self.subject, self.scopes)
+        what = self.kind.split("(")[0].strip() if "(" in self.kind and self.kind.rstrip().endswith(")") else self.kind
+        why = self.kind[self.kind.index("(") + 1:-1] if what != self.kind else None
+        out = {"reason": "finding", "version": JSON_VERSION, "id": number,
+               "rule": rule_of(self.kind), "risk": TIER_NAME[self.tier], "needs_reading": self.risky,
+               "kind": self.change or change_of(self.kind), "clause": self.clause, "label": self.label or None,
+               "what": self.kind, "why": why, "subject": self.subject,
+               "function": function, "crate": crate, "module": module, "type": kind_of, "trait": trait,
+               "file": self.path or None, "line": self.line or None, "side": "base" if self.base_side else "head",
+               "before": self.before or None, "after": self.after or None, "cited_by": list(self.cited)}
+        cut = False
+        for key in ("before", "after"):
+            text = out[key]
+            if text is not None:
+                text = printable(text)
+                if len(text) > JSON_TEXT:
+                    text, cut = text[: JSON_TEXT - 1] + "…", True
+                out[key] = text
+        out["cut"] = cut
+        for key in ("rule", "what", "why", "subject", "function", "crate", "module", "type", "trait", "file", "label", "clause"):
+            if out[key] is not None:
+                out[key] = printable(out[key])
+        out["cited_by"] = [printable(x) for x in out["cited_by"]]
+        return out
 
     def names(self):
         """What a `## Contracts` section may say to name this row: its subject, its file or its folder."""
@@ -1014,10 +1272,12 @@ class Source:
         self.repo = repo
         self.links = []  # the changed paths that are, or were, a link or a submodule
 
-    def run(self, args, data=None):
+    def run(self, args, data=None, none=None):
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
         proc = subprocess.run(["git", "-c", "core.quotepath=off", "-c", "protocol.ext.allow=never"] + args, cwd=self.repo,
                               input=data, capture_output=True, env=env, timeout=600)
+        if proc.returncode == none and not proc.stderr:
+            return b""
         if proc.returncode != 0:
             raise RuntimeError("git %s failed: %s" % (args[0], printable(proc.stderr.decode("utf-8", "replace"))[:300]))
         return proc.stdout
@@ -1075,10 +1335,7 @@ class Source:
         args = ["grep", "-l", "-I", "-F", "--no-color", "-z"] + (["-w"] if whole_word else [])
         for w in words:
             args += ["-e", w]
-        try:
-            out = self.run(args + [rev, "--", glob])
-        except RuntimeError:
-            return []
+        out = self.run(args + [rev, "--", glob], none=1)
         prefix = (rev + ":").encode()
         paths = []
         for p in out.split(b"\0"):
@@ -1101,8 +1358,17 @@ class Source:
         got = self.blobs(shas)
         return {p: got.get(s) if s else None for p, s in zip(paths, shas)}
 
-    def merge_base(self, a, b):
-        return self.run(["merge-base", a, b]).decode().strip()
+    def compared(self, base, head):
+        """(old, new) to compare for a change from base to head. With one merge base that is the merge base and head. With
+        several, one of them can lack a contract that the merge would take away, so it is the base and the merged tree."""
+        bases = self.run(["merge-base", "--all", base, head]).decode().split()
+        if len(bases) == 1:
+            return bases[0], head
+        try:
+            tree = self.run(["merge-tree", "--write-tree", "--no-messages", base, head]).decode().split()[0]
+        except RuntimeError as error:
+            raise RuntimeError("there are several merge bases and no clean merge; merge the base into the branch (%s)" % error)
+        return base, tree
 
     def read(self, rev, path):
         try:
@@ -1191,6 +1457,10 @@ def moved_signature(fn):
     return signature(fn)
 
 
+def ghost_name(key):
+    return key.split("#", 1)[0].rsplit("::", 1)[-1].removeprefix("ghost ")
+
+
 def diff_snapshots(old, new, rows):
     """Append the rows for everything that differs. Returns the changed spec definitions [(crate, name, path)]."""
     # functions; the marks a file or a module gives itself (`#![..]`) are one item, which is there on both sides or compared with an empty one
@@ -1222,7 +1492,7 @@ def diff_snapshots(old, new, rows):
     new_tests = Counter(path for _, (fn, path) in fresh.items() if "test" in fn.marks)
     for path, fns in sorted(lost_tests.items()):
         for fn in fns[: max(0, len(fns) - new_tests[path])]:  # a test that was only renamed is not lost
-            rows.append(Row(UNKNOWN, "test removed", path, fn.name, fn.line, before="#[test] fn " + fn.name, base_side=True))
+            rows.append(Row(UNKNOWN, "test removed", path, fn.name, fn.line, before="#[test] fn " + fn.name, base_side=True, scopes=fn.scopes))
     for path, fns in sorted(removed_by_path.items()):
         if len(fns) > 3:
             rows.append(Row(UNKNOWN, "%d functions with %d clauses removed" % (len(fns), sum(len(f.clauses) for f in fns)),
@@ -1230,19 +1500,20 @@ def diff_snapshots(old, new, rows):
         else:
             for fn in fns:
                 rows.append(Row(UNKNOWN, "function removed (%d clauses)" % len(fn.clauses), path, fn.name, fn.line,
-                                before=" ".join(fn.clauses[0][2]), base_side=True))
+                                before=" ".join(fn.clauses[0][2]), base_side=True, scopes=fn.scopes))
     added_by_path = defaultdict(list)
-    sigs_old = Counter(moved_signature(v[0]) for v in old.fns.values())
+    sigs_old = Counter(moved_signature(v[0]) for v in gone.values())  # only what left: a function that stays moved nowhere
     for key, (fn, path) in fresh.items():
         if sigs_old[moved_signature(fn)] > 0:
+            sigs_old[moved_signature(fn)] -= 1  # each function that left explains one that turned up, not all of them
             continue
         for mark in sorted(set(fn.marks) & WEAK_MARKS):
-            rows.append(Row(NOTE, "function added with #[%s]" % mark, path, fn.name, fn.marks[mark], after="#[%s]" % mark))
+            rows.append(Row(NOTE, "function added with #[%s]" % mark, path, fn.name, fn.marks[mark], after="#[%s]" % mark, scopes=fn.scopes))
         if fn.clauses:
             added_by_path[path].append(fn)
     for path, fns in sorted(added_by_path.items()):
         rows.append(Row(ADDED, "%d function%s with %d clauses added" % (len(fns), "" if len(fns) == 1 else "s", sum(len(f.clauses) for f in fns)),
-                        path, fns[0].name if len(fns) == 1 else path, fns[0].line))
+                        path, fns[0].name if len(fns) == 1 else path, fns[0].line, scopes=fns[0].scopes if len(fns) == 1 else None))
     # names: modules a crate holds, and what `use` and `mod` make a name mean
     held = {(rt_crate(p), m) for p, mods in new.modules.items() for m in mods}
     for path in sorted(set(old.binds) | set(new.binds)):
@@ -1294,15 +1565,29 @@ def diff_snapshots(old, new, rows):
         elif o and not n and o[2] and mac_new[o[0]] == 0:
             rows.append(Row(UNKNOWN, "macro with clauses removed", o[3], name, o[1], before=" ".join(o[0][:30]), base_side=True))
     # ghosts: the invariant of a type, a law of a trait, or what an impl says of its type
-    moved_ghosts = Counter((k[1], g[0]) for k, g in new.ghosts.items())  # the same ghost under another path
-    for key in sorted(set(old.ghosts) | set(new.ghosts)):
-        o, n = old.ghosts.get(key), new.ghosts.get(key)
-        path, name = key[0], key[1].split("#")[0].split("::")[-1].split(" ")[-1]
-        if o and n and o[0] != n[0]:
-            before, after = first_difference(list(o[0]), list(n[0]))
-            rows.append(Row(UNKNOWN if o[2] else NOTE, "ghost changed", path, name, n[1], before=before, after=after))
-        elif o and not n and (key[1], o[0]) not in moved_ghosts:  # also when its file is gone or was renamed
-            rows.append(Row(UNKNOWN if o[2] else NOTE, "ghost removed", path, name, o[1], before=" ".join(o[0][:40]), base_side=True))
+    # Only a new occurrence can be a move, and it can account for just one old occurrence.
+    fresh_ghosts = defaultdict(list)
+    for key in sorted(new.ghosts.keys() - old.ghosts.keys()):
+        tokens, line, declared = new.ghosts[key]
+        fresh_ghosts[key[1], tokens, declared].append((key[0], line))
+    for key, (tokens, line, declared) in sorted(old.ghosts.items()):
+        path, member = key
+        name = ghost_name(member)
+        if key in new.ghosts:
+            now, at, declaration = new.ghosts[key]
+            if declared != declaration or tokens != now:
+                if declared != declaration:
+                    tokens = ("declaration" if declared else "value", *tokens)
+                    now = ("declaration" if declaration else "value", *now)
+                before, after = first_difference(list(tokens), list(now))
+                rows.append(Row(UNKNOWN if declared or declaration else NOTE, "ghost changed", path, name, at, before=before, after=after))
+        elif places := fresh_ghosts.get((member, tokens, declared)):
+            places.pop()
+        else:
+            rows.append(Row(UNKNOWN if declared else NOTE, "ghost removed", path, name, line, before=" ".join(tokens[:40]), base_side=True))
+    for (member, tokens, _), places in fresh_ghosts.items():
+        for path, line in places:
+            rows.append(Row(NOTE, "ghost added", path, ghost_name(member), line, after=" ".join(tokens[:40])))
     # axioms: BUILD.bazel allows one by its name, so what it states is compared and not only its name.
     # Each old axiom accounts for one new one with the same statement, in its own crate first, else as a move.
     new_names = {name for (_, name) in new.axioms}
@@ -1368,21 +1653,32 @@ def words_of(text):
 
 
 def citations(source, rev, changed):
-    """{(crate, name): [text]} the contracts and spec definitions of rev that use each changed definition."""
+    """({(crate, name): [text]}, {(crate, name)}): the contracts and spec definitions of rev that use each changed
+    definition, and the changed definitions that a limit kept from being searched in full."""
     cited = defaultdict(list)
     affected = {}  # name -> crates that define it (changed, or reached through another definition)
     origin = {}  # (crate, name) -> the changed definition it goes back to
+    every = {(crate, name) for crate, name, _ in changed}
+    missed = {(crate, name) for crate, name, _ in changed[MAX_NAMES:]}
+    missed |= {(crate, name) for crate, name, _ in changed if len(name) < 2}  # one letter is no word to look for
     for crate, name, _ in changed[:MAX_NAMES]:
         if len(name) >= 2:
             affected.setdefault(name, set()).add(crate)
             origin[(crate, name)] = (crate, name)
+
+    def read(files):
+        texts = source.read_many(rev, files[:MAX_CITING_FILES])
+        if len(files) > MAX_CITING_FILES or None in texts.values():
+            missed.update(every)
+        return texts
+
     names = list(affected)
-    # through other spec definitions, three steps at most
-    for _ in range(3):
+    # through other spec definitions
+    for _ in range(MAX_STEPS):
         if not names:
             break
         files = source.grep(rev, names, ":(glob)**/specs/**/*.antt") + source.grep(rev, names, ":(glob)rattle/logic/**/*.antt")
-        texts = source.read_many(rev, list(dict.fromkeys(files))[:MAX_CITING_FILES])
+        texts = read(list(dict.fromkeys(files)))
         fresh = []
         for path, text in texts.items():
             if text is None:
@@ -1395,14 +1691,22 @@ def citations(source, rev, changed):
             for key, (kinds, toks, line) in parse_antt(text).items():
                 name = key.split("#")[0]
                 used = [a for a in seeing if a in set(toks) and a != name]
-                if used and crate not in affected.get(name, set()) and len(name) >= 2 and len(affected) < 2 * MAX_NAMES:
-                    affected.setdefault(name, set()).add(crate)
+                if used and crate not in affected.get(name, set()):
                     first = used[0]
-                    origin[(crate, name)] = origin.get((sorted(affected[first])[0], first), (crate, first))
-                    fresh.append(name)
+                    root = origin.get((sorted(affected[first])[0], first), (crate, first))
+                    if len(name) < 2:
+                        missed.add(root)
+                    elif len(affected) >= 2 * MAX_NAMES:
+                        missed.update(every)
+                    else:
+                        affected.setdefault(name, set()).add(crate)
+                        origin[(crate, name)] = root
+                        fresh.append(name)
         names = fresh
+    for name in names:  # reached at the last step: what uses them was not looked for
+        missed.update(origin.get((crate, name), (crate, name)) for crate in affected[name])
     files = source.grep(rev, list(affected), ":(glob)**/*.rt")
-    texts = source.read_many(rev, files[:MAX_CITING_FILES])
+    texts = read(files)
     for path, text in texts.items():
         if text is None:
             continue
@@ -1417,7 +1721,7 @@ def citations(source, rev, changed):
                     for c in affected[name]:
                         root = origin.get((c, name), (c, name))
                         cited[root].append("%s:%d %s" % (path, line, fn.name))
-    return cited
+    return cited, {m for m in missed if m[1] != "_"}  # `_` is a check without a name: nothing can cite it
 
 
 def _visible(def_crates, crate, tokens_here):
@@ -1468,13 +1772,15 @@ def analyze(source, base, head, cite_rev=None):
     changed = diff_snapshots(old, new, rows)
     same_name_crates(source, base, old, new, rows)
     if changed:
-        found = citations(source, cite_rev or head, changed)
+        found, missed = citations(source, cite_rev or head, changed)
         for row in rows:
             if row.kind.startswith("spec definition"):
                 crate = antt_crate(row.path)
                 hits = list(dict.fromkeys(found.get((crate, row.subject), [])))
                 row.cited = hits
-                if hits or row.path.endswith(READ_SPECS):
+                if (crate, row.subject) in missed and not hits:
+                    row.kind += " (not every citation was searched)"
+                if hits or (crate, row.subject) in missed or row.path.endswith(READ_SPECS):
                     row.tier = UNKNOWN
     rows.sort(key=Row.sort_key)
     return rows
@@ -1569,7 +1875,44 @@ def render(rows, missing=None, limit=MAX_ROWS):
     return "\n".join(out) + "\n"
 
 
+def revision(source, rev):
+    """The commit that REV names, as 40 hexadecimal digits, or REV itself if Git cannot say."""
+    try:
+        text = source.run(["rev-parse", "--verify", "-q", rev + "^{commit}"]).decode("ascii", "replace").strip()
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return rev
+    return text if len(text) in (40, 64) and all(c in "0123456789abcdef" for c in text) else rev
+
+
+def json_lines(rows, missing, base, head, status, message=None):
+    """The lines of `--message-format json`: one `finding` for each row, then `contracts-finished`."""
+    out = [json.dumps(row.as_json(i), ensure_ascii=True, separators=(",", ":")) for i, row in enumerate(rows)]
+    count = Counter(TIER_NAME[r.tier] for r in rows)
+    out.append(json.dumps({
+        "reason": "contracts-finished", "version": JSON_VERSION, "verdict": "compared" if status in (0, 1) else "failed",
+        "exit_status": status, "base": base, "head": head, "findings": len(rows),
+        "needs_reading": sum(1 for r in rows if r.risky), "unnamed": len(missing or []),
+        "by_risk": {name: count[name] for name in TIER_NAME.values()},
+        "message": printable(message)[:300] if message else None}, ensure_ascii=True, separators=(",", ":")))
+    return "\n".join(out) + "\n"
+
+
+def give_up():
+    os.write(2, b"contracts: could not compare: it took too long\n")
+    os._exit(2)
+
+
 def main(argv=None):
+    timer = threading.Timer(MAX_SECONDS, give_up)
+    timer.daemon = True
+    timer.start()
+    try:
+        return compare(argv)
+    finally:
+        timer.cancel()
+
+
+def compare(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--base", required=True)
     ap.add_argument("--head", required=True)
@@ -1579,7 +1922,11 @@ def main(argv=None):
     ap.add_argument("--body-file", help="the pull request's text, as a file")
     ap.add_argument("--body-env", help="the name of an environment variable that holds the pull request's text")
     ap.add_argument("--summary", help="append the table to this file (GITHUB_STEP_SUMMARY)")
+    ap.add_argument("--message-format", choices=("human", "json"), default="human",
+                    help="json: one line of JSON for each row on standard output instead of the table, and a last line "
+                    "with the verdict (stack/cargo-rattle/CONTRACTS-JSON.md)")
     args = ap.parse_args(argv)
+    wants_json = args.message_format == "json"
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     body = ""
@@ -1590,20 +1937,26 @@ def main(argv=None):
         body = os.environ.get(args.body_env, "")[:1_000_000]
     try:
         source = Source(args.repo)
-        base = source.merge_base(args.base, args.head) if args.merge_base else args.base
-        rows = analyze(source, base, args.head, args.cite_rev)
+        base, head = source.compared(args.base, args.head) if args.merge_base else (args.base, args.head)
+        rows = analyze(source, base, head, args.cite_rev or args.head)
     except Exception as error:
         print("contracts: could not compare %s" % printable(str(error))[:300], file=sys.stderr)
+        if wants_json:
+            sys.stdout.write(json_lines([], [], args.base, args.head, 2, "could not compare: %s" % error))
         return 2
     missing = unnamed(rows, body)
     text = render(rows, missing)
-    if text:
+    if wants_json:
+        sys.stdout.write(json_lines(rows, missing, revision(source, base), revision(source, args.head), 1 if missing else 0))
+    elif text:
         sys.stdout.write(text)
-        if args.summary:
-            with open(args.summary, "a", encoding="utf-8") as f:
-                f.write(text)
+    if text and args.summary:
+        with open(args.summary, "a", encoding="utf-8") as f:
+            f.write(text)
     if missing:
-        print("::error::A contract, spec, axiom or proof switch changed and the pull request text has no `## Contracts` section that names it.")
+        # standard output is the data in json mode, so the line that GitHub reads goes to the other stream
+        print("::error::A contract, spec, axiom or proof switch changed and the pull request text has no `## Contracts` section that names it.",
+              file=sys.stderr if wants_json else sys.stdout)
         return 1
     return 0
 

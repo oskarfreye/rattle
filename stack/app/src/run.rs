@@ -9,7 +9,7 @@
 //! starting the programs `doctor` asks about.
 
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -50,13 +50,16 @@ pub fn create(parent: &Path, name: &str) -> io::Result<PathBuf> {
 
 /// The router `serve` uses: every request goes to the files of `dir`, and a
 /// path that ends in `/` to that folder's `index.html`. Each page gets
-/// `watch::SCRIPT_TAG`, and `/__app/reload.js` and `/__app/changes` (the
+/// `watch::script_tag`, and `/__app/reload.js` and `/__app/changes` (the
 /// events of `watch`, looked for every `POLL`) make it reload as `dir` changes.
 /// A request whose `Host` is not this machine gets a 403 (`page::is_local`).
 pub fn router(dir: &Path) -> io::Result<Router<Handler>> {
     let files = Files::new(dir, "")?;
     let root = fs::canonicalize(dir)?;
+    let watched = root.clone();
     let handler = move |call: &Call| {
+        // Before the page is read, so that an edit from here on is a change to it.
+        let mark = watch::mark(&snapshot(&watched));
         let response = match page::with_index(&call.request.path) {
             Some(index) => {
                 let mut request = call.request.clone();
@@ -65,7 +68,10 @@ pub fn router(dir: &Path) -> io::Result<Router<Handler>> {
             }
             None => files.respond(call.request),
         };
-        with_reload(response)
+        // A browser may keep a file that says nothing about it for a share of its age, also over a
+        // reload, so an edit of an old one would not show. With this it asks each time.
+        let response = response.header("Cache-Control", "no-cache").unwrap_or_else(|_| Response::new(500));
+        with_reload(response, &mark)
     };
     let script = |_: &Call| {
         Response::new(200)
@@ -77,7 +83,10 @@ pub fn router(dir: &Path) -> io::Result<Router<Handler>> {
             })
             .unwrap_or_else(|_| Response::new(500))
     };
-    let changes = move |_: &Call| changes(root.clone(), POLL);
+    let changes = move |call: &Call| {
+        let seen = call.request.query.as_deref().and_then(|query| query.strip_prefix("seen="));
+        changes(root.clone(), POLL, seen)
+    };
     Ok(Router::new()
         .route("GET", "/__app/reload.js", local(script))
         .route("GET", "/__app/changes", local(changes))
@@ -99,10 +108,10 @@ pub const POLL: Duration = Duration::from_millis(250);
 /// page goes out as it is.
 pub const MAX_PAGE: usize = 4 << 20;
 
-/// A whole HTML page (200) with `watch::SCRIPT_TAG` put in, and with nothing
+/// A whole HTML page (200) with the `watch::script_tag` of `mark` put in, and with nothing
 /// that lets a browser keep it, since it must ask again after each change.
 /// Any other answer is `response` as it was.
-pub fn with_reload(response: Response) -> Response {
+pub fn with_reload(response: Response, mark: &str) -> Response {
     let html = response.headers().iter().any(|(n, v)| n.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
     if response.status != 200 || !html || !response.is_streamed() {
         return response;
@@ -124,7 +133,7 @@ pub fn with_reload(response: Response) -> Response {
         Ok(out) => out,
         Err(_) => return Response::new(500),
     };
-    out.body = watch::inject(&text).into_bytes();
+    out.body = watch::inject(&text, mark).into_bytes();
     out
 }
 
@@ -156,15 +165,19 @@ pub fn snapshot(dir: &Path) -> Snapshot {
 
 /// The event stream of `/__app/changes`: a comment at once, then the
 /// events of each change to `dir`, looked for every `poll`, and a comment
-/// every 15 seconds so a closed page ends the stream.
-pub fn changes(dir: PathBuf, poll: Duration) -> Response {
+/// every 15 seconds so a closed page ends the stream. `page` is the
+/// `watch::mark` that the page carries: where the files changed since, it is
+/// told to reload at once.
+pub fn changes(dir: PathBuf, poll: Duration, page: Option<&str>) -> Response {
     let mut seen = snapshot(&dir);
+    let missed = page.is_some_and(|mark| mark != watch::mark(&seen));
     let mut started = false;
     let mut quiet = Duration::ZERO;
     let pieces = std::iter::from_fn(move || {
         if !started {
             started = true;
-            return Some(Ok(b": watching\n\n".to_vec()));
+            let first = if missed { watch::events(&[watch::Change::Reload]) } else { ": watching\n\n".to_string() };
+            return Some(Ok(first.into_bytes()));
         }
         loop {
             std::thread::sleep(poll);
@@ -185,9 +198,12 @@ pub fn changes(dir: PathBuf, poll: Duration) -> Response {
 }
 
 /// Serves `dir` at http://127.0.0.1:`port`/ until the process is stopped.
+/// The error names the folder that can't be read, or the address that can't be
+/// listened on.
 pub fn serve(dir: &Path, port: u16) -> io::Result<()> {
-    let router = router(dir)?;
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let router = router(dir).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))?;
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot listen on 127.0.0.1:{port}: {e}")))?;
     eprintln!("app: serving {} at http://{}/", dir.display(), listener.local_addr()?);
     server::serve(listener, router)
 }
@@ -322,7 +338,7 @@ pub fn package(ask: &Package) -> Result<Packaged, String> {
         put(resources.join(package::ICON), &package::icns(&png).map_err(|e| format!("{}: {e}", path.display()))?)?;
     }
     let inside = contents.join("MacOS").join(program);
-    fs::copy(ask.program, &inside).map_err(|e| shown(ask.program, e))?;
+    copy_file(ask.program, &inside).map_err(|e| shown(ask.program, e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -448,6 +464,20 @@ fn inside(base: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(place)
 }
 
+/// Copies what is in a file, and its permissions. On a Mac `fs::copy` would also take Finder's marks on the
+/// file, which `codesign` refuses, and a lock, with which the copy could not be deleted again.
+fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = File::open(from)?;
+    // Nobody else can open it before it has its permissions, and it has them before the content.
+    let mut new = File::options();
+    new.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    let mut target = new.open(to)?;
+    target.set_permissions(source.metadata()?.permissions())?;
+    io::copy(&mut source, &mut target).map(|_| ())
+}
+
 /// Copies the files and folders of `from` into `to`, which is there. A link is
 /// refused: outside this machine it would point at nothing, or at the wrong file.
 fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
@@ -462,7 +492,7 @@ fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
         } else if kind.is_file() {
             // Finder's own notes about a folder.
             if entry.file_name() != ".DS_Store" {
-                fs::copy(&path, &target).map_err(|e| shown(&path, e))?;
+                copy_file(&path, &target).map_err(|e| shown(&path, e))?;
             }
         } else {
             return Err(format!("{}: only files and folders can go into an app", path.display()));
@@ -475,7 +505,7 @@ fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
 /// an app before it will notarise it: the hardened runtime and a timestamp.
 /// `entitlements` is the property list of what the app may ask for.
 fn sign(path: &Path, identity: Option<&str>, entitlements: Option<&Path>) -> Result<(), String> {
-    let mut args: Vec<&OsStr> = vec!["--force".as_ref(), "--sign".as_ref(), identity.unwrap_or("-").as_ref()];
+    let mut args: Vec<&OsStr> = vec![OsStr::new("--force"), OsStr::new("--sign"), OsStr::new(identity.unwrap_or("-"))];
     if identity.is_some() {
         args.extend(["--options", "runtime", "--timestamp"].map(OsStr::new));
     }

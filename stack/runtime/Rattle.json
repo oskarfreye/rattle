@@ -1,0 +1,7 @@
+{
+  "name": "runtime",
+  "version": "0.1.0",
+  "crates": {
+    "runtime": {"path": ".", "deps": ["std"]}
+  }
+}

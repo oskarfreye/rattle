@@ -5,8 +5,9 @@
 
     python3 tools/ci/lean.py x86-model        # also: arm64-model ptx-model win-model
 
-Lean itself is installed by .github/actions/lean (the release archive, checked by sha256). This script only picks
-the folder and runs `lake build`, so that a person can do the same by hand. A model's `lean-toolchain` file must name
+Lean itself is installed by .github/actions/lean (the release archive, checked by sha256). For arm64-model,
+a successful build is followed by the Darwin byte-load probe, which needs no executable image.
+A model's `lean-toolchain` file must name
 the version that `lean --version` prints: otherwise lake would try to download another toolchain through elan.
 Standard library only.
 """
@@ -41,7 +42,10 @@ def build(model, root=ROOT, runner=subprocess.run):
     want, have = toolchain(folder), installed(runner)
     if want != have:
         raise SystemExit(f"{folder} wants Lean {want}, and {have} is installed")
-    return runner(["lake", "build"], cwd=folder).returncode
+    status = runner(["lake", "build"], cwd=folder).returncode
+    if status or model != "arm64-model":
+        return status
+    return runner(["lake", "env", "lean", "--run", "darwin/probes/inline_read.lean"], cwd=folder).returncode
 
 
 if __name__ == "__main__":

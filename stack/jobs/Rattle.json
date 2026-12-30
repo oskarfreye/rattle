@@ -1,0 +1,10 @@
+{
+  "name": "jobs",
+  "version": "0.1.0",
+  "crates": {
+    "jobs": {"path": ".", "deps": ["std", "datetime"]}
+  },
+  "packages": {
+    "datetime": {"version": "0.1.0", "path": "../datetime"}
+  }
+}

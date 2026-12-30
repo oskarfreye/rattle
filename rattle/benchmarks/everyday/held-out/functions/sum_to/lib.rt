@@ -1,0 +1,16 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Adds up the numbers from 1 to `n`: how many games a round of everyone against everyone needs.
+///
+/// The contract in words: twice the answer is `n` times `n + 1`.
+#[total]
+pub fn sum_to(n: u32) -> u64
+    ensures { 2 * result ≡ n * (n + 1) }
+{
+    let mut total: u64 = 0;
+    for i in 1..=n {
+        total = total.saturating_add(i as u64);
+    }
+    total
+}

@@ -4,12 +4,13 @@
 //! What changed in an app's folder, and what the page must do about it. Pure:
 //! the snapshots come from `run`, which reads the disk.
 //!
-//! A style sheet that changed is swapped in place; a page whose markup
+//! A style sheet that changed is swapped in place where the page links it; a page whose markup
 //! changed has its text patched, which keeps whatever the page's scripts
 //! did; anything else (a script, an image, a file that came or went) reloads
 //! the page, as nothing less is sure to show it.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// What `run::snapshot` knows of a file: its length and its modified time in
 /// nanoseconds since the epoch. A file whose pair differs has changed.
@@ -67,30 +68,59 @@ pub fn events(changes: &[Change]) -> String {
     out
 }
 
-/// The tag `serve` puts into each page so it listens for changes.
-pub const SCRIPT_TAG: &str = "<script src=\"/__app/reload.js\"></script>";
-
-/// `html` with `SCRIPT_TAG` before its last `</body>` (any case), or at its
-/// end when it has none.
-pub fn inject(html: &str) -> String {
-    let lower = html.to_ascii_lowercase();
-    let at = lower.rfind("</body").unwrap_or(html.len());
-    format!("{}{SCRIPT_TAG}{}", &html[..at], &html[at..])
+/// A short name for `files`: another one as soon as any of them changed.
+pub fn mark(files: &Snapshot) -> String {
+    let mut hasher = DefaultHasher::new();
+    files.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
-/// The script behind `SCRIPT_TAG`.
+/// The tag `serve` puts into each page so it listens for changes. It carries
+/// the `mark` of the files from before the page was read, for `changes` to
+/// tell whether one was edited since.
+pub fn script_tag(mark: &str) -> String {
+    format!("<script src=\"/__app/reload.js\" data-seen=\"{mark}\"></script>")
+}
+
+/// `html` with the `script_tag` before its last `</body>` (any case), or at
+/// its end when it has none.
+pub fn inject(html: &str, mark: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let at = lower.rfind("</body").unwrap_or(html.len());
+    format!("{}{}{}", &html[..at], script_tag(mark), &html[at..])
+}
+
+/// The script behind `script_tag`.
+///
+/// It asks for the changes only once it has the markup to compare with, and
+/// says which files the page was made from. So an edit at any moment counts:
+/// one from before the stream began makes the page reload.
 ///
 /// A markup change is patched three ways: the page keeps the markup it last
 /// loaded, and a text node or attribute is set from the new markup only
 /// where the old and new markup differ, so text a script wrote (a counter's
 /// "Clicked 3 times") stays when the markup around it changes. If the shape
 /// of the body changed (other elements, or another number of them), it
-/// reloads instead.
+/// reloads instead. So does a style sheet that no link of the page names: a
+/// sheet that another one imports can't be swapped by itself.
+///
+/// The server names a file as it is on the disk, and an address has `%20` for
+/// a blank and the like, so an address is decoded before the two are compared.
+/// macOS finds a file by either spelling of an accented letter, as one character
+/// or as a letter and an accent, so both sides are normalized.
 pub const RELOAD_JS: &str = r#"// Rattle app serve: hot reload while developing.
-(() => {
+(async () => {
+  const seen = document.currentScript.dataset.seen;
   const here = location.pathname.endsWith("/") ? location.pathname + "index.html" : location.pathname;
-  let shown = null;
-  fetch(here, { cache: "no-store" }).then((r) => r.text()).then((t) => { shown = t; });
+  let shown = await fetch(here, { cache: "no-store" }).then((r) => r.text()).catch(() => null);
+  const names = (address, path) => {
+    const same = (name) => name.normalize() === ("/" + path).normalize();
+    try {
+      return same(decodeURIComponent(address));
+    } catch {
+      return same(address);
+    }
+  };
   const parse = (text) => new DOMParser().parseFromString(text, "text/html").body;
   const same = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName && a.childNodes.length === b.childNodes.length;
   const patch = (live, before, after) => {
@@ -113,19 +143,22 @@ pub const RELOAD_JS: &str = r#"// Rattle app serve: hot reload while developing.
     }
     return true;
   };
-  const events = new EventSource("/__app/changes");
+  const events = new EventSource("/__app/changes?seen=" + seen);
   events.addEventListener("reload", () => location.reload());
   events.addEventListener("style", (e) => {
+    let swapped = false;
     for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {
       const url = new URL(link.href);
-      if (url.pathname === "/" + e.data) {
+      if (names(url.pathname, e.data)) {
         url.searchParams.set("t", Date.now());
         link.href = url.href;
+        swapped = true;
       }
     }
+    if (!swapped) location.reload();
   });
   events.addEventListener("markup", async (e) => {
-    if ("/" + e.data !== here) return;
+    if (!names(here, e.data)) return;
     const text = await (await fetch(here, { cache: "no-store" })).text();
     if (shown === null || !patch(document.body, parse(shown), parse(text))) {
       location.reload();

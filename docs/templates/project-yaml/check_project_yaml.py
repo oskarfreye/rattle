@@ -185,8 +185,17 @@ def _list(lines, at, indent, name):
     return out, at
 
 
+def shown(text):
+    """text on one line: a name or a value of the documents cannot start a line that reads as a message of its own."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
+
+
 def problems(templates, root):
-    """Every way the documents at `root` break the templates in `templates`."""
+    """Every way the documents at `root` break the templates in `templates`, one printable line each."""
+    return [shown(message) for message in _problems(templates, root)]
+
+
+def _problems(templates, root):
     out = []
     templates, root = Path(templates), Path(root)
     names = sorted(p.name for p in templates.glob("*.yaml"))

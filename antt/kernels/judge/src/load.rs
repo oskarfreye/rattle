@@ -132,6 +132,10 @@ const STATED: u8 = 53;
 /// Set on such a node's number in `named`: the item is a definition that the type names, which the frame does not read.
 const LISTED: u32 = 1 << 31;
 
+/// How many names of items a part's list may hold where it copies a definition's: it does at each node that states the
+/// type, so the length of the frame does not bound the list.
+const NAMED_MOST: usize = 1 << 24;
+
 /// A node of the frame. Its children (of a reference: its operands) lie in `Buffers::kids` from `at` on; those of an application are `at` and `len`.
 #[derive(Clone, Copy, Default)]
 struct Raw {
@@ -840,6 +844,9 @@ impl<'a, 'b> Loader<'a, 'b> {
                     want(g.terms.closed(ty), CUT.0)?;
                     let def_of = |it: u32| matches!(g.item(it & !MARKS).decl, Decl::Def(_));
                     let listed = |it: u32| if its.whole() && def_of(it) { LISTED } else { 0 };
+                    if named.len() + its.own().len() > NAMED_MOST {
+                        limit(Limit::Rows)
+                    }
                     named.extend(its.own().iter().map(|&it| (i | listed(it), it)));
                     named.push((i, id));
                     (self.whole, self.need) = (self.whole | its.whole(), self.need.max(def.levels));

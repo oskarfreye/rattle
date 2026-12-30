@@ -41,8 +41,8 @@ The archives keep which files are executable. There are no hard links, no absolu
 
 **`rattle-x86_64-windows`** has the same `std/` (without `.rtg` and `.rts` files), `licenses/`, `LICENSE`, `NOTICE`, the four text files and `examples/`, but:
 `rattle.exe` instead of `rattle`, `rattle_host.dll` beside it, `cargo-rattle.exe` (a launcher that starts `cargo-rattle` with the Python beside it or on the
-path), `cargo-rattle` and `cargo-rattle.cmd`, `build.cmd`, and **no `prove/`**: nothing is proved on Windows, and `cargo-rattle prove` says so and exits with 1.
-A tool must not expect `prove/` there.
+path), `cargo-rattle` and `cargo-rattle.cmd`, `build.cmd`, and **no `prove/`**: `cargo-rattle prove` says so and exits with 1. With a proof kit that
+[was made for its `rattle.exe`](windows.md#cargo-rattle-prove-on-windows) it proves the program for x86-64 Linux. A tool must not expect `prove/` there.
 
 **`antt-x86_64-linux`, `antt-x86_64-windows`, `antt-aarch64-macos`:** `antt` or `antt.exe` (the checker), `antt-core` or `antt-core.exe` (the second, slow kernel), `lib/` (the
 library, with its `antt-project.json`), `examples/`, `licenses/`, `LICENSE`, `NOTICE` and the four text files.
@@ -55,7 +55,7 @@ with `curl`), `xattr -dr com.apple.quarantine antt-aarch64-macos` takes the mark
 ## Version and integrity
 
 - `VERSION` is a text file of three lines: `version 0.1.0-preview.N`, `commit <40 hex>`, `repository https://github.com/rattle-foundation/rattle`.
-  Its first line is the version of the package. `cargo-rattle --version` prints `cargo rattle 0.1.0-preview.N+<12 hex of the commit>`,
+  Its first line is the version of the package. `cargo-rattle --version` prints `cargo rattle 0.1.0-preview.N+<12 hex of the commit>` (`cargo-rattle` in place of `cargo rattle` where `PATH` has no Cargo),
   `antt --version` prints `antt 0.1.0-preview.N+<12 hex>` and then build data. `rattle --version` prints the version, the commit and the target.
 - `SHA256SUMS` inside a package lists every file of the package but itself, in `sha256sum` format with paths below the package folder. `BUILD-INFO.md` says how the
   package was made.

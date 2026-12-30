@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: `>=` in place of `>`, so equal neighbors count as out of order.
+#[total]
+pub fn is_sorted(values: &[u32]) -> bool
+    ensures yes { result ≡ true → (i a b : ℕ) → get_elem? values.now i ≡ Some a → get_elem? values.now (i + 1) ≡ Some b → a ≤ b }
+    ensures no { result ≡ false → (i : ℕ) × (a : ℕ) × (b : ℕ) × (get_elem? values.now i ≡ Some a) × (get_elem? values.now (i + 1) ≡ Some b) × (b < a) }
+{
+    let mut i = 1;
+    while i < values.len() {
+        if values[i - 1] >= values[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}

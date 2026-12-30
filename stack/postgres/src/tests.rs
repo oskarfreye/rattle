@@ -13,6 +13,7 @@ use crate::login::{Login, Step};
 use crate::message::{decode_body, Backend, Column, Decoder, TxStatus};
 use crate::scram::{pbkdf2_sha256, Scram, MECHANISM};
 use crate::reuse::{self, Next, PoolOptions, Why};
+use crate::row::Row;
 use crate::{resolve, Config, Connection, Options, Pool, PoolError};
 use crypto::{ct, hmac_sha256, sha256};
 use std::io::{Read, Write};
@@ -29,23 +30,31 @@ const HOLD: Duration = Duration::from_secs(10);
 const WELL_UNDER: Duration = Duration::from_secs(5);
 
 /// A loopback port that nobody listens on, and that nobody else is given while this lives: it is the local port of
-/// an open connection. A port read from a listener that was then dropped is free for the next test that binds port 0.
+/// an accepted connection whose listener is gone. A port read from a listener that was then dropped is free for the
+/// next test that binds port 0. The other end's port won't do: Linux may give it to a second outgoing connection, and
+/// one that is given the very port it calls reaches itself.
 struct ClosedPort {
     port: u16,
-    _held: (TcpListener, TcpStream),
+    _held: (TcpStream, TcpStream),
 }
 
 fn closed_port() -> ClosedPort {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    ClosedPort { port: held.local_addr().unwrap().port(), _held: (listener, held) }
+    let calling = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let accepted = listener.accept().unwrap().0;
+    ClosedPort { port: accepted.local_addr().unwrap().port(), _held: (calling, accepted) }
 }
 
 #[test]
 fn a_closed_port_refuses_and_is_given_to_nobody_while_it_is_held() {
     let closed = closed_port();
-    let refused = TcpStream::connect(("127.0.0.1", closed.port)).unwrap_err();
-    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+    // Linux goes through the ports it has for outgoing connections, about 28,000, so this many calls meet each.
+    // (macOS answers only some hundreds of refused calls a second)
+    let calls = if cfg!(target_os = "linux") { 40_000 } else { 1 };
+    for call in 0..calls {
+        let refused = TcpStream::connect(("127.0.0.1", closed.port)).expect_err(&format!("call {call} was answered"));
+        assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+    }
     let others: Vec<_> = (0..200).map(|_| TcpListener::bind("127.0.0.1:0").unwrap()).collect();
     assert!(others.iter().all(|other| other.local_addr().unwrap().port() != closed.port));
 }
@@ -328,7 +337,7 @@ fn each_message_is_decoded_to_what_the_docs_say() {
             row_description(&[("id", 23), ("name", 25)]),
             Backend::RowDescription(vec![Column { name: "id".into(), type_oid: 23 }, Column { name: "name".into(), type_oid: 25 }]),
         ),
-        (data_row(&[Some(b"1"), None, Some(b"")]), Backend::DataRow(vec![Some(b"1".to_vec()), None, Some(Vec::new())])),
+        (data_row(&[Some(b"1"), None, Some(b"")]), Backend::DataRow(Row::new(vec![Some(b"1".to_vec()), None, Some(Vec::new())]))),
         (frame(b'C', &cstr("INSERT 0 5")), Backend::CommandComplete("INSERT 0 5".into())),
         (frame(b'I', &[]), Backend::EmptyQuery),
         (frame(b's', &[]), Backend::PortalSuspended),
@@ -659,7 +668,7 @@ fn a_sasl_request_needs_a_password_and_a_nonce() {
 
 #[test]
 fn sign_in_messages_out_of_order_are_protocol_errors() {
-    let early = [Backend::ReadyForQuery(TxStatus::Idle), Backend::AuthSaslContinue(vec![]), Backend::AuthSaslFinal(vec![]), Backend::DataRow(vec![]), Backend::ParseComplete];
+    let early = [Backend::ReadyForQuery(TxStatus::Idle), Backend::AuthSaslContinue(vec![]), Backend::AuthSaslFinal(vec![]), Backend::DataRow(Row::new(vec![])), Backend::ParseComplete];
     for message in early {
         assert!(matches!(login(Some("pw")).on_message(message.clone()), Err(Error::Protocol(_))), "{message:?}");
     }
@@ -730,7 +739,7 @@ fn columns(names: &[&str]) -> Backend {
 }
 
 fn row(values: &[&str]) -> Backend {
-    Backend::DataRow(values.iter().map(|v| Some(v.as_bytes().to_vec())).collect())
+    Backend::DataRow(Row::new(values.iter().map(|v| Some(v.as_bytes().to_vec())).collect()))
 }
 
 #[test]
@@ -745,7 +754,7 @@ fn an_answer_is_columns_rows_tag_and_ready() {
             Backend::Notice(ServerError::default()),
             row(&["1", "x"]),
             Backend::ParameterStatus { name: "n".into(), value: "v".into() },
-            Backend::DataRow(vec![None, Some(Vec::new())]),
+            Backend::DataRow(Row::new(vec![None, Some(Vec::new())])),
             Backend::CommandComplete("SELECT 2".into()),
             Backend::ReadyForQuery(TxStatus::InTransaction),
         ],
@@ -846,20 +855,20 @@ fn rows_and_bytes_over_the_limits_are_refused() {
 
 #[test]
 fn values_that_hold_nothing_still_count() {
-    // A row of NULLs and empty values is a few bytes on the wire and 24 bytes a value in memory.
+    // A row of NULLs and empty values is a few bytes on the wire and more in memory.
     let start = vec![Backend::ParseComplete, Backend::BindComplete, columns(&["a"; 100])];
     let mut e = Exchange::new(Limits { max_rows: 1000, max_bytes: 10 * crate::exchange::CELL_BYTES * 100 });
     feed(&mut e, start).unwrap();
     for _ in 0..10 {
-        e.on_message(Backend::DataRow(vec![None; 100])).unwrap();
+        e.on_message(Backend::DataRow(Row::new(vec![None; 100]))).unwrap();
     }
-    assert!(matches!(e.on_message(Backend::DataRow(vec![None; 100])), Err(Error::TooLarge(_))));
+    assert!(matches!(e.on_message(Backend::DataRow(Row::new(vec![None; 100]))), Err(Error::TooLarge(_))));
     let mut e = Exchange::new(Limits { max_rows: 1000, max_bytes: 10 * crate::exchange::CELL_BYTES * 100 });
     feed(&mut e, vec![Backend::ParseComplete, Backend::BindComplete, columns(&["a"; 100])]).unwrap();
     for _ in 0..10 {
-        e.on_message(Backend::DataRow(vec![Some(vec![]); 100])).unwrap();
+        e.on_message(Backend::DataRow(Row::new(vec![Some(vec![]); 100]))).unwrap();
     }
-    assert!(matches!(e.on_message(Backend::DataRow(vec![Some(vec![]); 100])), Err(Error::TooLarge(_))));
+    assert!(matches!(e.on_message(Backend::DataRow(Row::new(vec![Some(vec![]); 100]))), Err(Error::TooLarge(_))));
 }
 
 #[test]
@@ -871,7 +880,7 @@ fn typed_getters_read_text_and_say_what_is_wrong() {
             Backend::ParseComplete,
             Backend::BindComplete,
             columns(&["a", "b", "c", "d", "e"]),
-            Backend::DataRow(vec![Some(b"-42".to_vec()), Some(b"t".to_vec()), Some(b"caf\xc3\xa9".to_vec()), None, Some(b"\xff".to_vec())]),
+            Backend::DataRow(Row::new(vec![Some(b"-42".to_vec()), Some(b"t".to_vec()), Some(b"caf\xc3\xa9".to_vec()), None, Some(b"\xff".to_vec())])),
             Backend::CommandComplete("SELECT 1".into()),
             Backend::ReadyForQuery(TxStatus::Idle),
         ],
@@ -892,7 +901,7 @@ fn typed_getters_read_text_and_say_what_is_wrong() {
     assert_eq!(r.get_i32(5), Err(Error::NoColumn(5)));
     assert_eq!(r.get(4).unwrap(), Some(&b"\xff"[..]));
     // A number too big for the type is refused, not cut.
-    let big = crate::row::Row::new(vec![Some(b"2147483648".to_vec()), Some(b"9223372036854775808".to_vec())]);
+    let big = Row::new(vec![Some(b"2147483648".to_vec()), Some(b"9223372036854775808".to_vec())]);
     assert!(matches!(big.get_i32(0), Err(Error::BadValue(_))));
     assert_eq!(big.get_i64(0).unwrap(), Some(2147483648));
     assert!(matches!(big.get_i64(1), Err(Error::BadValue(_))));
@@ -970,7 +979,7 @@ trait Channel: Read + Write + Send {
 
 impl Channel for TcpStream {
     fn set_timeout(&mut self, timeout: Duration) {
-        self.set_read_timeout(Some(timeout)).unwrap();
+        crate::unless_ended(self.set_read_timeout(Some(timeout))).unwrap();
     }
     fn nodelay(&mut self) {
         self.set_nodelay(true).unwrap();
@@ -1331,6 +1340,55 @@ fn a_fatal_error_ends_the_connection() {
     assert!(!conn.is_usable());
     assert_eq!(conn.query("SELECT 1", &[]), Err(Error::Unusable));
     fake.finish();
+}
+
+// On Windows the reset drops what the client had not read yet.
+#[cfg_attr(windows, ignore = "Windows drops unread data when the peer resets")]
+#[test]
+fn the_reason_that_a_server_gave_before_it_closed_is_read_after_the_reset() {
+    let (signed_in, wait) = std::sync::mpsc::channel();
+    let fake = Fake::start(move |p| {
+        p.trust_login();
+        wait.recv().unwrap(); // so that the reason isn't read with the sign-in
+        p.send(&err_frame("57P01", "terminating connection due to administrator command"));
+        // Closes here. What the client sends next is answered with a reset.
+    });
+    let mut conn = connect(&fake);
+    signed_in.send(()).unwrap();
+    fake.finish();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    conn.wire.write(b"Q", deadline).unwrap();
+    std::thread::sleep(Duration::from_millis(50)); // the reset comes back
+    let Ok(Backend::Error(e)) = conn.wire.read_message(deadline) else { panic!("the reason is lost") };
+    assert_eq!(e.sqlstate, "57P01");
+    // A write says that the connection is over, and not that a timeout was refused. On a Mac it can take a few.
+    let kind = loop {
+        match conn.wire.write(b"Q", deadline) {
+            Ok(()) => std::thread::sleep(Duration::from_millis(10)),
+            Err(Error::Io(kind)) => break kind,
+            Err(other) => panic!("{other:?}"),
+        }
+    };
+    assert!(Instant::now() < deadline, "the connection is over");
+    assert_ne!(kind, std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn asking_for_tls_on_a_connection_that_was_reset_says_that_it_is_over() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    drop(listener.accept().unwrap());
+    stream.write_all(b"x").unwrap(); // answered with a reset
+    std::thread::sleep(Duration::from_millis(50));
+    let Err(Error::Io(kind)) = crate::request_tls(&mut stream, Instant::now() + Duration::from_secs(5)) else { panic!("the connection is over") };
+    assert_ne!(kind, std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn only_the_refusal_of_a_connection_that_is_over_is_left_out_of_the_timeouts() {
+    assert!(crate::unless_ended(Err(std::io::ErrorKind::InvalidInput.into())).is_ok());
+    let other = crate::unless_ended(Err(std::io::ErrorKind::PermissionDenied.into()));
+    assert_eq!(other.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 #[test]
@@ -1856,6 +1914,34 @@ fn pool_of(many: &Many, max_size: usize) -> Pool {
 fn one_row(db: &mut Connection) {
     let rows = db.query("SELECT 1", &[]).unwrap();
     assert_eq!(rows.get(0).unwrap().get_i32(0).unwrap(), Some(1));
+}
+
+#[test]
+fn a_notification_that_arrives_with_the_reset_does_not_reach_the_next_borrower() {
+    let ended = Arc::new(AtomicUsize::new(0));
+    let many = Many::start(&ended, |_, p| {
+        p.trust_login();
+        while let Some((b'P', body)) = p.try_msg() {
+            for _ in 0..4 {
+                p.msg();
+            }
+            let end = body[1..].iter().position(|&b| b == 0).unwrap() + 1;
+            if &body[1..end] == b"DISCARD ALL" {
+                // NotificationResponse: pid 7, channel "c", payload "of the one before".
+                p.send(&frame(b'A', b"\0\0\0\x07c\0of the one before\0"));
+            }
+            p.answer(&[("n", 23)], &[vec![Some(&b"1"[..])]], "SELECT 1", b'I');
+        }
+    });
+    let pool = pool_of(&many, 1);
+    one_row(&mut pool.get().unwrap());
+    let mut next = pool.get().unwrap();
+    assert_eq!(many.accepted(), 1, "the same connection");
+    assert_eq!(next.pending_notifications(), 0);
+    assert_eq!(next.next_notification(Duration::from_millis(50)).unwrap(), None);
+    drop(next);
+    pool.close();
+    many.finish();
 }
 
 #[test]

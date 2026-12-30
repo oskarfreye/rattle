@@ -1,4 +1,5 @@
-//! A message builder for e-mail (RFC 5322, with MIME per RFC 2045-2047).
+//! A message builder for e-mail (RFC 5322, with MIME per RFC 2045-2047
+//! and RFC 2231).
 //! Pure code, no I/O: it writes the bytes of a message; sending them is
 //! `smtp`.
 //!
@@ -14,11 +15,18 @@
 //!   in an address value only the display name is encoded, never the
 //!   addr-spec: a value whose addr-spec is not ASCII is refused
 //!   (`Error::NonAsciiAddrSpec`), because an encoded-word must not
-//!   appear in an addr-spec (RFC 2047 section 5);
-//! - An address value is one address: a comma, or an open quote, comment or
-//!   group, which would add or swallow a recipient, is refused;
+//!   appear in an addr-spec (RFC 2047 section 5). A quoted display name is
+//!   encoded without its quotes and escapes, which are not part of the name;
+//! - An address value is one address: a second address, a comma, or an open
+//!   quote, comment or group, which would add or swallow a recipient, is
+//!   refused. A name outside ASCII may have a comma, which goes into its
+//!   encoded-word, but no address;
+//! - A non-ASCII attachment `filename` is written as an extended
+//!   parameter (RFC 2231), an ASCII one as a quoted-string;
 //! - No line of the output exceeds 998 bytes (RFC 5322 section 2.1.1);
-//!   a line that cannot fit is refused with `Error::LineTooLong`;
+//!   a line that cannot fit is refused with `Error::LineTooLong`. A header
+//!   with an encoded-word is folded to lines of 76 characters (RFC 2047
+//!   section 2), as far as its spaces allow;
 //! - Text parts are quoted-printable (line breaks in the text become
 //!   CRLF line breaks), attachments are base64 wrapped at 76 characters
 //!   (RFC 2045);
@@ -32,10 +40,14 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use crate::encoding::{base64_wrapped, encoded_word, quoted_printable};
+use crate::encoding::{base64_wrapped, encoded_word, extended_value, quoted_printable};
 
 /// The longest line RFC 5322 section 2.1.1 allows, excluding CRLF.
 pub const MAX_LINE: usize = 998;
+
+/// The longest line of a header with an encoded-word in it, excluding CRLF
+/// (RFC 2047 section 2). A space and the longest encoded-word just fit.
+const MAX_ENCODED_LINE: usize = 76;
 
 /// One attachment: a file named `filename`, of type `content_type`
 /// (for example `application/pdf`), with its raw `data`.
@@ -99,10 +111,11 @@ pub enum Error {
     /// does not send SMTPUTF8, so the address cannot be written.
     NonAsciiAddrSpec(&'static str),
     /// The value isn't one address: outside quotes and comments it has a
-    /// comma, a semicolon or a colon, or one of these or a bracket is left
-    /// open. A group of nobody, `undisclosed-recipients:;`, is taken.
-    /// With other recipients around it a reader would see one more, or one
-    /// less, than the message is sent to. A name with a comma needs quotes:
+    /// comma, a semicolon or a colon, a second address or any text after the
+    /// brackets, or a quote, a comment or a bracket is left open. A group of
+    /// nobody, `undisclosed-recipients:;`, is taken. With other recipients
+    /// around it a reader would see one more, or one less, than the message is
+    /// sent to. A name with a comma or an address in it needs quotes:
     /// `"Doe, Jane" <jane@example.com>`.
     NotOneAddress(&'static str),
     /// `Date` or `Message-ID` is not ASCII: both have a fixed syntax
@@ -114,8 +127,8 @@ impl Message {
     /// Writes the message as RFC 5322 bytes, with CRLF line endings.
     pub fn build(&self) -> Result<Vec<u8>, Error> {
         // The attachment fields are written into MIME headers inside
-        // quoted strings or as an unquoted token; check them before
-        // anything is written.
+        // quoted strings, as extended values or as an unquoted token;
+        // check them before anything is written.
         for attachment in &self.attachments {
             check_attachment_field("attachment filename", &attachment.filename, false)?;
             check_attachment_field("attachment content type", &attachment.content_type, true)?;
@@ -224,13 +237,12 @@ impl Message {
             body.push_str("\r\n");
             // Then each attachment as base64, wrapped at 76 characters.
             for attachment in &self.attachments {
-                let filename = escape_quoted(&attachment.filename);
                 body.push_str(&format!("--{boundary}\r\n"));
-                let line = format!("Content-Type: {}; name=\"{filename}\"\r\n", attachment.content_type);
+                let line = format!("Content-Type: {}; {}\r\n", attachment.content_type, parameter("name", &attachment.filename));
                 check_line(&line)?;
                 body.push_str(&line);
                 body.push_str("Content-Transfer-Encoding: base64\r\n");
-                let line = format!("Content-Disposition: attachment; filename=\"{filename}\"\r\n");
+                let line = format!("Content-Disposition: attachment; {}\r\n", parameter("filename", &attachment.filename));
                 check_line(&line)?;
                 body.push_str(&line);
                 body.push_str("\r\n");
@@ -276,6 +288,16 @@ fn check_attachment_field(name: &'static str, value: &str, unquoted: bool) -> Re
     Ok(())
 }
 
+/// One MIME parameter: `name="value"`, or `name*=utf-8''value` with the
+/// value percent-encoded when it is not ASCII (RFC 2231 section 4).
+fn parameter(name: &str, value: &str) -> String {
+    if value.is_ascii() {
+        format!("{name}=\"{}\"", escape_quoted(value))
+    } else {
+        format!("{name}*={}", extended_value(value))
+    }
+}
+
 /// Escapes `"` and `\` for a MIME quoted-string, so a filename cannot
 /// break out of its quotes.
 fn escape_quoted(value: &str) -> String {
@@ -302,7 +324,8 @@ fn check_line(line: &str) -> Result<(), Error> {
 /// already have been checked for injection and encoded.
 fn push_line(out: &mut String, name: &'static str, value: &str) -> Result<(), Error> {
     let line = format!("{name}: {value}\r\n");
-    if line.len() <= MAX_LINE + 2 {
+    let limit = if value.contains("=?UTF-8?") { MAX_ENCODED_LINE } else { MAX_LINE };
+    if line.len() <= limit + 2 {
         out.push_str(&line);
         return Ok(());
     }
@@ -344,7 +367,7 @@ fn fold(text: &str) -> String {
 /// kept as-is.
 fn encode_address(header: &'static str, value: &str) -> Result<String, Error> {
     let written = if value.is_ascii() { value.to_string() } else { encode_phrase(header, value)? };
-    if is_one_address(&written) { Ok(written) } else { Err(Error::NotOneAddress(header)) }
+    if is_one_address(&written) && plain_literals(&written) { Ok(written) } else { Err(Error::NotOneAddress(header)) }
 }
 
 fn encode_phrase(header: &'static str, value: &str) -> Result<String, Error> {
@@ -354,8 +377,14 @@ fn encode_phrase(header: &'static str, value: &str) -> Result<String, Error> {
             let phrase = value[..i].trim();
             if phrase.is_empty() {
                 Ok(value[i..].to_string())
+            } else if phrase.is_ascii() {
+                // Only a space that `trim` took off was outside ASCII. The name is
+                // written as it is, and there its quotes are syntax.
+                Ok(format!("{phrase} {}", &value[i..]))
+            } else if holds_an_address(phrase) {
+                Err(Error::NotOneAddress(header))
             } else {
-                Ok(format!("{} {}", encoded_word(phrase), &value[i..]))
+                Ok(format!("{} {}", encoded_word(&unquoted(phrase)), &value[i..]))
             }
         }
         // Anything else has a non-ASCII addr-spec, which cannot be
@@ -364,34 +393,142 @@ fn encode_phrase(header: &'static str, value: &str) -> Result<String, Error> {
     }
 }
 
+/// The text that the display name `phrase` stands for: a quoted-string
+/// without its quotes and escapes (RFC 5322 section 3.2.4), the rest as it is.
+/// A reader shows an encoded-word as it decodes, so quotes put inside one
+/// would be shown as part of the name. A comment keeps its text, where a quote
+/// is an ordinary character.
+fn unquoted(phrase: &str) -> String {
+    let (mut quoted, mut comments) = (false, 0usize);
+    let mut out = String::with_capacity(phrase.len());
+    let mut chars = phrase.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted => out.extend(chars.next()),
+            '\\' if comments > 0 => {
+                out.push(c);
+                out.extend(chars.next());
+            }
+            '"' if comments == 0 => quoted = !quoted,
+            _ => {
+                match c {
+                    '(' if !quoted => comments += 1,
+                    ')' if !quoted => comments = comments.saturating_sub(1),
+                    _ => {}
+                }
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Whether the display name `phrase` has another address in it, outside quotes
+/// and comments: one in brackets, one with no space at its `@`, or an `@` beside
+/// a comma or a semicolon. In an encoded-word it would pass for a part of the
+/// name, and that recipient would be missing from the header. A quote or comment
+/// left open could hide one too, so it counts as well.
+fn holds_an_address(phrase: &str) -> bool {
+    let (mut quoted, mut comments) = (false, 0usize);
+    let (mut at, mut separator) = (false, false);
+    let mut last = ' ';
+    let mut chars = phrase.chars();
+    while let Some(c) = chars.next() {
+        let before = std::mem::replace(&mut last, c);
+        match c {
+            '\\' if quoted || comments > 0 => {
+                chars.next();
+            }
+            '"' if comments == 0 => quoted = !quoted,
+            _ if quoted => {}
+            '(' => comments += 1,
+            ')' => comments = comments.saturating_sub(1),
+            _ if comments > 0 => {}
+            '<' => return true,
+            '@' if joins(before, chars.as_str()) => return true,
+            '@' => at = true,
+            ',' | ';' => separator = true,
+            _ => {}
+        }
+    }
+    quoted || comments > 0 || (at && separator)
+}
+
+/// Whether an `@` between the character `before` and the text `after` joins the
+/// two halves of an address, as in `jane@example.com`. The one in `Jane @ Work`
+/// or `Jane @work` is text.
+fn joins(before: char, after: &str) -> bool {
+    !before.is_whitespace() && after.starts_with(|c: char| !c.is_whitespace())
+}
+
 /// Whether `value`, as it is written, stays one entry of a list of addresses
 /// (RFC 5322 section 3.4).
 fn is_one_address(value: &str) -> bool {
     let (mut quoted, mut literal, mut angle, mut comments) = (false, false, false, 0usize);
+    // An address without brackets was read; the brackets were closed.
+    let (mut bare, mut closed) = (false, false);
+    let mut last = ' ';
     let mut chars = value.strip_suffix(":;").unwrap_or(value).chars();
     while let Some(c) = chars.next() {
+        let before = std::mem::replace(&mut last, c);
         match c {
             '\\' if quoted || comments > 0 => {
                 if chars.next().is_none() {
                     return false;
                 }
             }
-            '"' if comments == 0 => quoted = !quoted,
+            '"' if comments == 0 && !closed => quoted = !quoted,
             _ if quoted => {}
             '(' => comments += 1,
             ')' if comments > 0 => comments -= 1,
             _ if comments > 0 => {}
+            // Only a comment may follow the brackets.
+            _ if closed && !c.is_whitespace() => return false,
             // The domain of `a@[IPv6:::1]`.
             '[' => literal = true,
             ']' => literal = false,
             ':' if literal => {}
+            '<' if angle => return false,
             '<' => angle = true,
-            '>' => angle = false,
+            '>' if angle => (angle, closed) = (false, true),
+            // A second address, in brackets or not.
+            '@' if bare => return false,
+            '@' if !angle => bare = joins(before, chars.as_str()),
             ',' | ';' | ':' => return false,
             _ => {}
         }
     }
     !quoted && !literal && !angle && comments == 0
+}
+
+/// Whether no domain literal `[...]` of `value` holds a quote, a parenthesis, an angle or square bracket
+/// or a backslash, and no backslash stands outside quotes and comments. RFC 5322 section 3.4.1 allows
+/// no square bracket there and a backslash only in the obsolete syntax. It does allow the others, but a
+/// quote there opens nothing: taken for the start of a quoted string it would hide the commas behind it
+/// from `is_one_address`, and another reader may take it so. No address literal in use holds one
+/// (RFC 5321 section 4.1.3).
+fn plain_literals(value: &str) -> bool {
+    let (mut quoted, mut literal, mut comments) = (false, false, 0usize);
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ']' if literal => literal = false,
+            '"' | '(' | ')' | '<' | '>' | '[' | '\\' if literal => return false,
+            _ if literal => {}
+            '\\' if quoted || comments > 0 => {
+                chars.next();
+            }
+            '\\' => return false,
+            '"' if comments == 0 => quoted = !quoted,
+            _ if quoted => {}
+            '(' => comments += 1,
+            ')' => comments = comments.saturating_sub(1),
+            _ if comments > 0 => {}
+            '[' => literal = true,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The index of the `<` that starts the angle address of `value`: the

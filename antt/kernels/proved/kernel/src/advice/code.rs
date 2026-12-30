@@ -3,6 +3,8 @@
 
 //! What gets code, what is put in place in it, and which calls are remembered.
 use super::*;
+// (no work of this module is a walk: native::walked)
+use super::spend as tick;
 use crate::rewrite::{fixed, is_plain};
 use crate::{decl, globals, iota as rule, native};
 use std::collections::HashSet;

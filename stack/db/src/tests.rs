@@ -6,9 +6,11 @@
 use crate::engine::{self, Output, Tables};
 use crate::file::{self, MAGIC};
 use crate::parse::{self, MAX_DEPTH};
+use crate::print::print;
 use crate::store::Database;
 use crate::value::Value;
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -198,6 +200,42 @@ fn a_repeated_primary_key_is_refused() {
     assert_eq!(rows(&mut t, "SELECT id FROM item ORDER BY id"), vec![vec![int(11)], vec![int(12)], vec![int(13)]]);
     // A primary key is never NULL.
     assert!(run(&mut t, "INSERT INTO item (name) VALUES ('jam')").is_err());
+    // The keys that a statement adds are looked for among the table's rows: with more than one of them the search is a
+    // bisection over the sorted keys, and a single one is compared with each row instead. Both must find a key that is
+    // taken, whether the table holds it or another row of the same statement does, and must take new keys that are not.
+    {
+        let mut t = shop();
+        let before = t.clone();
+        // Two new keys, one of which the table holds: the list of them is searched by bisection.
+        assert!(run(&mut t, "INSERT INTO item VALUES (9, 'jam', 1), (2, 'ham', 1)").unwrap_err().contains("column id: 2 is there already"));
+        // Two new keys that are the same, and the table holds neither.
+        assert!(run(&mut t, "INSERT INTO item VALUES (9, 'jam', 1), (9, 'ham', 1)").unwrap_err().contains("column id: 9 is there already"));
+        // The same new key three times: it is counted once, and is still refused.
+        assert!(run(&mut t, "INSERT INTO item VALUES (9, 'jam', 1), (9, 'ham', 1), (9, 'spam', 1)").unwrap_err().contains("column id: 9 is there already"));
+        assert_eq!(t, before, "a refused INSERT changed the table");
+        // Keys that are all new go in, in the order of the statement.
+        assert_eq!(run(&mut t, "INSERT INTO item VALUES (8, 'jam', 1), (9, 'ham', 1), (7, 'spam', 1)").unwrap().changed, 3);
+        let keys = vec![vec![int(1)], vec![int(2)], vec![int(3)], vec![int(7)], vec![int(8)], vec![int(9)]];
+        assert_eq!(rows(&mut t, "SELECT id FROM item ORDER BY id"), keys);
+        // Then one of those is there, and the statement goes in whole or not at all.
+        assert!(run(&mut t, "INSERT INTO item VALUES (6, 'a', 1), (7, 'b', 1)").unwrap_err().contains("column id: 7 is there already"));
+        assert_eq!(rows(&mut t, "SELECT id FROM item ORDER BY id"), keys);
+    }
+    // A primary key of text is found by its bytes too: the keys are sorted in the one order the whole crate uses.
+    {
+        let mut t = Tables::new();
+        run(&mut t, "CREATE TABLE w (k TEXT PRIMARY KEY, n INTEGER)").unwrap();
+        run(&mut t, "INSERT INTO w VALUES ('b', 1), ('d', 2)").unwrap();
+        let before = t.clone();
+        // New keys on either side of the ones that are there, and one of them is there.
+        assert!(run(&mut t, "INSERT INTO w VALUES ('a', 0), ('z', 0), ('d', 3)").unwrap_err().contains("column k: 'd' is there already"));
+        assert_eq!(t, before);
+        // 'B' comes before 'a' by its bytes, so it is another key.
+        assert_eq!(run(&mut t, "INSERT INTO w VALUES ('B', 3), ('c', 4)").unwrap().changed, 2);
+        assert_eq!(rows(&mut t, "SELECT k FROM w ORDER BY k"), vec![vec![text("B")], vec![text("b")], vec![text("c")], vec![text("d")]]);
+        // And one of those that just went in is refused now.
+        assert!(run(&mut t, "INSERT INTO w VALUES ('c', 5), ('e', 6)").unwrap_err().contains("column k: 'c' is there already"));
+    }
 }
 
 #[test]
@@ -253,6 +291,28 @@ fn overflow_and_division_by_zero_are_errors_not_numbers() {
     assert_eq!(rows(&mut t, "SELECT 7 / 2 FROM n"), vec![vec![int(3)]]);
     assert!(run(&mut t, "SELECT x + 'a' FROM n").is_err());
     assert!(run(&mut t, "SELECT x FROM n WHERE 'yes'").is_err());
+}
+
+#[test]
+fn integer_literals_take_their_sign_and_the_boundaries_are_checked() {
+    let mut t = Tables::new();
+    run(&mut t, "CREATE TABLE n (x INTEGER)").unwrap();
+    run(&mut t, "INSERT INTO n VALUES (-9223372036854775808), (-1), (0), (9223372036854775807)").unwrap();
+    assert_eq!(
+        rows(&mut t, "SELECT x FROM n ORDER BY x"),
+        vec![vec![int(i64::MIN)], vec![int(-1)], vec![int(0)], vec![int(i64::MAX)]]
+    );
+    assert_eq!(rows(&mut t, "SELECT -9223372036854775808 FROM n LIMIT 1"), vec![vec![int(i64::MIN)]]);
+    assert_eq!(rows(&mut t, "SELECT 9223372036854775807 FROM n LIMIT 1"), vec![vec![int(i64::MAX)]]);
+    assert_eq!(rows(&mut t, "SELECT -9223372036854775807 - 1 FROM n LIMIT 1"), vec![vec![int(i64::MIN)]]);
+    for sql in [
+        "SELECT 9223372036854775808 FROM n",
+        "SELECT -9223372036854775809 FROM n",
+        "INSERT INTO n VALUES (9223372036854775808)",
+        "INSERT INTO n VALUES (-9223372036854775809)",
+    ] {
+        assert!(run(&mut t, sql).unwrap_err().contains("too large"), "{sql}");
+    }
 }
 
 // ---- atomic statements and transactions --------------------------------
@@ -579,4 +639,234 @@ fn a_read_or_a_no_op_writes_nothing() {
     db.execute("BEGIN", &[]).unwrap();
     db.execute("COMMIT", &[]).unwrap();
     assert!(!path.exists(), "a statement that changed nothing wrote the file");
+}
+
+/// What the engine says about a statement is what the store acts on: a statement it says changed nothing must not
+/// have changed a table, and one it says changed something must have. Every statement of the subset is here.
+#[test]
+fn the_engine_says_whether_a_statement_left_the_tables_as_they_were() {
+    let mut t = shop();
+    // The statement, the answer it must give, and the rows it must report.
+    let said = |t: &mut Tables, sql: &str| {
+        let (statement, wanted) = parse::parse(sql).unwrap();
+        assert_eq!(wanted, 0, "{sql}");
+        let (output, changed) = engine::run_changed(t, &statement, &[]).unwrap();
+        (changed, output.changed)
+    };
+    // A statement that found nothing, or that put back what was there, says that nothing changed.
+    assert_eq!(said(&mut t, "DELETE FROM item WHERE id = 99"), (false, 0));
+    assert_eq!(said(&mut t, "UPDATE item SET price = price WHERE id = 1"), (false, 1));
+    assert_eq!(said(&mut t, "UPDATE item SET price = 4 WHERE id = 99"), (false, 0));
+    assert_eq!(said(&mut t, "CREATE TABLE IF NOT EXISTS item (id INTEGER)"), (false, 0));
+    assert_eq!(said(&mut t, "DROP TABLE IF EXISTS nothing"), (false, 0));
+    assert_eq!(said(&mut t, "SELECT count(*) FROM item"), (false, 0));
+    // And one that changed something says so.
+    assert_eq!(said(&mut t, "INSERT INTO item VALUES (9, 'jam', 1)"), (true, 1));
+    assert_eq!(said(&mut t, "UPDATE item SET price = 4 WHERE id = 1"), (true, 1));
+    assert_eq!(said(&mut t, "DELETE FROM item WHERE id = 9"), (true, 1));
+    assert_eq!(said(&mut t, "CREATE TABLE made (x INTEGER)"), (true, 0));
+    assert_eq!(said(&mut t, "DROP TABLE IF EXISTS made"), (true, 0));
+    assert_eq!(said(&mut t, "DROP TABLE IF EXISTS item"), (true, 0));
+}
+
+/// An INSERT that the caller built with no rows adds none: it changes nothing, copies no table, and refuses a column
+/// the table does not have all the same.
+#[test]
+fn an_insert_of_no_rows_changes_nothing() {
+    use crate::parse::Statement;
+    let mut t = shop();
+    let before = t.clone();
+    let empty = Statement::Insert { table: "item".into(), columns: None, rows: Vec::new() };
+    let out = engine::run(&mut t, &empty, &[]).unwrap();
+    assert_eq!(out.changed, 0);
+    assert_eq!(t, before, "an INSERT of no rows changed the table");
+    // A list of the columns it writes is checked as ever, and still no row goes in.
+    let named = Statement::Insert { table: "item".into(), columns: Some(vec!["name".into(), "id".into()]), rows: Vec::new() };
+    assert_eq!(engine::run(&mut t, &named, &[]).unwrap().changed, 0);
+    assert_eq!(t, before);
+    let same = Statement::Insert { table: "item".into(), columns: Some(vec!["id".into(), "id".into()]), rows: Vec::new() };
+    assert!(engine::run(&mut t, &same, &[]).unwrap_err().contains("a column is named twice"));
+    let missing = Statement::Insert { table: "item".into(), columns: Some(vec!["nope".into()]), rows: Vec::new() };
+    assert!(engine::run(&mut t, &missing, &[]).unwrap_err().contains("no column nope"));
+    assert!(engine::run(&mut t, &Statement::Insert { table: "nope".into(), columns: None, rows: Vec::new() }, &[]).unwrap_err().contains("no table nope"));
+    assert_eq!(t, before);
+}
+
+/// The store leans on the engine's answer, so a statement that left every value as it was must leave the file alone:
+/// an UPDATE that reads a row and writes it back, a DELETE that matches nothing, a table that is there already, and a
+/// DROP that finds nothing. A statement that does change a value is written.
+#[test]
+fn a_statement_that_leaves_every_value_as_it_was_writes_nothing() {
+    let path = scratch("same-values");
+    let mut db = Database::open(&path).unwrap();
+    db.execute("CREATE TABLE a (id INTEGER PRIMARY KEY, x INTEGER)", &[]).unwrap();
+    db.execute("INSERT INTO a VALUES (1, 1), (2, 2)", &[]).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert_eq!(db.execute("UPDATE a SET x = x WHERE id = 1", &[]).unwrap().changed, 1);
+    assert_eq!(fs::read(&path).unwrap(), before, "an UPDATE that left the values as they were wrote the file");
+    assert_eq!(db.execute("UPDATE a SET x = ? WHERE id = 2", &[int(2)]).unwrap().changed, 1);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(db.execute("DELETE FROM a WHERE id = 3", &[]).unwrap().changed, 0);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    db.execute("DROP TABLE IF EXISTS nothing", &[]).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    db.execute("CREATE TABLE IF NOT EXISTS a (id INTEGER PRIMARY KEY, x INTEGER)", &[]).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    // The same file is there after they all ran, and it still holds what it held.
+    assert_eq!(Database::open(&path).unwrap().execute("SELECT sum(x) FROM a", &[]).unwrap().rows, vec![vec![int(3)]]);
+    // A statement that does change a value is written.
+    // More than one row, so that this is about a change and not about how many there are.
+    assert_eq!(db.execute("UPDATE a SET x = 5", &[]).unwrap().changed, 2);
+    assert_ne!(fs::read(&path).unwrap(), before, "an UPDATE that changed a value wrote nothing");
+    assert_eq!(Database::open(&path).unwrap().execute("SELECT sum(x) FROM a", &[]).unwrap().rows, vec![vec![int(10)]]);
+}
+
+/// A leftover that somebody else made and still holds open: what a commit writes must not reach it.
+#[cfg(unix)]
+#[test]
+fn a_commit_never_writes_into_a_leftover_that_is_held_open() {
+    use std::io::Read;
+    let path = scratch("held");
+    let partial = path.with_file_name("test.db.partial");
+    fs::write(&partial, b"planted").unwrap();
+    let mut held = fs::File::open(&partial).unwrap();
+    Database::open(&path).unwrap().execute("CREATE TABLE a (x INTEGER)", &[]).unwrap();
+    let mut seen = Vec::new();
+    held.read_to_end(&mut seen).unwrap();
+    assert_eq!(seen, b"planted");
+}
+
+/// The group's permissions open the file to the group it had, not to the one a new file gets. Needs a second group
+/// to give the file to (root, or a supplementary group): it says nothing without one.
+#[cfg(unix)]
+#[test]
+fn a_commit_keeps_the_group_that_may_read_the_database() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let path = scratch("group");
+    let mut db = Database::open(&path).unwrap();
+    db.execute("CREATE TABLE a (x INTEGER)", &[]).unwrap();
+    let group = fs::metadata(&path).unwrap().gid() + 4321;
+    if std::os::unix::fs::chown(&path, None, Some(group)).is_err() {
+        return;
+    }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    db.execute("INSERT INTO a VALUES (1)", &[]).unwrap();
+    let now = fs::metadata(&path).unwrap();
+    assert_eq!((now.gid(), now.mode() & 0o777), (group, 0o640));
+}
+
+/// A database reached by a link (to another disk, say) stays behind the link.
+#[cfg(unix)]
+#[test]
+fn a_commit_through_a_link_writes_the_file_behind_it() {
+    let path = scratch("through");
+    let folder = path.parent().unwrap().to_path_buf();
+    fs::create_dir(folder.join("volume")).unwrap();
+    let target = folder.join("volume/real.db");
+    // The link is made before the file is there, and relative to its own folder.
+    std::os::unix::fs::symlink("volume/real.db", &path).unwrap();
+    let mut db = Database::open(&path).unwrap();
+    db.execute("CREATE TABLE a (x INTEGER)", &[]).unwrap();
+    db.execute("INSERT INTO a VALUES (1)", &[]).unwrap();
+    assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink(), "the link was replaced");
+    let rows = Database::open(&target).unwrap().execute("SELECT x FROM a", &[]).unwrap().rows;
+    assert_eq!(rows, vec![vec![int(1)]]);
+}
+
+/// A commit by root must not take the file from the user it serves. Says nothing unless it runs as root.
+#[cfg(unix)]
+#[test]
+fn a_commit_by_root_keeps_the_owner() {
+    use std::os::unix::fs::MetadataExt;
+    let path = scratch("owner");
+    let mut db = Database::open(&path).unwrap();
+    db.execute("CREATE TABLE a (x INTEGER)", &[]).unwrap();
+    if std::os::unix::fs::chown(&path, Some(4321), None).is_err() {
+        return;
+    }
+    db.execute("INSERT INTO a VALUES (1)", &[]).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().uid(), 4321);
+}
+
+/// Another user's link in a shared folder is not followed where the system would refuse to (Linux's
+/// `protected_symlinks`). Says nothing unless it runs as root on such a system.
+#[cfg(unix)]
+#[test]
+fn a_link_that_the_system_refuses_to_follow_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = scratch("planted");
+    let shared = path.parent().unwrap().join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+    let (link, target) = (shared.join("app.db"), path.parent().unwrap().join("own.db"));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let planted = std::os::unix::fs::lchown(&link, Some(4321), None).is_ok();
+    let guarded = fs::read_to_string("/proc/sys/fs/protected_symlinks").is_ok_and(|on| on.trim() == "1");
+    if planted && guarded {
+        assert!(Database::open(&link).is_err(), "another user's link was followed");
+    }
+}
+
+#[test]
+fn a_short_row_after_a_long_one_keeps_empty_cells_and_no_tail() {
+    let output = Output {
+        columns: vec!["name".into(), "count".into(), "note".into()],
+        rows: vec![vec![text("café\t東京"), int(i64::MIN), text("first\nline")], vec![text(""), int(0), text("")]],
+        changed: 0,
+    };
+    let mut out = Vec::new();
+    print(&output, &mut out).unwrap();
+    assert_eq!(out, "name\tcount\tnote\ncafé 東京\t-9223372036854775808\tfirst line\n\t0\t\n".as_bytes());
+}
+
+/// A reader that goes, or a disk that is full, once it has this many bytes. With `late` it only says so at the flush.
+struct Ends {
+    left: usize,
+    kind: ErrorKind,
+    late: bool,
+    got: Vec<u8>,
+    over: bool,
+}
+
+impl Write for Ends {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        assert!(!self.over, "written to after it failed");
+        let n = buf.len().min(self.left - self.got.len());
+        if n == 0 && !self.late {
+            self.over = true;
+            return Err(self.kind.into());
+        }
+        self.got.extend_from_slice(&buf[..n]);
+        Ok(if self.late { buf.len() } else { n })
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.late { Err(self.kind.into()) } else { Ok(()) }
+    }
+}
+
+#[test]
+fn an_answer_is_printed_a_row_a_line_and_only_a_reader_that_has_gone_is_no_error() {
+    let output = Output {
+        columns: vec!["id".into(), "a\tb\u{7}".into()],
+        rows: vec![vec![int(1), text("x\ny\r\u{9b}\u{1b}[2J")], vec![int(2), Value::Null]],
+        changed: 3,
+    };
+    let whole = b"id\ta b\\u{7}\n1\tx y\\r\\u{9b}\\u{1b}[2J\n2\tNULL\n3 rows changed\n";
+    let mut out = Vec::new();
+    print(&output, &mut out).unwrap();
+    assert_eq!(out, whole);
+    let mut out = Vec::new();
+    print(&Output { columns: vec![], rows: vec![], changed: 2 }, &mut out).unwrap();
+    print(&Output { columns: vec!["id".into()], rows: vec![], changed: 0 }, &mut out).unwrap();
+    assert_eq!(out, b"2 rows changed\nid\n");
+    for left in 0..whole.len() {
+        for late in [false, true] {
+            let mut gone = Ends { left, kind: ErrorKind::BrokenPipe, late, got: Vec::new(), over: false };
+            assert!(print(&output, &mut gone).is_ok(), "gone after {left} bytes");
+            assert_eq!(gone.got, whole[..left]);
+            let mut full = Ends { left, kind: ErrorKind::StorageFull, late, got: Vec::new(), over: false };
+            assert_eq!(print(&output, &mut full).unwrap_err().kind(), ErrorKind::StorageFull, "full after {left} bytes");
+        }
+    }
 }

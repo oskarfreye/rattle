@@ -1,10 +1,17 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Open Rattle contributors, 2026.
 
 //! The command line.
 
+<<<<<<< HEAD
 use crate::{host, paths};
 pub use driver::Target;
+||||||| 12ee6de17
+use crate::{host, paths};
+=======
+use crate::{disk, host, paths};
+>>>>>>> f15bb4b430c8
 use driver::Tests;
 use limits::{CompilationConfig, EffortConfig};
 use runtime::RuntimeConfig;
@@ -15,12 +22,17 @@ usage: rattle STEP --crate-name NAME --output FILE [OPTION]... INPUT...
        rattle --print cfg [--crate-name NAME] [OPTION]...
        rattle --explain [CODE]
        rattle --version
+       rattle @FILE
 
 --version prints the version, the commit that the compiler was built from, and its target, or
 `unknown` for what the build was not told.
 
 --explain tells more of the errors that are printed as `error[CODE]`, with an example of each, or
 lists their codes.
+
+@FILE, as the only word, stands for the words in that file, one on each line. The file is UTF-8, and
+each line ends with a line feed alone. Nothing is quoted, and an `@` in the file means itself. It is
+for a command that is too long for the system, as Windows takes 32,767 characters.
 
 --print answers a question about the compiler, and runs no step:
   target-list      each name that --target takes, with the default first
@@ -63,9 +75,20 @@ steps:
 options:
   --unproved                allow an executable with no verdict; build and link require this
   -g, --debug-info          make build write line tables, which map each function's first
+<<<<<<< HEAD
                             instruction to the line of its `fn`, for addr2line, gdb and perf; the
                             lines inside a function have none yet, and no segment loads them; the
                             ARM64 targets have none at all yet, and refuse it
+||||||| 12ee6de17
+                            instruction to the line of its `fn`, for addr2line, gdb and perf; the
+                            lines inside a function have none yet, and no segment loads them
+=======
+                            instruction to the line of its `fn`, for gdb, addr2line and perf; the
+                            lines inside a function have none yet. With no level it uses
+                            `--baseline` and says so. The baseline generator's code gets tables
+                            to unwind by; other code gets none, so with `-O3` or `--fuel` a
+                            backtrace may stop early. No segment loads them
+>>>>>>> f15bb4b430c8
   --incremental             make build run again for each line of its standard input, redoing only
                             what has changed; it prints `ok` or `failed` after each build
   --watch                   the same, but each time that one of its files changes
@@ -125,6 +148,8 @@ options:
   --only PREFIX             prove only the functions so named, and those that they use
   --trial                   report what is unproved, and write no theorem; the full step can still
                             fail after it, as on an asm fn's bytes
+  --antt-lsp FOLDER         with --trial, serve the handwritten proofs in FOLDER over stdio
+                            instead of checking the theorem (one snapshot, no verdict)
   --no-callees              with --trial and --only, leave the functions that those use unproved
   --lint-contracts          warn of a clause that says less than it seems to: an ensures that is true of
                             anything, a requires that nothing meets, a pattern that names a constant.
@@ -150,6 +175,9 @@ code, inlines small functions and allocates registers, and compiles quickly:
   --notes          name each function that a pass gave up on, as -O3 does but for a library crate
   -O3              run every pass, for a release
   --profile FILE   with -O3, what ran when the program was last measured
+  --opt-functions COUNT  with build -O3, for finding a fault: the MIR optimizer treats only the
+                   functions whose hash, one of 1048576, is below COUNT, and --notes names the last
+  --opt-passes COUNT  with --opt-functions, how many kinds of step the last one gets
   --whole-program  with -O3, optimize all the crates as one; object then takes every crate's bodies
   --no-fallback    with -O3, or for a verdict, fail if the first try fails, and don't try with less
   --baseline       use only the baseline generator, for bootstrapping and testing the compiler;
@@ -220,12 +248,13 @@ arm64-link and verdict:
 
 option of theorem, and of verdict with no --image:
   --processor NAME  x86-64-v3 (default) or x86-64-v4+vbmi2+vnni+vpopcntdq, which needs VBMI
-                    too. A theorem has the code of each `asm fn` that runs on it, and a verdict
+                    and IFMA too. A theorem has the code of each `asm fn` that runs on it, and a verdict
                     with such code holds only on it
 
 `ulimit -s` sets the size of the main thread's stack, and of each thread that names no size. If it
 exceeds memory and swap, the main thread may use all of those, and the others get --stack-size. If
-Linux refuses a size, all get --stack-size or less. An executable that runs out of stack, even as it
+Linux refuses a size, all get --stack-size or less. On Windows, which has no `ulimit`, all get
+--stack-size, at least 256 KiB, and Windows commits that much memory for each. An executable that runs out of stack, even as it
 starts, or of table space stops with SIGTRAP and no message, unless memory runs out first. If
 `ulimit -v` or `ulimit -d` is less than the table space, Linux kills it with SIGSEGV.";
 
@@ -302,10 +331,13 @@ pub struct Arguments<'a> {
     pub watches: bool,
     /// `-g`: line tables for the functions of the crates that build compiles from source.
     pub has_debug_info: bool,
+    /// `-g` with no level chose the baseline generator, whose frames the tables can describe.
+    pub debug_picks_baseline: bool,
     pub is_untracked: bool,
     pub is_sliced: bool,
     pub then_typing: bool,
     pub is_trial: bool,
+    pub antt_lsp: Option<&'a str>,
     pub skips_callees: bool,
     pub lints_contracts: bool,
     pub lints_more: bool,
@@ -324,6 +356,8 @@ pub struct Arguments<'a> {
     pub bodies: Vec<&'a str>,
     level: Option<Level>,
     pub fuel: Option<u32>,
+    pub opt_functions: Option<u64>,
+    pub opt_passes: Option<u32>,
     pub is_whole_program: bool,
     pub limits: CompilationConfig,
     stack_size: u64,
@@ -377,12 +411,14 @@ impl<'a> Arguments<'a> {
             logic_hashes: None,
             is_incremental: false,
             has_debug_info: false,
+            debug_picks_baseline: false,
             watches: false,
             is_untracked: false,
             is_sliced: false,
             then_typing: false,
             profile: None,
             is_trial: false,
+            antt_lsp: None,
             skips_callees: false,
             lints_contracts: false,
             lints_more: false,
@@ -400,6 +436,8 @@ impl<'a> Arguments<'a> {
             bodies: Vec::new(),
             level: None,
             fuel: None,
+            opt_functions: None,
+            opt_passes: None,
             is_whole_program: false,
             limits: CompilationConfig::default(),
             stack_size: limits::DEFAULT_STACK_BYTES,
@@ -492,8 +530,17 @@ impl<'a> Arguments<'a> {
         }
         arguments.check_unchecked()?;
         arguments.check_incremental()?;
+        if arguments.has_debug_info
+            && arguments.level.is_none()
+            && arguments.fuel.is_none()
+            && matches!(arguments.step, Step::Build)
+        {
+            arguments.level = Some(Level::Baseline);
+            arguments.debug_picks_baseline = true;
+        }
         arguments.check_debug_info()?;
         arguments.check_level()?;
+        arguments.check_opt_limits()?;
         if arguments.export_output.is_some() && !matches!(arguments.step, Step::Bodies) {
             return Err(String::from("error: only `bodies` takes `--export-output`"));
         }
@@ -518,6 +565,13 @@ impl<'a> Arguments<'a> {
         }
         if arguments.lints_more && !arguments.lints_contracts {
             return Err(String::from("error: `--lint-contracts-more` needs `--lint-contracts`"));
+        }
+        if arguments.antt_lsp.is_some()
+            && (!arguments.is_trial || !arguments.only.is_empty() || arguments.tests == Tests::Kept)
+        {
+            return Err(String::from(
+                "error: `--antt-lsp` needs `theorem --trial` without `--only` or `--tests`",
+            ));
         }
         if arguments.skips_callees && (!arguments.is_trial || arguments.only.is_empty()) {
             return Err(String::from("error: `--no-callees` needs `--trial` and `--only`"));
@@ -594,13 +648,26 @@ impl<'a> Arguments<'a> {
     }
 
     fn check_outputs(&self) -> Result<(), String> {
-        let overwrites = |path: &str| format!("error: writing {path} would overwrite an input");
         match self.codegen_output.or(self.export_output) {
             _ if self.may_read(self.output) => Err(overwrites(self.output)),
             Some(path) if self.may_read(path) => Err(overwrites(path)),
             Some(path) if path == self.output => Err(format!("error: both outputs are {path}")),
             _ => Ok(()),
         }
+    }
+
+    /// Fails if the step would write over the file that its words came from, or remove it as an old list of axioms.
+    /// `beside` has the other files that it writes.
+    pub fn check_words_file(&self, path: &str, beside: &[String]) -> Result<(), String> {
+        let is_written = path == self.output
+            || matches!(self.codegen_output.or(self.export_output), Some(it) if it == path)
+            || path == disk::axioms_beside(self.output).as_str()
+            || (self.is_incremental && path == disk::partial_path(self.output).as_str())
+            || beside.iter().any(|it| it.as_str() == path);
+        if is_written {
+            return Err(overwrites(path));
+        }
+        Ok(())
     }
 
     /// `--unchecked` says what build does with every crate, so it can't go with a crate that `--checks` names.
@@ -887,6 +954,22 @@ impl<'a> Arguments<'a> {
         Ok(())
     }
 
+    /// Only a `build` for Linux takes its MIR optimizer's budget from the command line.
+    fn check_opt_limits(&self) -> Result<(), String> {
+        if self.opt_passes.is_some() && self.opt_functions.is_none() {
+            return Err(String::from("error: `--opt-passes` needs `--opt-functions`"));
+        }
+        let is_taken = matches!(self.step, Step::Build)
+            && matches!(self.level(), Level::O3)
+            && !self.is_windows;
+        if self.opt_functions.is_some() && !is_taken {
+            return Err(String::from(
+                "error: only `build -O3` for Linux takes `--opt-functions`",
+            ));
+        }
+        Ok(())
+    }
+
     fn check_image(&self) -> Result<(), String> {
         // A Windows `build` links in the same process as a `link` does, so it takes the DLL that the program's
         // foreign calls name (`rattle` itself calls the host's functions); an ARM64 `build` (macOS or Linux)
@@ -945,6 +1028,11 @@ impl<'a> Arguments<'a> {
 
     pub fn level(&self) -> Level {
         self.level.unwrap_or(Level::Dev)
+    }
+
+    /// Whether `-g` may build code whose frames no unwind table describes.
+    pub fn debugs_without_frames(&self) -> bool {
+        self.has_debug_info && !matches!(self.level(), Level::Baseline)
     }
 
     /// Whether to tell of each function that a pass gave up on. A default build doesn't, and nor
@@ -1062,6 +1150,7 @@ impl<'a> Arguments<'a> {
             }
             "--contracts" => self.contracts.push(value),
             "--antt" => self.antt_files.push(value),
+            "--antt-lsp" => self.antt_lsp = Some(value),
             "--records" => self.records.push(value),
             "--spec" => self.spec_files.push(value),
             "--only" => self.only.push(value),
@@ -1069,6 +1158,8 @@ impl<'a> Arguments<'a> {
             "--bodies" => self.bodies.push(value),
             "--profile" => self.profile = Some(value),
             "--fuel" => self.fuel = Some(parse_fuel(value)?),
+            "--opt-functions" => self.opt_functions = Some(parse_amount(value)?),
+            "--opt-passes" => self.opt_passes = Some(parse_limit(value)?),
             "--max-type-depth" => self.limits = CompilationConfig::new(parse_limit(value)?),
             "--search-depth" => self.search_depth = parse_limit(value)?,
             "--stack-size" => self.stack_size = parse_stack_size(value)?,
@@ -1220,6 +1311,10 @@ fn parse_names(word: &str) -> Result<Vec<&str>, String> {
         names.push(parse_name(name)?);
     }
     Ok(names)
+}
+
+fn overwrites(path: &str) -> String {
+    format!("error: writing {path} would overwrite an input")
 }
 
 pub fn has_name(names: &[&str], name: &str) -> bool {

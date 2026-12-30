@@ -4,7 +4,8 @@
 # The steps of ../bootstrap.sh. A crate is named by its Bazel label, without the leading slashes.
 #
 # Each compiler runs under $RUN_UNDER, if that is set. That has to let it write only to its stage's folder,
-# and end all of its processes before it returns.
+# and end all of its processes before it returns. So does the Cargo that compiles what stage 1 wrote for the image,
+# whose folder is stage 2's. Such a command keeps from the compiler only the files that it can't read.
 
 export LC_ALL=C PATH=$PWD/build/cargo/release:$PATH CARGO_TARGET_DIR=$PWD/build/cargo
 RUSTFLAGS=$(grep -o -- '-C[^"]*' bazel/rust.bzl | xargs)
@@ -13,8 +14,11 @@ unset CARGO_ENCODED_RUSTFLAGS
 # These would choose another antt, or other limits than the compiler's.
 unset ANTT TIME MAX_TYPE_DEPTH SEARCH_DEPTH MAX_MACRO_DEPTH
 musl=x86_64-unknown-linux-musl
-workspace=build/cargo/image
+# in the folder of a stage, since Cargo compiles here what a stage wrote
+workspace=build/stage2/image-build
 image=build/cargo/$musl/release/image
+dev_image=build/cargo/$musl/dev-image/image
+image_cache=build/cargo/image-cache
 
 name() {
   echo "${1##*[/:]}"
@@ -88,15 +92,22 @@ require_same_crates() {
     ../antt/Cargo.lock "$1" >&2 || { echo "error: $1 has crates that antt's lock file lacks" >&2; exit 1; }
 }
 
-# build_antt OPTION... Cargo runs in antt's folder, which chooses the toolchain.
-# Its copy of antt's lock file changes only in the allocator.
+# build_antt PACKAGE OPTION... Cargo runs in antt's folder, which chooses the toolchain.
+# Its copy of antt's lock file changes only in the allocator. Cargo hashes the path of a crate from
+# outside the workspace into its symbols, so the allocator is reached through a link in antt's
+# target/, which Git ignores. With for-musl.sh, the executable then does not depend on where the
+# checkout, Cargo's home or the toolchain lies.
 build_antt() {
+  local antt
+  antt=$(cd ../antt && pwd -P)
   install -D -m 644 ../antt/Cargo.lock build/cargo/antt/Cargo.lock
-  env -C ../antt cargo build --release --package antt --target $musl "$@" \
+  mkdir -p "$antt/target"
+  ln -sfn "$PWD/bootstrap/image/for-antt" "$antt/target/for-antt"
+  env -C ../antt cargo build --release --package "$1" --target $musl "${@:2}" \
     --config "resolver.lockfile-path='$PWD/build/cargo/antt/Cargo.lock'" \
-    --config "patch.crates-io.mimalloc.path='$PWD/bootstrap/image/for-antt'"
+    --config "patch.crates-io.mimalloc.path='$antt/target/for-antt'"
   require_same_crates build/cargo/antt/Cargo.lock
-  install -D build/cargo/$musl/release/antt build/cargo/release/antt
+  install -D build/cargo/$musl/release/"$1" build/cargo/release/"$1"
 }
 
 # Writes the three crates that are computed from other sources. Their build files do the same.
@@ -169,14 +180,23 @@ hash_logic() {
 
 # compile_with_antt OUTPUT. Each job takes up to 4 GiB.
 compile_with_antt() {
-  local crate dependency fit
-  for crate in $(crates compiler/cli/bootstrap); do
-    echo "$(name "$crate") $PWD/$(root "$crate")" $(for dependency in $(dependencies "$crate"); do name "$dependency"; done)
-  done > "$1.crates"
-
-  fit=$(awk '/^MemAvailable/ { print ($2 < 4.3e6 ? 1 : int($2 / 4.3e6)) }' /proc/meminfo)
-  JOBS=${JOBS:-$((fit < $(nproc) ? fit : $(nproc)))} WORK=$PWD/$1.work SKIPPED=$PWD/bootstrap/skipped UNCOMPILED=$PWD/bootstrap/uncompiled \
+  write_manifest $(crates compiler/cli/bootstrap) > "$1.crates"
+  JOBS=${JOBS:-$(jobs_that_fit)} WORK=$PWD/$1.work SKIPPED=$PWD/bootstrap/skipped UNCOMPILED=$PWD/bootstrap/uncompiled \
     reference/stage0/stage0.sh --unproved "$1.crates" "$1"
+}
+
+# write_manifest CRATE...: the lines that stage0.sh reads, for crates listed each after its dependencies.
+write_manifest() {
+  local crate dependency
+  for crate; do
+    echo "$(name "$crate") $PWD/$(root "$crate")" $(for dependency in $(dependencies "$crate"); do name "$dependency"; done)
+  done
+}
+
+jobs_that_fit() {
+  local fit
+  fit=$(awk '/^MemAvailable/ { print ($2 < 4.3e6 ? 1 : int($2 / 4.3e6)) }' /proc/meminfo)
+  echo $((fit < $(nproc) ? fit : $(nproc)))
 }
 
 # A compiler may be hostile, so a link or a folder that it left is never moved, copied or followed.
@@ -287,15 +307,119 @@ lay_out_image() {
 
 # From stage 2 on they share one image. So that everyone's is the same, it gets none of the caller's
 # variables. Cargo still reads its configuration files.
+# What it compiles is stage 1's, which may name any file, so Cargo runs under $RUN_UNDER and writes only
+# below $workspace. A stage may have left a link there, so it starts from nothing.
+#
+# `build_image dev-image` makes $dev_image instead, for work on the compiler: it is built sooner and runs
+# slower. The mark in it goes into every compiler that is linked with it, release.sh refuses that one, and
+# bootstrap.sh never makes one.
+#
+# The link takes most of the time that the image needs, so an image made from exactly these bytes can be
+# kept under a key of all that it is made of: the workspace's sources, the scripts and the flags below, the
+# environment, the Rust toolchain that antt/ pins (asked the way Cargo asks it, in antt/), and the Cargo
+# configuration files that are there. The next build that finds it installs it and runs no Cargo, and a
+# miss costs what it costs today. The cache is off by default, for a release, a gate and CI take the image
+# of a build made fresh; RATTLE_IMAGE_CACHE is the switch for work on the compiler. Only build_image writes
+# to the cache, and only here, after Cargo and all it started have ended and the image has passed the
+# checks above; what runs under RUN_UNDER writes only below $workspace and never reaches the cache. A key
+# that cannot be computed — a folder or rustc that fails — is no key, and the run takes no kept image and
+# caches none. The key is computed again before storing, so an image whose sources changed during the build
+# is not kept under a key that no longer fits. The kept image carries its sha256 beside it, so a damaged
+# file is no kept image and is made again. bootstrap.sh leaves a trace beside build/rattle from the start of
+# a run with the switch, and removes it only after the new compiler is installed at the end of a run
+# without it; release.sh refuses a compiler while that trace is there: a release never carries a kept image.
+image_key() (
+  set -eo pipefail
+  # The Rust that builds the image is the one antt/ pins, asked the way Cargo asks it: in antt/, with the
+  # environment Cargo gets, so a rustup override for antt/ is in the key too. A rustc that fails is no key.
+  rustc=$(env -i -C ../antt PATH="$PATH" HOME="$HOME" TMPDIR="$PWD/$workspace/tmp" \
+    ${CARGO_HOME:+"CARGO_HOME=$CARGO_HOME"} ${RUSTUP_HOME:+"RUSTUP_HOME=$RUSTUP_HOME"} \
+    RUSTFLAGS="$RUSTFLAGS" RUSTC_WRAPPER="$RUSTC_WRAPPER" rustc -vV) || exit 1
+  # The workspace's Cargo.lock is a copy of antt's that Cargo rewrites during the build, so it is left out
+  # of the walk; antt's own lock file is in the key through the link. Cargo reads config.toml and the
+  # older name config from $CARGO_HOME and from every .cargo folder from antt/ up to the root. Any of them
+  # can change the profile or patch a crate, so each that is there goes into the key. A config that
+  # includes another file is no key: the files it names are not followed here, and a key with a gap in it
+  # is worse than no key. One that is there but cannot be read is a failure, not a missing input.
+  cargo_home=${CARGO_HOME:-$HOME/.cargo}
+  config=$(cd ../antt && pwd)
+  dirs=("$cargo_home")
+  while :; do
+    dirs+=("$config/.cargo")
+    if [ "$config" = / ]; then break; fi
+    config=$(dirname "$config")
+  done
+  {
+    { find -L "$workspace" \( -name target -o -name .lake -o -name .git -o -path "$workspace/Cargo.lock" \) -prune -o -type f -print0; } |
+      sort -z | xargs -0 sha256sum || exit 1
+    sha256sum bootstrap/for-musl.sh bootstrap/steps.sh bazel/rust.bzl || exit 1
+    for dir in "${dirs[@]}"; do
+      for name in config.toml config; do
+        if [ -f "$dir/$name" ]; then
+          if awk '!/^[[:space:]]*#/ && $0 ~ /(^|[^A-Za-z0-9_])include([^A-Za-z0-9_]|$)/ { found = 1 } END { exit !found }' "$dir/$name"; then exit 1; fi
+          sha256sum "$dir/$name" || exit 1
+        fi
+      done
+    done
+    printf 'target %s\nflags %s\nenv %s\nrustc %s\nprofile %s\n' "$musl" "$RUSTFLAGS" \
+      "PATH=$PATH HOME=$HOME TMPDIR=$PWD/$workspace/tmp CARGO_HOME=${CARGO_HOME-} RUSTUP_HOME=${RUSTUP_HOME-} RUSTC_WRAPPER=$RUSTC_WRAPPER" \
+      "$rustc" "$1"
+  } | sha256sum | cut -d' ' -f1
+)
+
 build_image() {
+  local profile=${1:-release} mark=() dest=$image
+  case $profile in
+    release) ;;
+    dev-image) mark=(--cfg dev_image); dest=$dev_image ;;
+    *) echo "error: there is no image $profile" >&2; return 1 ;;
+  esac
+  local built=$workspace/target/$musl/$profile/image
+  rm -rf $workspace
   lay_out_image
   require_plain_files build/stage2/{antt.shims,rattle.imports}
   cp build/stage2/{antt.shims,rattle.imports} $workspace
-  env -i -C ../antt PATH="$PATH" HOME="$HOME" ${CARGO_HOME:+"CARGO_HOME=$CARGO_HOME"} ${RUSTUP_HOME:+"RUSTUP_HOME=$RUSTUP_HOME"} \
+  local key=
+  if [ -n "${RATTLE_IMAGE_CACHE:-}" ]; then
+    # A key that cannot be computed is no key: this run takes no kept image and caches none, and says so.
+    if ! key=$(image_key "$profile"); then
+      echo "image: the key could not be computed, and this run takes no kept image and caches none" >&2
+      key=
+    elif [ -f "$image_cache/$key.image" ] && [ -f "$image_cache/$key.sha256" ] &&
+      [ "$(sha256sum "$image_cache/$key.image" | cut -d' ' -f1)" = "$(cat "$image_cache/$key.sha256")" ]; then
+      install -D "$image_cache/$key.image" $dest
+      echo "image: kept under $key"
+      return
+    fi
+  fi
+  mkdir $workspace/tmp
+  ${RUN_UNDER:-} env -i -C ../antt PATH="$PATH" HOME="$HOME" TMPDIR="$PWD/$workspace/tmp" ${CARGO_HOME:+"CARGO_HOME=$CARGO_HOME"} ${RUSTUP_HOME:+"RUSTUP_HOME=$RUSTUP_HOME"} \
     RUSTFLAGS="$RUSTFLAGS" RUSTC_WRAPPER="$RUSTC_WRAPPER" \
-    cargo rustc --release --offline --target $musl --target-dir "$CARGO_TARGET_DIR" \
-    --manifest-path "$PWD/$workspace/Cargo.toml" --bin image -- -Lnative=. -Clink-arg=--build-id=sha1
+    cargo rustc --profile "$profile" --offline --target $musl --target-dir "$PWD/$workspace/target" \
+    --manifest-path "$PWD/$workspace/Cargo.toml" --bin image -- -Lnative=. -Clink-arg=--build-id=sha1 "${mark[@]}"
+  require_plain_files $workspace/Cargo.lock $built
   require_same_crates $workspace/Cargo.lock
+  install -D $built $dest
+  # The key is set when and only when the switch is on, so this is the switch's write side: after Cargo and
+  # all it started have ended, and the image has passed the checks above. The workspace links the live
+  # folders, so a source may have changed while Cargo ran; the image is kept only under the key it was made
+  # under, computed again now and equal to the one from before the build.
+  if [ -n "$key" ]; then
+    local recomputed
+    recomputed=$(image_key "$profile") || recomputed=
+    if [ "$recomputed" != "$key" ]; then
+      echo "image: the sources changed during the build, and no image is kept under a key that no longer fits" >&2
+    else
+      mkdir -p "$image_cache"
+      sha256sum "$built" | cut -d' ' -f1 > "$image_cache/$key.sha.$$"
+      mv -f "$image_cache/$key.sha.$$" "$image_cache/$key.sha256"
+      install -m 755 "$built" "$image_cache/$key.image.$$"
+      mv -f "$image_cache/$key.image.$$" "$image_cache/$key.image"
+      for kept in $(ls -1t "$image_cache" | grep '\.image$' | tail -n +5 || true); do
+        rm -f "$image_cache/$kept" "$image_cache/${kept%.image}.sha256"
+      done
+    fi
+  fi
 }
 
 # link COMPILER FOLDER NAME OPTION..

@@ -1,0 +1,14 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from native.Bool use leb
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub upper : (b : ℕ) → ℕ
+upper b = cond (leb 97 b && leb b 122) (b - 32) b
+
+abbrev pub uppercased : (text : List ℕ) → List ℕ
+uppercased [] = []
+uppercased (b ∷ rest) = upper b ∷ uppercased rest

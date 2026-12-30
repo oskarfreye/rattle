@@ -113,6 +113,21 @@ fn what_is_written_reads_back_as_the_same_pixels() {
 }
 
 #[test]
+fn a_palette_picture_that_starts_with_a_transparent_black_pixel_reads_back() {
+    let colours = [[0, 0, 0, 0], [200, 10, 10, 255], [0, 0, 0, 255], [10, 200, 10, 128]];
+    let scatter = noise(64 * 64, 3);
+    for used in 2..=4 {
+        let image = picture(64, 64, |x, y| match (y * 64 + x) as usize {
+            0 => colours[0],
+            at => colours[scatter[at] as usize % used],
+        });
+        let file = encode(&image);
+        assert_eq!(layout(&file).0, 3, "{used} colours: a palette");
+        assert_eq!(decode(&file).unwrap().pixels(), image.pixels(), "{used} colours");
+    }
+}
+
+#[test]
 fn the_smallest_layout_that_keeps_every_pixel_is_written() {
     // Opaque colour with more than 256 colours: RGB, no alpha.
     let colour = picture(40, 40, |x, y| [(x * 6) as u8, (y * 6) as u8, 100, 255]);
@@ -734,4 +749,12 @@ fn a_profile_goes_only_with_a_layout_of_its_space() {
             }
         }
     }
+}
+
+#[test]
+fn the_widest_rows_are_sized_without_overflow() {
+    // 2^26 pixels of 64 bits are 2^32 bits, one more than a 32-bit `usize` holds.
+    let chunks =
+        [(b"IHDR", ihdr(1 << 26, 1, 16, 6)), (b"IDAT", compress::zlib(&[0])), (b"IEND", Vec::new())];
+    assert!(matches!(decode(&file(&chunks)), Err(Error::Invalid(_))));
 }

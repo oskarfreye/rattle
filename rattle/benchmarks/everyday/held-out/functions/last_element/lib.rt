@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// The newest entry of a log.
+///
+/// The contract in words: an empty list gives `None`, and only an empty one. Otherwise the answer is the number at the last place.
+#[total]
+pub fn last_element(values: &[u32]) -> Option<u32>
+    ensures empty { result ≡ None ↔ values.now ≡ [] }
+    ensures last { values.now ≢ [] → result ≡ get_elem? values.now (length values.now - 1) }
+{
+    if values.is_empty() {
+        None
+    } else {
+        Some(values[values.len() - 1])
+    }
+}

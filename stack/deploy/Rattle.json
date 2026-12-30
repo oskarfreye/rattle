@@ -1,0 +1,7 @@
+{
+  "name": "deploy",
+  "version": "0.1.0",
+  "crates": {
+    "deploy": {"path": ".", "deps": ["std"]}
+  }
+}

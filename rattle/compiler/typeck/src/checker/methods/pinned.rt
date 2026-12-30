@@ -89,6 +89,18 @@ impl<'src> Checker<'src> {
         is_its_own
             || (matches!(own, PinMethod::AsMut | PinMethod::AsRef | PinMethod::Set)
                 && self.pinned_pointer(self.cx.ty(pick.receiver)).is_some())
+            || (matches!(own, PinMethod::AsMut | PinMethod::Set) && self.is_shared_pin_borrow(pick))
+    }
+
+    /// A trait's method that takes `&self` on the pinned pointer. rustc tries that borrow before the
+    /// `&mut self` of `as_mut` and `set`, and at the same step as `as_ref`, where the inherent one wins.
+    fn is_shared_pin_borrow(&self, pick: Pick<'src>) -> bool
+        requires { HasPick self.now.cx pick }
+    {
+        match self.cx.as_reference(self.cx.ty(pick.receiver)) {
+            Some((Access::Shared, pointee)) => self.pinned_pointer(pointee).is_some(),
+            _ => false,
+        }
     }
 
     #[inline(never)]

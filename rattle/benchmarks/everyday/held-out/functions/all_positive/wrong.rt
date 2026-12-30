@@ -1,0 +1,18 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: it lets zero pass.
+#[total]
+pub fn all_positive(values: &[i32]) -> bool
+    ensures yes { result ≡ true → (i : ℕ) (x : ℤ) → get_elem? values.now i ≡ Some x → pos 0 <ℤ x }
+    ensures no { result ≡ false → (i : ℕ) × (x : ℤ) × (get_elem? values.now i ≡ Some x) × (x ≤ℤ pos 0) }
+{
+    for &value in values {
+        if value < 0 {
+            return false;
+        }
+    }
+    true
+}

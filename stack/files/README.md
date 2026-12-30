@@ -10,7 +10,7 @@ let router = Files::new("public", "/static")?.mount(Router::new());
 server::serve(std::net::TcpListener::bind("127.0.0.1:8080")?, router)?;
 ```
 
-`GET /static/app.css` sends `public/app.css`. `Files::new(folder, prefix)` takes `""` for the whole site or a prefix such as `/static`; a prefix that starts with `//` or `/\` is refused. `serve_dotfiles(true)` turns the dotfile rule off. `mount` routes `GET` for the prefix and up to 16 names below it. `respond(&request)` is the same without a router, for a caller that wants to route itself.
+`GET /static/app.css` sends `public/app.css`. `Files::new(folder, prefix)` takes `""` for the whole site or a prefix such as `/static`; a prefix that starts with `//` or `/\`, or holds `%`, `?`, `#`, `:` or `*`, is refused. `serve_dotfiles(true)` turns the dotfile rule off. `mount` routes `GET` for the prefix and every path below it; add narrower routes under the prefix before it. `respond(&request)` is the same without a router, for a caller that wants to route itself.
 
 The decisions are pure, in modules that never see the file system or the clock, and the part that touches the disk is small:
 
@@ -35,7 +35,7 @@ The decisions are pure, in modules that never see the file system or the clock, 
 | One range, `bytes=2-5`, `bytes=2-` or `bytes=-3` | 206 with `Content-Range: bytes 2-5/20` and only those bytes. With `If-Range`, only if it still matches, else 200 with the whole file |
 | A range that starts past the end, or `bytes=-0` | 416 with `Content-Range: bytes */20` |
 | Several ranges, a malformed one, another unit, `Range` on `HEAD` | The whole file, 200 (section 14.2 lets a server ignore `Range`). Several ranges would need a multipart answer, and overlapping ones are a known way to make a server work hard |
-| Any other method | 405 with `Allow: GET, HEAD` from `respond`. Through `mount`, only `GET` is routed, so `server` answers 405 with `Allow: GET` |
+| Any other method | 405 with `Allow: GET, HEAD` from `respond` and through `mount` |
 | A path that ends in `/` | The `index.html` below it. A folder without one is 404, never listed. `/folder` without the slash is 404 by default; with `redirect(true)` it answers 301 to `/folder/` when the folder has an `index.html` |
 | A folder, a device, something that does not resolve | 404. A file the process may not read is 403 |
 

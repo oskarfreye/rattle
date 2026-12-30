@@ -1,7 +1,8 @@
 # Random programs against rustc, once a night, on GitHub's free runners (public repositories pay nothing for them, 4 CPUs and
 # 16 GB each): 12 jobs on Linux and 3 on Windows, each with a range of seeds that follows from the date, so that every night
 # tries programs that no night tried before. The newest published release builds them (`tools/fuzz/run.py`, one build in four
-# with -O3). A difference makes the run red and the summary names its seeds; the program is not kept or shown
+# with -O3). Linux shards also interpret one in eight with library MIR made from the sources in that release.
+# A difference makes the run red and the summary names its seed range; the program is not kept or shown
 # (a difference in a build with proofs may be a fault of the proof checker: docs/ci.md, SECURITY.md).
 #
 # It gives way: if 4 or more runs of other workflows wait for a runner when it starts (and again while it runs), it stops with a
@@ -62,6 +63,7 @@ jobs:
       contents: read
     outputs:
       go: ${{ steps.queue.outputs.go }}
+      date: ${{ steps.queue.outputs.date }}
       said: ${{ steps.queue.outputs.said }}
       tag: ${{ steps.release.outputs.tag }}
       linux_url: ${{ steps.release.outputs.linux_url }}
@@ -77,7 +79,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          REQUESTED_DATE: ${{ inputs.date }}
         run: |
+          # A queued shard may start on the next UTC day. Pick one seed calendar for the whole matrix.
+          python3 -B tools/ci/free_night.py seeds --date "$REQUESTED_DATE" --github-output "$GITHUB_OUTPUT"
           python3 -B tools/ci/free_night.py queue --repo "$REPO" --own nightly-fuzz.yml nightly-packages.yml --limit 4 --github-output "$GITHUB_OUTPUT"
       - id: release
         if: ${{ steps.queue.outputs.go == 'true' }}
@@ -111,11 +116,11 @@ jobs:
           URL: ${{ needs.gate.outputs.linux_url }}
           SHA256: ${{ needs.gate.outputs.linux_sha256 }}
         run: python3 -B tools/ci/free_night.py install --url "$URL" --sha256 "$SHA256" --out "$RUNNER_TEMP/rattle" --github-output "$GITHUB_OUTPUT"
-      - name: Build random programs with rustc and with the release, and compare
+      - name: Compare the release's builds and interpreter with rustc
         env:
           BUILD: ${{ steps.package.outputs.build }}
           INDEX: ${{ matrix.index }}
-          DATE: ${{ inputs.date }}
+          DATE: ${{ needs.gate.outputs.date }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
@@ -128,7 +133,7 @@ jobs:
           name: fuzz-result-${{ matrix.index }}
           path: ${{ runner.temp }}/out/result.json
           retention-days: 14
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   fuzz-windows:
     name: fuzz, Windows, shard ${{ matrix.index }}
@@ -162,7 +167,7 @@ jobs:
         env:
           BUILD: ${{ steps.package.outputs.build }}
           INDEX: ${{ matrix.index }}
-          DATE: ${{ inputs.date }}
+          DATE: ${{ needs.gate.outputs.date }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |

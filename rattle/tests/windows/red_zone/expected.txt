@@ -1,0 +1,16 @@
+== step baseline
+steps seen: yes
+work under single steps: right
+planted fault: seen
+exit=0
+== overwrite baseline
+ok
+== step O3
+steps seen: yes
+work under single steps: right
+planted fault: seen
+exit=0
+== overwrite O3
+ok
+== planted overwrite baseline
+wrong

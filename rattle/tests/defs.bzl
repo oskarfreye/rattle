@@ -11,6 +11,12 @@ load("//bazel:rules.bzl", "CrateInfo", "rattle_binary", "rattle_join")
 PANICKED = 132
 OVERFLOWED = 133
 
+# What an unproved link writes to standard error, after the thread's name, when it stops for a full stack. Printed by
+# `reporting` in compiler/backend/runtime/src/overflow.rt, which can also print it for another overflow (see there). A
+# build linked with the proved runtime is silent: of a program with neither `cc_deps` nor `rust_deps`, every build if it
+# is proved, and the .o3 and .o3_crates builds if it says `proved = False`.
+OVERFLOW_MESSAGE = "has overflowed its stack"
+
 def _script(ctx, text, files):
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(script, "#!/bin/sh\n" + text, is_executable = True)
@@ -22,12 +28,14 @@ kill -{} $!
 wait $!"""
 
 def _run_test_impl(ctx):
-    program = ctx.executable.program
+    program, error = ctx.executable.program, ctx.attr.error
+    if "'" in error or "\n" in error:
+        fail("the error of %s has a ' or a newline" % ctx.label)
     text = """
-{limits}{variables}{program} {arguments} < {input} > $TEST_TMPDIR/output{signal}
+{limits}{variables}{program} {arguments} < {input} > $TEST_TMPDIR/output{errors}{signal}
 status=$?
-echo "exited with $status"
-[ $status = {status} ] && cmp {output} $TEST_TMPDIR/output
+{show}echo "exited with $status"
+[ $status = {status} ] && cmp {output} $TEST_TMPDIR/output{found}
 """.format(
         limits = "".join(["ulimit %s || exit\n" % limit for limit in ctx.attr.ulimits]),
         variables = "".join(["%s='%s' " % it for it in ctx.attr.variables.items()]),
@@ -37,6 +45,9 @@ echo "exited with $status"
         output = ctx.file.output.short_path if ctx.file.output else "/dev/null",
         signal = _SIGNAL.format(ctx.attr.signal) if ctx.attr.signal else "",
         status = ctx.attr.status,
+        errors = " 2> $TEST_TMPDIR/errors" if error else "",
+        show = "cat $TEST_TMPDIR/errors >&2\n" if error else "",
+        found = " && grep -qF -e '%s' $TEST_TMPDIR/errors" % error if error else "",
     )
     return _script(ctx, text, [program] + ctx.files.input + ctx.files.output)
 
@@ -44,6 +55,7 @@ _run_test = rule(
     implementation = _run_test_impl,
     attrs = {
         "arguments": attr.string_list(),
+        "error": attr.string(),
         "input": attr.label(allow_single_file = True),
         "output": attr.label(allow_single_file = True),
         "program": attr.label(executable = True, cfg = "target"),
@@ -57,16 +69,19 @@ _run_test = rule(
 
 def _interpreter_test_impl(ctx):
     rattle, mir = ctx.executable._rattle, ctx.attr.program[CrateInfo].mir.to_list()
+    is_stopped = ctx.attr.status in (PANICKED, OVERFLOWED)
     text = """
-{rattle} interpret --crate-name {name} --output $TEST_TMPDIR/outcome {limits} {mir} > $TEST_TMPDIR/output || exit
+{rattle} interpret --crate-name {name} --output $TEST_TMPDIR/outcome {limits} {mir} > $TEST_TMPDIR/output
+status=$?
 cat $TEST_TMPDIR/outcome
-head -n 1 $TEST_TMPDIR/outcome | grep -qx '{outcome}' && cmp {output} $TEST_TMPDIR/output
+[ $status = {status} ] && head -n 1 $TEST_TMPDIR/outcome | grep -qx '{outcome}' && cmp {output} $TEST_TMPDIR/output
 """.format(
         rattle = rattle.short_path,
         name = ctx.attr.program.label.name,
         limits = " ".join(limit_words(ctx)),
         mir = " ".join([file.short_path for file in mir]),
-        outcome = "aborted.*" if ctx.attr.status in (PANICKED, OVERFLOWED) else "returned %d" % ctx.attr.status,
+        outcome = "aborted.*" if is_stopped else "returned %d" % ctx.attr.status,
+        status = 1 if is_stopped else 0,
         output = ctx.file.output.short_path if ctx.file.output else "/dev/null",
     )
     return _script(ctx, text, [rattle] + mir + ctx.files.output)
@@ -114,7 +129,7 @@ def verdict_test(name, program, tags = [], **kwargs):
         fail("%s isn't proved" % program)
     _verdict_test(name = name, program = program, size = "small", tags = tags, **kwargs)
 
-def program_test(name, status = 0, input = None, output = None, interpret = True, optimize_too = False, loopback = False, ulimits = ["-s 8192"], arguments = [], variables = {}, signal = None, **kwargs):
+def program_test(name, status = 0, input = None, output = None, interpret = True, optimize_too = False, loopback = False, ulimits = ["-s 8192"], arguments = [], variables = {}, signal = None, error = None, **kwargs):
     """Builds the program NAME. NAME_test runs it on these arguments, or else on a scratch directory, with
     these `ulimit` options and environment variables, and checks its status and output.
 
@@ -122,13 +137,19 @@ def program_test(name, status = 0, input = None, output = None, interpret = True
     NAME.baseline is the same program from the baseline generator, and it has a test too.
     A program with `o3` or `baseline` has no such twin.
     With `optimize_too`, NAME.o3 and NAME.o3_crates are built at O3, as one program and crate by crate.
+    These are twins of NAME: they take NAME's MIR and theorem, unless NAME calls foreign code. Each gets an executable of its
+    own, and a verdict or a build of its own; an unproved NAME's .baseline twin links NAME's objects.
     A verdict, or a build at O3, fails if its first try does.
     With `loopback`, its tests need a network of their own, so they run only when named.
     So do those of a program that names a `processor`, which the machine may lack.
     With a `signal`, they send the program that one once it has printed something.
+    With `error`, one line without `'`, what they write to standard error has to contain it.
+    NAME_interpreter_test ignores it.
     """
     rattle_binary(name = name, **({"fallback": False} | kwargs))
     kwargs.pop("fuel", None)
+    if kwargs.get("cc_deps") == None and kwargs.get("rust_deps") == None:
+        kwargs["twin_of"] = name
     programs = [name]
     if not kwargs.get("o3") and not kwargs.get("baseline"):
         rattle_binary(name = name + ".baseline", **(kwargs | {"baseline": True}))
@@ -148,6 +169,7 @@ def program_test(name, status = 0, input = None, output = None, interpret = True
             arguments = arguments,
             variables = variables,
             signal = signal,
+            error = error,
             size = "small",
             tags = ["manual", "needs_loopback", "runs_program"] if loopback else ["manual", "needs_processor", "runs_program"] if kwargs.get("processor") else kwargs.get("tags", []) + ["runs_program"],
         )

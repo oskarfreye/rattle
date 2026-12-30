@@ -1,0 +1,7 @@
+{
+  "name": "no_panic",
+  "version": "0.1.0",
+  "crates": {
+    "no_panic": {"path": ".", "deps": ["std"]}
+  }
+}

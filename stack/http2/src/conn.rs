@@ -11,6 +11,13 @@
 use crate::frame::{self, setting, ErrorCode, Frame, FrameError, DEFAULT_MAX_FRAME_SIZE, LARGEST_MAX_FRAME_SIZE};
 use crate::hpack::{Decoder, Encoder, Header, DEFAULT_TABLE_SIZE};
 use crate::stream::{State, Streams, DEFAULT_WINDOW};
+use std::collections::BTreeSet;
+
+/// The header octets (name, value and 32 for each field, as RFC 9113 section 6.5.2 counts them) that one
+/// `recv` hands on before it leaves out the streams that are reset in the same call. The stream limit bounds
+/// the requests of live streams only: a reset one makes room for the next, and a few octets of HPACK stand
+/// for a list of `max_header_list_size`.
+pub const MAX_RESET_HEADERS: usize = 1 << 20;
 
 /// What this server advertises in its first SETTINGS frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +42,8 @@ impl Default for Config {
     }
 }
 
-/// What the client did, in the order it did it.
+/// What the client did, in the order it did it. A request that is reset before `recv` returns is left out,
+/// with its body and its `Reset`, once the call holds more than `MAX_RESET_HEADERS` octets of headers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A new request's header list.
@@ -61,7 +69,8 @@ pub struct Connection {
     config: Config,
     input: Vec<u8>,
     output: Vec<u8>,
-    preface_seen: bool,
+    /// How much of the fixed client preface has matched so far.
+    preface: usize,
     settings_seen: bool,
     pending: Option<Pending>,
     decoder: Decoder,
@@ -70,6 +79,11 @@ pub struct Connection {
     peer_max_frame_size: u32,
     /// Set once GOAWAY is sent for a connection error: nothing more is read.
     closed: bool,
+    /// The header octets in the events of the `recv` that runs.
+    held: usize,
+    /// The streams whose request is in those events and that have not been reset. Only for one of them are the
+    /// events gone through: a client can draw a stream error on an old stream with every frame.
+    fresh: BTreeSet<u32>,
 }
 
 impl Connection {
@@ -86,7 +100,7 @@ impl Connection {
             config,
             input: Vec::new(),
             output: Vec::new(),
-            preface_seen: false,
+            preface: 0,
             settings_seen: false,
             pending: None,
             decoder: Decoder::new(DEFAULT_TABLE_SIZE, config.max_header_list_size as usize),
@@ -94,6 +108,8 @@ impl Connection {
             streams: Streams::new(config.max_concurrent_streams, config.initial_window_size),
             peer_max_frame_size: DEFAULT_MAX_FRAME_SIZE,
             closed: false,
+            held: 0,
+            fresh: BTreeSet::new(),
         };
         let params = vec![
             (setting::ENABLE_PUSH, 0),
@@ -134,25 +150,34 @@ impl Connection {
     /// Reads what arrived from the socket and returns what the client did.
     pub fn recv(&mut self, bytes: &[u8]) -> Vec<Event> {
         let mut events = Vec::new();
+        self.held = 0;
+        self.fresh = BTreeSet::new();
         if self.closed {
             return events;
         }
-        self.input.extend_from_slice(bytes);
-        if !self.preface_seen {
-            let n = self.input.len().min(frame::PREFACE.len());
-            if self.input[..n] != frame::PREFACE[..n] {
+        let mut bytes = bytes;
+        if self.preface < frame::PREFACE.len() {
+            let want = &frame::PREFACE[self.preface..];
+            let n = want.len().min(bytes.len());
+            if bytes[..n] != want[..n] {
                 self.fail_connection(ErrorCode::PROTOCOL_ERROR);
                 return events;
             }
-            if n < frame::PREFACE.len() {
-                return events;
-            }
-            self.input.drain(..n);
-            self.preface_seen = true;
+            self.preface += n;
+            bytes = &bytes[n..];
         }
+
+        // A frame split over reads needs contiguous bytes. Otherwise decode
+        // straight from the caller's slice and keep only an unfinished tail.
+        let buffered = !self.input.is_empty();
+        if buffered {
+            self.input.extend_from_slice(bytes);
+        }
+        let len = if buffered { self.input.len() } else { bytes.len() };
         let mut at = 0;
-        while !self.closed {
-            let (f, used) = match frame::decode(&self.input[at..], self.config.max_frame_size) {
+        while !self.closed && at < len {
+            let input = if buffered { &self.input[at..] } else { &bytes[at..] };
+            let (f, used) = match frame::decode(input, self.config.max_frame_size) {
                 Ok(Some(found)) => found,
                 Ok(None) => break,
                 Err(mut e) => {
@@ -161,12 +186,12 @@ impl Connection {
                     // not decoded, so the HPACK tables are out of step: end the
                     // connection instead (section 5.4.1 allows it). So does any frame
                     // between a HEADERS and its last CONTINUATION (section 6.10).
-                    let length = frame_length(&self.input[at..]);
-                    if matches!(e, FrameError::Stream(..)) && (self.input[at + 3] == 0x1 || self.pending.is_some()) {
+                    let length = frame_length(input);
+                    if matches!(e, FrameError::Stream(..)) && (input[3] == 0x1 || self.pending.is_some()) {
                         e = FrameError::Connection(ErrorCode::PROTOCOL_ERROR);
                     }
                     self.error(e, &mut events);
-                    if self.closed || self.input.len() - at < frame::HEADER_LEN + length {
+                    if self.closed || len - at < frame::HEADER_LEN + length {
                         break;
                     }
                     at += frame::HEADER_LEN + length;
@@ -179,17 +204,28 @@ impl Connection {
                 self.error(e, &mut events);
             }
         }
-        self.input.drain(..at);
+        if buffered {
+            if at != 0 {
+                self.input.drain(..at);
+            }
+        } else if !self.closed && at < len {
+            self.input.extend_from_slice(&bytes[at..]);
+        }
         events
     }
 
     fn error(&mut self, e: FrameError, events: &mut Vec<Event>) {
         match e {
             FrameError::Connection(code) => self.fail_connection(code),
+            // RST_STREAM is never sent for an idle stream (RFC 9113 section 6.4),
+            // so the whole connection ends instead (section 5.4 allows it).
+            FrameError::Stream(stream, code) if self.streams.state(stream) == State::Idle => self.fail_connection(code),
             FrameError::Stream(stream, code) => {
                 self.streams.send_reset(stream);
                 self.queue(&Frame::RstStream { stream, code });
-                events.push(Event::Reset { stream, code });
+                if !self.forget(stream, events) {
+                    events.push(Event::Reset { stream, code });
+                }
             }
         }
     }
@@ -235,11 +271,19 @@ impl Connection {
             }
             Frame::Continuation { .. } => Err(protocol),
             Frame::Data { stream, end_stream, data } => {
+                // Sent before the client saw our RST_STREAM: dropped, with no second one.
+                let late = self.streams.was_reset(stream);
                 if let Err(e) = self.streams.recv_data(stream, flow_len, end_stream) {
                     // A refused frame still used the connection window: give it back.
                     if let FrameError::Stream(..) = e {
                         for f in self.streams.release(0, flow_len)? {
                             self.queue(&f);
+                        }
+                        if late {
+                            if end_stream {
+                                self.streams.end_reset(stream);
+                            }
+                            return Ok(());
                         }
                     }
                     return Err(e);
@@ -260,7 +304,7 @@ impl Connection {
             Frame::RstStream { stream, code } => {
                 let was_live = !matches!(self.streams.state(stream), State::Idle | State::Closed);
                 self.streams.recv_reset(stream)?;
-                if was_live {
+                if was_live && !self.forget(stream, events) {
                     events.push(Event::Reset { stream, code });
                 }
                 Ok(())
@@ -300,14 +344,52 @@ impl Connection {
         // Decode first, even for a stream about to be refused: the dynamic
         // table must stay in step with the client's.
         let headers = self.decoder.decode(block).map_err(|_| FrameError::Connection(ErrorCode::COMPRESSION_ERROR))?;
+        // Trailers that were on their way when the server reset the stream.
+        if self.streams.was_reset(stream) {
+            if end_stream {
+                self.streams.end_reset(stream);
+            }
+            return Ok(());
+        }
         let new = self.streams.state(stream) == State::Idle;
         self.streams.recv_headers(stream, end_stream)?;
+        self.held += list_size(&headers);
+        if new {
+            self.fresh.insert(stream);
+        }
         events.push(if new {
             Event::Request { stream, headers, end_stream }
         } else {
             Event::Trailers { stream, headers }
         });
         Ok(())
+    }
+
+    /// Called for a stream that was just reset. Once this `recv` holds more than `MAX_RESET_HEADERS`, takes
+    /// out the events of a request that the caller has not seen yet, gives its body's room back to the
+    /// connection, and says so: the caller then has nothing to be told a reset of.
+    fn forget(&mut self, stream: u32, events: &mut Vec<Event>) -> bool {
+        // Only the first reset: after a `Reset` that was handed on, its request stays too.
+        if !self.fresh.remove(&stream) || self.held <= MAX_RESET_HEADERS {
+            return false;
+        }
+        let Some(at) = events.iter().rposition(|e| matches!(e, Event::Request { stream: s, .. } if *s == stream)) else {
+            return false;
+        };
+        for event in events.split_off(at) {
+            match event {
+                Event::Request { stream: s, headers, .. } | Event::Trailers { stream: s, headers } if s == stream => {
+                    self.held -= list_size(&headers);
+                }
+                Event::Data { stream: s, data, .. } if s == stream => {
+                    // The stream is gone, so this is the connection's window, which was charged for them.
+                    // A reset stream's octets are still counted as unreleased, so this cannot fail.
+                    let _ = self.release(stream, data.len() as u32);
+                }
+                other => events.push(other),
+            }
+        }
+        true
     }
 
     /// Request body bytes the application has consumed: queues the
@@ -376,6 +458,10 @@ impl Connection {
         let last_stream = self.streams.last_peer();
         self.queue(&Frame::GoAway { last_stream, code: ErrorCode::NO_ERROR, debug: Vec::new() });
     }
+}
+
+fn list_size(headers: &[Header]) -> usize {
+    headers.iter().map(|h| h.name.len() + h.value.len() + 32).sum()
 }
 
 fn frame_length(input: &[u8]) -> usize {

@@ -593,7 +593,18 @@ fn one_segment_of_a_modules_name_is_asked_about_by_itself() {
     for segment in unfit {
         let alone = check_module_segment(segment).expect_err(segment);
         let in_a_name = check_module_name(&format!("m.{segment}")).expect_err(segment);
-        assert!(alone.starts_with(&format!("`{segment}`")), "{alone}");
+        // (a refusal quotes the segment written out: a quote and a backslash with a backslash before, a blank or a
+        // forbidden character as `\u{..}`, so that what was asked about cannot hide or forge a line)
+        let shown: String = (segment.chars())
+            .map(|c| match c {
+                '"' | '\\' => format!("\\{c}"),
+                c if c == '\n' || antt_text::lexer::is_forbidden(c) => {
+                    format!("\\u{{{:x}}}", u32::from(c))
+                }
+                c => c.to_string(),
+            })
+            .collect();
+        assert!(alone.starts_with(&format!("`{shown}`")), "{alone}");
         assert_eq!(format!("`m.{}", &alone[1..]), in_a_name);
     }
     // a dot separates two segments, so what holds one is not ONE segment, though it can stand in a name

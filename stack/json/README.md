@@ -14,7 +14,7 @@ let text = json::encode(&value); // {"name":"rattle","stars":5}
 | Nesting deeper than 128 is refused | A hostile body cannot overflow the stack |
 | Repeated keys are looked for in an ordered set, never in a hashed one | No choice of keys makes an object take the square of its size |
 | A key written twice is refused | Readers that keep the first and readers that keep the last can't be made to disagree |
-| Object keys keep their written order | `encode(decode(t))` changes only whitespace |
+| Object keys keep their written order | `encode(decode(t))` does not reorder them. It can change more than whitespace: a number is read as an `f64` (`1e2` is written as `100`, `9007199254740993` as `9007199254740992`), and a string's escapes may change (`\/` is written as `/`) |
 | A number that is not finite is written as `null` | JSON has no `Infinity` or `NaN`; this matches `JSON.stringify` |
 
 `json::quote(text, &mut out)` writes one string. A program that puts its JSON together from strings alone, as `ui-web` does its frames, then carries no number formatting.
@@ -40,8 +40,10 @@ let back: Pin = json::from_str(&text)?;
 |---|---|
 | A key the type does not have is refused | A typo in a field name fails loudly instead of being dropped |
 | A missing key is refused unless the field is an `Option<T>`; an explicit `null` is read normally | Optional fields stay optional, required ones stay required |
-| An integer must be whole and fit its type, within ±2^53 | A number is never silently rounded or wrapped |
+| An integer is read only if it is whole, fits its type and is within ±(2^53 - 1) | A JSON number is an `f64` here, and 2^53 + 1 would be read as 2^53; a larger integer is written rounded, so send it as a `String` |
 | An enum is its variant's name, spelled exactly | `"park"` is not `Park` |
+| A raw identifier is written and read without `r#` | `r#` is how Rust spells a keyword as a name; the name of `r#type` is `type` |
+| A `Mismatch` names the innermost field it is about, and never anything from the text | You can tell which field to fix, and may show the error to whoever sent the text |
 
 For a type declared somewhere else, `json::wire_struct!(Ty { fields })` and `json::wire_enum!(Ty { variants })` add the same JSON form to it.
 
@@ -72,6 +74,24 @@ let patched = json::patch::apply(&doc, &patch)?;
 | `add`, `replace`, `move` and `copy` check the limits on the value where it lies, and copy it only if the result fits | A value that would not fit is refused without ever being cloned; what an operation removes or replaces is given back, so a patch may move large values around as long as the document stays within the limits |
 | `test` compares objects without regard to key order | RFC 6902 equality |
 
+## Merge patch
+
+`json::merge` implements JSON Merge Patch (RFC 7396), the body of a `PATCH` request of the type `application/merge-patch+json`. The patch looks like the part of the document that changes.
+
+```rust
+let doc = json::decode(r#"{"title": "Hello", "author": {"name": "Ann", "email": "ann@example.com"}}"#)?;
+let patch = json::decode(r#"{"author": {"email": null}, "tags": ["news"]}"#)?;
+let changed = json::merge::apply(&doc, &patch)?;
+// {"title":"Hello","author":{"name":"Ann"},"tags":["news"]}
+```
+
+| Rule | Why |
+|---|---|
+| `null` removes a member; so a merge patch can't set a member to `null` | RFC 7396. Use `json::patch` for that |
+| Objects are merged; any other value, an array too, replaces what is there | RFC 7396 |
+| Members that stay keep their order, and new ones follow in the order of the patch | The same as `encode(decode(t))`, which does not reorder keys |
+| The document, the patch and the result must be within `json::patch::MAX_SIZE`, `MAX_BYTES` and `MAX_DEPTH` | The same bounds as `json::patch::apply` |
+
 ## JSON Schema
 
 `json::schema` validates a `Value` against a subset of JSON Schema draft 2020-12. `Schema::read` reads the schema and refuses anything it does not support; `validate` reports every failure as an `Issue` naming the instance path (a JSON Pointer) and the keyword.
@@ -93,11 +113,12 @@ let errors = schema.validate(&json::decode(r#"{"age":3}"#).expect("instance text
 | `minLength`, `maxLength` | string length, counted in characters |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | number bounds |
 | `allOf`, `anyOf`, `oneOf`, `not` | combinations |
-| `$ref` | only the local `#` and `#/$defs/name`, the name one pointer segment (`~0`/`~1` escapes) |
+| `$ref` | only the local `#` and `#/$defs/name`; the fragment is percent-decoded as UTF-8 first (RFC 6901 section 6), then the name is one pointer segment (`~0`/`~1` escapes) |
 
 | Rule | Why |
 |---|---|
 | A keyword the module does not know is refused when the schema is read | A constraint like `pattern` or `format` is never silently dropped |
+| A broken percent escape or non-UTF-8 `$ref` fragment is refused, and a decoded `/` separates pointer segments | A reference never silently reads a different definition |
 | Annotation keywords (`title`, `description`, `$schema`, ...) are read and ignored | They constrain nothing |
 | `minLength` counts characters, not bytes | `"é"` is one character |
 | Object keywords apply only to objects, array keywords only to arrays, and so on | As the specification has it |
@@ -106,3 +127,17 @@ let errors = schema.validate(&json::decode(r#"{"age":3}"#).expect("instance text
 ```sh
 stack/test.sh json
 ```
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh value 1200   # from this folder
+```
+
+One libFuzzer target, built with rustc and linked with the libFuzzer of clang (no crate).
+
+| Target | Reads | Checks, besides the absence of a panic |
+|---|---|---|
+| `value` | any UTF-8 as a JSON body | a refusal names a byte of the text and not one past it; nesting stays within `MAX_DEPTH`; what is read, written and read again is the same value |
+
+**First run:** AlxcBTW, on Linux at `8e5bb81b4` with clang 21, ten minutes each on one core: `value` 193,185,084 inputs, nothing found.

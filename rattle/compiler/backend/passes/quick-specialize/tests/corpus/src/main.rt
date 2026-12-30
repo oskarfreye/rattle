@@ -105,6 +105,8 @@ fn measure_builds(programs: &[Program]) {
     at_least("usual build: bytes", usual.own.bytes, 20000);
     at_most("usual build: bytes", usual.own.bytes, 48200);
     at_most("usual build: framed", usual.own.framed, 18);
+    // Also a lower bound: a count that reads no frame at all is below every upper bound.
+    at_least("usual build: framed", usual.own.framed, 8);
     at_most("usual build: calls", usual.own.calls, 640);
     at_most("usual build: table calls", usual.own.table_calls, 9);
 

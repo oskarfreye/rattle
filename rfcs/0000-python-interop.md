@@ -1,6 +1,6 @@
 - Start date: 2026-12-19
 - RFC PR: (fill in after opening)
-- Tracking issue: #26
+- Tracking issue: [#43](https://github.com/rattle-foundation/rattle/issues/43)
 
 # Summary
 

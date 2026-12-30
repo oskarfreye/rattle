@@ -31,7 +31,9 @@ pub const MAX_DEPTH: usize = 64;
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
     Word(String),
-    Int(i64),
+    /// The digits of an integer literal, without a sign; the parser reads
+    /// them with the sign in front so that `i64::MIN` can be written.
+    Int(String),
     Text(String),
     Param,
     Symbol(&'static str),
@@ -66,7 +68,7 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
                 i += 1;
             }
             let text: String = chars[start..i].iter().collect();
-            out.push(Token::Int(text.parse().map_err(|_| format!("{text} is too large for an integer"))?));
+            out.push(Token::Int(text));
         } else if c == '\'' {
             let mut text = String::new();
             i += 1;
@@ -161,6 +163,7 @@ pub struct ColumnDef {
 pub enum Pick {
     All,
     Count,
+    /// With its name in the answer, which is empty when nobody gave it one.
     Expr(Expr, String),
 }
 
@@ -410,6 +413,13 @@ impl Parser {
 
     fn unary(&mut self) -> Result<Expr, String> {
         if self.eat("-") {
+            // A sign directly before digits is part of the literal, so the
+            // smallest integer can be written even though its digits alone
+            // are one past `i64::MAX`.
+            if let Some(Token::Int(text)) = self.peek().cloned() {
+                self.at += 1;
+                return int_expr(&text, true);
+            }
             self.depth += 1;
             if self.depth > MAX_DEPTH {
                 return Err(format!("an expression nests deeper than {MAX_DEPTH}"));
@@ -419,7 +429,7 @@ impl Parser {
             return Ok(Expr::Neg(Box::new(inner?)));
         }
         match self.next() {
-            Some(Token::Int(n)) => Ok(Expr::Value(Value::Int(n))),
+            Some(Token::Int(text)) => int_expr(&text, false),
             Some(Token::Text(t)) => Ok(Expr::Value(Value::Text(t))),
             Some(Token::Param) => {
                 self.params += 1;
@@ -537,9 +547,7 @@ impl Parser {
                 Ok(Statement::Insert { table, columns, rows })
             }
             "select" => {
-                let mut index = 0;
                 let picks = self.list(|p| {
-                    index += 1;
                     if p.eat("*") {
                         return Ok(Pick::All);
                     }
@@ -565,7 +573,7 @@ impl Parser {
                     } else if let Expr::Column(name) = &expr {
                         name.rsplit('.').next().unwrap_or(name).to_string()
                     } else {
-                        format!("column{index}")
+                        String::new()
                     };
                     Ok(Pick::Expr(expr, label))
                 })?;
@@ -639,11 +647,18 @@ impl Parser {
     }
 }
 
+/// One integer literal, with `negative` set when a `-` preceded its digits.
+fn int_expr(text: &str, negative: bool) -> Result<Expr, String> {
+    let literal = if negative { format!("-{text}") } else { text.to_string() };
+    let n: i64 = literal.parse().map_err(|_| format!("{literal} is too large for an integer"))?;
+    Ok(Expr::Value(Value::Int(n)))
+}
+
 /// The depth of an expression tree: a leaf is 1 deep, and each constructor
 /// adds one. Iterative, so a deep tree cannot overflow the call stack; the
 /// parser's `MAX_DEPTH` bounds the result, so evaluation and dropping of an
 /// accepted expression never recurse deeper than that bound.
-fn expr_depth(expr: &Expr) -> usize {
+pub(crate) fn expr_depth(expr: &Expr) -> usize {
     let mut max_depth = 0;
     let mut stack = vec![(expr, 1)];
     while let Some((e, d)) = stack.pop() {

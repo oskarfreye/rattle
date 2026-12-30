@@ -144,6 +144,91 @@ fn the_worker_deletes_only_its_own_older_caches_and_keeps_other_origins_out() {
     assert!(sw.contains(r#"cache: "reload""#), "{sw}");
 }
 
+/// A worker of the site `https://a.test/app/` in Node: its cache holds what it
+/// asked for when it installed, under the whole address, as a browser's does.
+const PAGE: &str = r#"
+const base = "https://a.test/app/sw.js";
+const kept = new Map();
+// A host that sends `moved.html` on to `/app/moved`: the cache keeps what it answered there.
+const answered = (url) => url.endsWith("/moved.html") ? { redirected: true, status: 200, body: "copy of " + url } : "kept " + url;
+const key = (it) => new URL(typeof it === "string" ? it : it.url, base).href;
+const cache = {
+  addAll: async (all) => { for (const one of all) kept.set(key(one), answered(key(one))); },
+  // The host says `Vary: Origin`, and no request here is like the one of the install.
+  match: async (it, how) => how?.ignoreVary ? kept.get(key(it)) : undefined,
+};
+globalThis.caches = { open: async () => cache };
+globalThis.Request = class { constructor(url) { this.url = new URL(url, base).href; } };
+globalThis.fetch = async (request) => { if (offline) throw new Error("offline"); return "fetched " + request.url; };
+let offline = false;
+const heard = {};
+globalThis.self = {
+  registration: { scope: "https://a.test/app/" },
+  location: { origin: "https://a.test" },
+  addEventListener: (type, listener) => { heard[type] = listener; },
+};
+const ask = async (url, mode = "navigate") => {
+  let answer = "left alone";
+  heard.fetch({ request: { url, mode, method: "GET" }, respondWith: (it) => { answer = it; } });
+  answer = await answer;
+  console.log(answer instanceof Response && !answer.redirected ? await answer.text() : answer);
+};
+"#;
+
+/// Runs the worker in Node.
+#[test]
+fn a_page_asked_for_by_its_folder_or_with_a_query_is_the_kept_one() {
+    let files = ["index.html", "docs/index.html", "about.html", "app.js", "moved.html"].map(String::from);
+    let program = format!(
+        "{PAGE}{}\n(async () => {{\n\
+         await new Promise((done) => heard.install({{ waitUntil: (it) => it.then(done) }}));\n\
+         await ask(\"https://a.test/app/\");\n\
+         await ask(\"https://a.test/app/?from=mail\");\n\
+         await ask(\"https://a.test/app/docs/\");\n\
+         await ask(\"https://a.test/app/about.html?a=/\");\n\
+         await ask(\"https://a.test/app/moved.html\");\n\
+         await ask(\"https://a.test/app/blog/\");\n\
+         await ask(\"https://a.test//[/\");\n\
+         await ask(\"https://a.test/app/app.js\", \"cors\");\n\
+         await ask(\"https://a.test/app/app.js?v=2\", \"cors\");\n\
+         await ask(\"https://a.test/app/docs/\", \"cors\");\n\
+         await ask(\"https://b.test/app/\");\n\
+         offline = true;\n\
+         await ask(\"https://a.test/app/docs/\");\n\
+         await ask(\"https://a.test/app/blog/\");\n\
+         await ask(\"https://a.test//[/\");\n\
+         }})();\n",
+        worker("1", &files, "moved.html")
+    );
+    let dir = folder("node");
+    fs::write(dir.join("worker.js"), program).unwrap();
+    let run = std::process::Command::new("node").arg(dir.join("worker.js")).output().expect("node runs (the stack tests need Node.js)");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let answers = String::from_utf8(run.stdout).unwrap();
+    let want = [
+        "kept https://a.test/app/index.html",
+        "kept https://a.test/app/index.html",
+        "kept https://a.test/app/docs/index.html",
+        "kept https://a.test/app/about.html",
+        // A browser takes no redirected answer for a page, so this one is a copy.
+        "copy of https://a.test/app/moved.html",
+        // Not one of the files: the server knows.
+        "fetched https://a.test/app/blog/",
+        // Read without its host, this path would name another one, which is no address.
+        "fetched https://a.test//[/",
+        // What a page loads is asked for as it is written: a query may be there to pass a cache by.
+        "kept https://a.test/app/app.js",
+        "fetched https://a.test/app/app.js?v=2",
+        "fetched https://a.test/app/docs/",
+        "left alone",
+        "kept https://a.test/app/docs/index.html",
+        "copy of https://a.test/app/moved.html",
+        "copy of https://a.test/app/moved.html",
+    ];
+    assert_eq!(answers.lines().collect::<Vec<_>>(), want);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_where_a_file_is_made_is_replaced_and_not_followed() {
@@ -156,5 +241,68 @@ fn a_link_where_a_file_is_made_is_replaced_and_not_followed() {
         assert_eq!(fs::read_to_string(dir.join("mine")).unwrap(), "mine", "written through {name}.partial");
         assert!(fs::symlink_metadata(dir.join(name)).unwrap().is_file(), "{name} is a link");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_out_of_the_site_is_refused() {
+    let dir = folder("out-link");
+    let outside = folder("out-link-target");
+    fs::write(dir.join("index.html"), "<p>hi</p>").unwrap();
+    fs::write(outside.join("secret.txt"), "secret").unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.txt"), dir.join("file.js")).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap();
+    for path in ["file.js", "sub/secret.txt"] {
+        let got = write(&dir, &Manifest::new("Hi"), "index.html", &["index.html", path]);
+        assert!(matches!(&got, Err(PwaError::BadPath { path: p }) if p == path), "{got:?}");
+        assert!(!dir.join(WORKER).exists() && !dir.join(MANIFEST).exists());
+    }
+    // A link to a file of the site itself is read as the file.
+    std::os::unix::fs::symlink(dir.join("index.html"), dir.join("copy.html")).unwrap();
+    write(&dir, &Manifest::new("Hi"), "index.html", &["index.html", "copy.html"]).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+}
+
+/// A folder link that needs no privilege on Windows.
+#[cfg(windows)]
+fn junction(target: &Path, link: &Path) {
+    let made = std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).output().unwrap();
+    assert!(made.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&made.stderr));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_that_leads_out_of_the_site_is_refused() {
+    let dir = folder("junction");
+    let outside = folder("junction-target");
+    fs::write(dir.join("index.html"), "<p>hi</p>").unwrap();
+    fs::write(outside.join("secret.txt"), "secret").unwrap();
+    junction(&outside, &dir.join("sub"));
+    let got = write(&dir, &Manifest::new("Hi"), "index.html", &["index.html", "sub/secret.txt"]);
+    assert!(matches!(&got, Err(PwaError::BadPath { path: p }) if p == "sub/secret.txt"), "{got:?}");
+    assert!(!dir.join(WORKER).exists() && !dir.join(MANIFEST).exists());
+    // Past the first check, as after a junction was put there: the open refuses it.
+    let root = fs::canonicalize(&dir).unwrap();
+    assert!(pinned::hold(&root.join("sub")).is_err());
+    assert!(pinned::open_here(&root.join("sub").join("secret.txt")).is_err());
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&outside);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_held_folder_and_the_one_above_it_stay_where_they_are() {
+    let dir = folder("held");
+    fs::create_dir_all(dir.join("a/b")).unwrap();
+    let root = fs::canonicalize(&dir).unwrap();
+    let inner = root.join("a").join("b");
+    let held = pinned::hold(&inner).unwrap();
+    for at in inner.ancestors().take(2) {
+        assert!(fs::rename(at, at.with_extension("moved")).is_err(), "renamed {}", at.display());
+    }
+    drop(held);
+    fs::rename(&inner, inner.with_extension("moved")).unwrap();
     fs::remove_dir_all(&dir).unwrap();
 }

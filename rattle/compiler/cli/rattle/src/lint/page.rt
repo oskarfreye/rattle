@@ -215,6 +215,23 @@ impl<'a> Page<'a> {
         all.get(first..last).unwrap_or(&[])
     }
 
+    /// Whether the file calls a method with that name, as `x.name(..)` or `x.name::<T>(..)`. A path call isn't one.
+    #[never_panics]
+    pub fn calls(&self, name: &str) -> bool {
+        for &start in self.places_in(name, 0, self.text.len()) {
+            let end = start.saturating_add(name.len());
+            if self.text.get(start..end) != Some(name) {
+                continue;
+            }
+            let before = self.text.get(0..start).unwrap_or("").trim_end();
+            let after = self.text.get(end..).unwrap_or("").trim_start();
+            if before.ends_with('.') && !before.ends_with("..") && (after.starts_with('(') || after.starts_with("::")) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Whether the compiler reads that text too. It is no attribute that is erased, and nothing that a
     /// condition leaves out.
     #[never_panics]

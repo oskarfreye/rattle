@@ -11,7 +11,7 @@
 # PACKAGE is a folder with rattle (the compiler) and std/ (the standard library, built: core.rti,
 # core.rtc, core.rtg and core.rts for each of its seven crates), as the unofficial packages of the compiler
 # ship them. Nothing is proved: every build is --unproved, so run this in a sandbox and trust no result as a
-# theorem. No Bazel and no network. STACK_OUT names the folder for the outputs (default: a new one).
+# theorem. No Bazel and no network; Python 3.11 or newer writes each crate's test harness. A program that calls C (`runtime` does, on Linux) needs a C compiler, `cc`. STACK_OUT names the folder for the outputs (default: a new one).
 # STACK_JOBS (a positive integer, default 4) is how many crates run their tests side by side, STACK_TEST_TIMEOUT (default 60)
 # the seconds that one test may take.
 #
@@ -19,7 +19,7 @@
 # `$(brew --prefix)/bin/bash stack/rattle.sh PACKAGE` after `brew install bash coreutils`. std/ needs no core.rts there.
 #
 # For each crate, in the order of test.sh: its library, then its tests, then each test in a process of its
-# own (the harness of rattle/bazel/harness, as the Bazel rule rattle_test runs it), and the programs
+# own (by the harness of `cargo rattle test`, so that a test can start itself again), and the programs
 # (src/main.rs) of the crates that have one. notes is also started and asked for /health.
 # HTTP tests also read the proved texts outside src/. See http/test_root.rs.
 #
@@ -60,14 +60,28 @@ fi
 
 # The library does not build. Its dependents are not built either, and are not listed.
 KNOWN_LIBRARY=(
+  "lsp|Rattle's std has no std::os::unix::process::CommandExt"
 )
 
 # The library builds, but its tests do not.
 KNOWN_TESTS_DO_NOT_BUILD=(
+  "ui_state|Rattle asks for a sized type in Mapped<User, str> in tests/mapped.rs"
+  "foreign|it has no tests, and Rattle's test-list refuses that"
 )
 
 # The test builds and runs, and fails.
 KNOWN_TEST_FAILS=(
+  "runtime::tests::executor::a_panic_fails_only_its_task|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "runtime::tests::executor::block_on_inside_block_on_is_refused|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "client::pool::tests::a_poisoned_idle_lock_is_recovered|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "server::tests::head_errors_send_no_body|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "server::tests::h2::the_server_answers_errors_as_over_http_1|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "server::tests::asynch::a_streamed_response_gets_the_answer_of_the_thread_mode|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "server::tests::asynch::a_head_request_gets_no_body_after_a_failure_past_the_head|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "server::tests::asynch::a_panicking_handler_gets_500_and_the_server_keeps_serving|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "server::tests::asynch::a_101_hands_the_socket_over_and_a_switch_that_cannot_be_served_is_refused|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "server::tests::asynch::two_thousand_idle_connections_and_active_requests_are_served_by_a_fixed_number_of_threads|a Rattle thread's name does not reach the system, and the test counts threads by it"
+  "server::tests::transport::a_connection_that_fails_to_set_up_is_closed_unanswered_counted_and_leaves_its_place|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "jobs::tests::a_queue_retries_failures_with_doubling_waits_and_shuts_down_gracefully|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "log::tests::a_writer_that_panics_is_a_lost_line_and_the_sink_goes_on|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "log::tests::a_5xx_is_an_error_line_and_a_panic_is_500_and_goes_on_to_the_server|a panic aborts the process under Rattle, so catch_unwind catches nothing"
@@ -79,6 +93,7 @@ KNOWN_TEST_FAILS=(
   "server::tests::a_failure_in_the_first_piece_gives_a_clean_500_not_a_cut_200|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "server::tests::switch::a_101_hands_the_socket_over_with_the_bytes_read_past_the_request|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "ui_live::tests::a_handler_that_panics_ends_only_its_session|a panic aborts the process under Rattle, so catch_unwind catches nothing"
+  "ui_live::tests::a_state_that_panics_while_it_is_dropped_ends_no_other_connection|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "metrics::tests::a_check_that_panics_fails_alone_and_runs_again_next_time|a panic aborts the process under Rattle, so catch_unwind catches nothing"
   "metrics::tests::requests_are_counted_and_timed_by_method_route_pattern_and_status|a panic aborts the process under Rattle, so catch_unwind catches nothing"
 )
@@ -119,11 +134,29 @@ fi
 rattle=$package/rattle
 std=$package/std
 libraries=core,os,access,heap,global,alloc,std
+<<<<<<< HEAD
 harness_source=$(cd ../rattle/bazel/harness && pwd)
 out=${STACK_OUT:-$(mktemp -d)}
 mkdir -p "$out" && out=$(cd "$out" && pwd -P) || exit 2
 mkdir -p "$out"/{lib,tests,run,log,harness,programs}
 cp "$harness_source/plain.rt" "$harness_source/protocol.rt" "$out/harness/"
+||||||| 12ee6de17
+harness_source=$(cd ../rattle/bazel/harness && pwd)
+out=$(realpath -m "${STACK_OUT:-$(mktemp -d)}")
+mkdir -p "$out"/{lib,tests,run,log,harness,programs}
+cp "$harness_source/plain.rt" "$harness_source/protocol.rt" "$out/harness/"
+=======
+out=${STACK_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/stack.XXXXXXXX")} || exit 2
+mkdir -p -- "$out" || exit 2
+resolved=$(realpath -- "$out") || exit 2
+# Command substitution strips trailing newlines, which can name a different directory.
+if ! [ "$out" -ef "$resolved" ]; then
+  echo "rattle.sh: could not resolve the output directory" >&2
+  exit 2
+fi
+out=$resolved
+mkdir -p "$out"/{lib,tests,run,log,harness,programs} || exit 2
+>>>>>>> f15bb4b430c8
 here=$(pwd)
 
 declare -A folder_of deps_of
@@ -200,7 +233,22 @@ link_program() {
     return
   fi
   "$rattle" object "${common[@]}" --output "$out/programs/$name.rto" "$out/programs/$name.rtb" "${exports[@]}" &&
-  "$rattle" link --unproved "${common[@]}" --output "$out/programs/$name" "${objects[@]}" "$out/programs/$name.rto"
+  link_objects "$name" "${objects[@]}" "$out/programs/$name.rto"
+}
+
+# link_objects NAME OBJECTS...: the program. One that calls C (runtime's epoll) is refused without an image, so
+# for that one the C compiler first links an image with libc, as rattle/compiler/backend/abi/ffi/README.md says.
+link_objects() {
+  local name=$1 said; shift
+  local link=("$rattle" link --unproved --library-crates "$libraries" --crate-name "$name" --output "$out/programs/$name")
+  said=$("${link[@]}" "$@" 2>&1) && return 0
+  case $said in
+    *'needs an `--image`'*) ;;
+    *) printf '%s\n' "$said"; return 1 ;;
+  esac
+  "$rattle" imports --crate-name "$name" --output "$out/programs/$name.imports.o" "$@" &&
+  cc "$out/programs/$name.imports.o" -o "$out/programs/$name.image" &&
+  "${link[@]}" --image "$out/programs/$name.image" "$@"
 }
 
 first_error() { grep -m1 '^error' "$1" | cut -c1-200; }
@@ -215,20 +263,44 @@ for spec in "${CRATES[@]}"; do
     [ "$(cat "$out/log/$dep.lib" 2>/dev/null)" = ok ] || blocked=$dep
   done
   if [ -n "$blocked" ]; then
-    echo "blocked:$blocked" > "$out/log/$name.lib"; echo "  $folder: not built, since $blocked did not build"; continue
+    echo "blocked:$blocked" > "$out/log/$name.lib" || exit 2
+    echo "  $folder: not built, since $blocked did not build"
+    continue
   fi
   if build_crate "$name" "$here/$folder/src/lib.rs" "$out/lib" > "$out/log/$name.lib.log" 2>&1; then
-    echo ok > "$out/log/$name.lib"; echo "  $folder: ok"
+    echo ok > "$out/log/$name.lib" || exit 2
+    echo "  $folder: ok"
   else
-    echo failed > "$out/log/$name.lib"; echo "  $folder: FAILED: $(first_error "$out/log/$name.lib.log")"
+    echo failed > "$out/log/$name.lib" || exit 2
+    echo "  $folder: FAILED: $(first_error "$out/log/$name.lib.log")"
   fi
 done
+
+# Rattle's `include_str!` reads nothing outside the folder of the crate's root, and the tests of these crates read
+# files beside src/ (tls: the proved texts of crypto/tls). Their tests are built from a copy, whose root is lib.rs
+# with a `#[path]` for each module, one folder above the crate: from there, what they read is inside.
+copied_test_root() {
+  local folder=$1 root=$out/roots/$1/test_root.rs
+  mkdir -p "$out/roots/$folder/$folder"
+  cp -R "$here/$folder/." "$out/roots/$folder/$folder/"
+  if [ "$folder" = tls ]; then
+    mkdir -p "$out/roots/tls/crypto"
+    cp -R "$here/crypto/tls" "$out/roots/tls/crypto/"
+  elif [ "$folder" = ui-web ]; then
+    # lib.rs reads ui.js beside itself. Its tests read hydrate.js one folder above src/.
+    cp "$here/ui-web/src/ui.js" "$out/roots/ui-web/"
+  fi
+  awk -v dir="$folder/src" '/^(pub(\(crate\))? )?mod [a-z0-9_]+;/ { name = $NF; sub(";", "", name)
+    printf "#[path = \"%s/%s.rs\"]\n", dir, name } { print }' "$here/$folder/src/lib.rs" > "$root"
+  echo "$root"
+}
 
 # ---- one crate's tests: build with --tests, list, build the harness, run each test -----------------------
 run_crate() {
   local folder=$1 name=$2 deps=$3 id test expected text status reason passed=0 failed=0
   local log=$out/log/$name root=$here/$folder/src/lib.rs
   [ "$folder" != http ] || root=$here/http/test_root.rs
+  case $folder in crypto|tls|deploy|ui-web) root=$(copied_test_root "$folder") ;; esac
   [ "$(cat "$out/log/$name.lib")" = ok ] || { echo "no library" > "$log.tests"; return; }
   if ! build_crate "$name" "$root" "$out/tests" --tests > "$log.tests.log" 2>&1; then
     echo "failed to build" > "$log.tests"; first_error "$log.tests.log" >> "$log.tests"; return
@@ -237,7 +309,13 @@ run_crate() {
   if ! "$rattle" test-list "${target[@]}" --library-crates "$libraries" --crate-name "$name" --tests --output "$log.list" "${opts[@]}" "$root" > "$log.list.log" 2>&1; then
     echo "failed to list" > "$log.tests"; first_error "$log.list.log" >> "$log.tests"; return
   fi
-  if ! link_program "${name}_tests" "$out/harness/plain.rt" "$name" "$name" > "$log.harness.log" 2>&1; then
+  # The harness of `cargo rattle test`, which also reads the arguments that a test starting itself gives.
+  if ! python3 -c 'import importlib.machinery as m, sys
+rattle = m.SourceFileLoader("cargo_rattle", "cargo-rattle/cargo-rattle").load_module()
+tests = rattle.parse_test_list(open(sys.argv[1], encoding="utf-8").read())
+open(sys.argv[2], "w", encoding="utf-8", newline="\n").write(rattle._harness_text(False, tests))' \
+      "$log.list" "$out/harness/$name.rt" 2> "$log.harness.log" ||
+    ! link_program "${name}_tests" "$out/harness/$name.rt" "$name" "$name" > "$log.harness.log" 2>&1; then
     echo "failed to link the harness" > "$log.tests"; first_error "$log.harness.log" >> "$log.tests"; return
   fi
   : > "$log.results"
@@ -317,7 +395,7 @@ printf '%-14s %-9s %-26s %s\n' crate library tests "passed/failed"
 for spec in "${CRATES[@]}"; do
   IFS=: read -r folder name deps <<< "$spec"
   selected "$folder" || continue
-  lib=$(cat "$out/log/$name.lib")
+  IFS= read -r lib < "$out/log/$name.lib" || exit 2
   tests=$(head -1 "$out/log/$name.tests" 2> /dev/null || echo "-")
   counts=-
   if reason=$(listed "$name" "${KNOWN_LIBRARY[@]}"); then
@@ -327,6 +405,17 @@ for spec in "${CRATES[@]}"; do
     # named crates judges those alone, so there it is an error: nothing of the crate was tested.
     [ "$lib" = failed ] && problem "$name: the library does not build and is not listed: $(first_error "$out/log/$name.lib.log")"
     [[ -n ${want// /} && $lib == blocked:* ]] && problem "$name: not built, since ${lib#blocked:} did not build, so no test of it ran"
+  fi
+  # The one below is not judged when it was not asked for. Without this, `rattle.sh PACKAGE guide` passed with
+  # nothing of the guide built.
+  below_failed=$name
+  below_status=$lib
+  while [[ $below_status == blocked:* ]]; do
+    below_failed=${below_status#blocked:}
+    IFS= read -r below_status < "$out/log/$below_failed.lib" || exit 2
+  done
+  if [ "$below_failed" != "$name" ] && ! selected "${folder_of[$below_failed]}" && ! listed "$below_failed" "${KNOWN_LIBRARY[@]}" > /dev/null; then
+    problem "$name: not built, since ${folder_of[$below_failed]} does not build: $(first_error "$out/log/$below_failed.lib.log")"
   fi
   if [ "$lib" = ok ]; then
     if reason=$(listed "$name" "${KNOWN_TESTS_DO_NOT_BUILD[@]}"); then

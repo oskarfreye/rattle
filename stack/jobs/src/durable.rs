@@ -34,11 +34,14 @@
 //! open. The file itself stays: removing it would let two openers lock two
 //! different files. A job that is done is dropped from memory at once, but
 //! its records stay in the file until `compact`, so call it now and then.
+//! A path that is a link stands for the file behind it, as it was at `open`:
+//! the lock is beside that file, and `compact` leaves the link.
 //! On Unix a new queue and its lock file are for their owner alone (mode
-//! 0600), and `compact` keeps the permissions the queue's file has.
+//! 0600), and `compact` keeps the permissions and the group the queue's file has, or fails where the group may
+//! read the file and can't be given to the new one.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The largest payload `enqueue` accepts: 1 MiB.
@@ -118,23 +121,12 @@ pub struct Job {
 enum State {
     Pending,
     InFlight,
-    Done,
     Dead,
 }
 
 struct Entry {
     job: Job,
     state: State,
-}
-
-impl Entry {
-    /// Marks the job done. Only its id is needed from here on, to keep the
-    /// entries in order, so the kind and the payload are freed.
-    fn finish(&mut self) {
-        self.state = State::Done;
-        self.job.kind = String::new();
-        self.job.payload = Vec::new();
-    }
 }
 
 /// A durable queue on one append-only file. Dropping it releases the lock;
@@ -144,6 +136,7 @@ pub struct Durable {
     /// Holds the lock on `<path>.lock` for as long as the queue lives.
     lock: File,
     file: File,
+    /// The jobs not done, in id order.
     entries: Vec<Entry>,
     next_id: u64,
     broken: bool,
@@ -162,6 +155,8 @@ impl Durable {
     /// and is cut too: then a job, or the word that one is done, is lost. The
     /// only sign of it is `cut_bytes`, so look at it when there was no crash.
     pub fn open(path: &Path) -> Result<Durable, Error> {
+        // Once, before the lock: a link and the file behind it are one queue, with one lock.
+        let path = &follow_links(path)?;
         let lock = private().write(true).create(true).truncate(false).open(with_suffix(path, ".lock"))?;
         match lock.try_lock() {
             Ok(()) => {}
@@ -174,7 +169,9 @@ impl Durable {
     /// Opens the file and replays it; `lock` is already held.
     fn open_locked(path: &Path, lock: File) -> Result<Durable, Error> {
         let mut reader = private().read(true).write(true).create(true).open(path)?;
-        let (entries, next_id, kept) = replay(&mut reader)?;
+        // Use the same buffer for the records and the lookahead for a torn tail.
+        // Truncation uses the number of bytes replayed, not the file's read-ahead position.
+        let (entries, next_id, kept) = replay(&mut BufReader::new(&mut reader))?;
         let cut_bytes = reader.metadata()?.len().saturating_sub(kept);
         // A torn record left in place would sit in front of the next one.
         if cut_bytes > 0 {
@@ -210,7 +207,7 @@ impl Durable {
         if kind.len() > MAX_KIND || payload.len() > MAX_PAYLOAD {
             return Err(Error::TooBig);
         }
-        let unfinished = self.entries.iter().filter(|e| !matches!(e.state, State::Done | State::Dead)).count();
+        let unfinished = self.entries.iter().filter(|e| e.state != State::Dead).count();
         if unfinished >= MAX_PENDING {
             return Err(Error::Full);
         }
@@ -248,7 +245,7 @@ impl Durable {
         }
         let index = self.taken(id)?;
         self.append(&mark_body(2, id))?;
-        self.entries[index].finish();
+        self.entries.remove(index);
         Ok(())
     }
 
@@ -333,13 +330,16 @@ impl Durable {
     /// record and its failure records — and renames the new file over the
     /// old one, so done jobs stop taking space. If it is interrupted, the
     /// old file is still there and the leftover new file is ignored on the
-    /// next open. After a successful compaction the done jobs are
-    /// forgotten. After a flush or a rename that failed the queue is broken:
+    /// next open. After a flush or a rename that failed the queue is broken:
     /// drop it and reopen the path.
     pub fn compact(&mut self) -> Result<(), Error> {
         self.compact_into(|tmp, old| {
             let out = create_beside(tmp)?;
-            out.set_permissions(old.metadata()?.permissions())?;
+            let old = old.metadata()?;
+            // Before the permissions, which may open the file to its group, and before anything is written.
+            #[cfg(unix)]
+            keep_group(&out, &old)?;
+            out.set_permissions(old.permissions())?;
             Ok(out)
         })
     }
@@ -353,9 +353,6 @@ impl Durable {
         {
             let mut out = create(&tmp, &self.file)?;
             for entry in &self.entries {
-                if entry.state == State::Done {
-                    continue;
-                }
                 out.write_all(&record(&enqueue_body(&entry.job)))?;
                 for _ in 0..entry.job.failed {
                     out.write_all(&record(&mark_body(3, entry.job.id)))?;
@@ -376,7 +373,6 @@ impl Durable {
         match OpenOptions::new().append(true).open(&self.path) {
             Ok(file) => {
                 self.file = file;
-                self.entries.retain(|e| e.state != State::Done);
                 Ok(())
             }
             Err(e) => {
@@ -429,23 +425,58 @@ fn private() -> OpenOptions {
     options
 }
 
-/// Makes an empty file at `path`, for its owner alone, or empties the one that an interrupted compaction left
-/// there. Anything else in its place is removed first: a link would lead the writes to another file, and so would
-/// a second name of one.
-fn create_beside(path: &Path) -> std::io::Result<File> {
-    if std::fs::symlink_metadata(path).is_ok_and(|there| !is_plain(&there)) {
-        std::fs::remove_file(path)?;
+/// `path` with the links at its end followed, to the file that they stand for, whether it is there or not. A new
+/// file is put beside that one and renamed over it: renamed over a link, it would take the link's place, and the file
+/// behind the link would be written no more.
+fn follow_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..40 {
+        // Through the system first: `read_link` alone would get around what it refuses to follow (Linux's
+        // `protected_symlinks`: another user's link in a shared folder such as /tmp).
+        match std::fs::metadata(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        if !std::fs::symlink_metadata(&path).is_ok_and(|there| there.file_type().is_symlink()) {
+            return Ok(path);
+        }
+        let to = std::fs::read_link(&path)?;
+        path = match path.parent() {
+            Some(folder) => folder.join(to),
+            None => to,
+        };
     }
-    private().write(true).create(true).truncate(true).open(path)
+    Err(std::io::Error::other("too many links, one behind the other"))
 }
 
-/// Whether this is a file with one name.
-fn is_plain(there: &std::fs::Metadata) -> bool {
-    #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::nlink(there) != 1 {
-        return false;
+/// Makes a new file at `path`, for its owner alone. Whatever is there (what an interrupted compaction left, a link,
+/// a file that somebody else made and may still hold open) is removed, never opened; and if something is put there
+/// between the two steps, this fails (`create_new` follows no link and takes no file that is there).
+fn create_beside(path: &Path) -> std::io::Result<File> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
-    there.is_file()
+    private().write(true).create_new(true).open(path)
+}
+
+/// Gives `new` the group of the file it takes the place of, so that the group's permissions open it to the same
+/// people. Where they give the group nothing, a group that can't be given is left.
+#[cfg(unix)]
+fn keep_group(new: &File, old: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // The owner too, where this user may give a file away (root): else one run by root takes the file from the
+    // user it serves. Anyone else becomes the owner of what they write.
+    if new.metadata()?.uid() != old.uid() {
+        let _ = std::os::unix::fs::fchown(new, Some(old.uid()), None);
+    }
+    if new.metadata()?.gid() != old.gid() {
+        let given = std::os::unix::fs::fchown(new, None, Some(old.gid()));
+        if old.mode() & 0o070 != 0 {
+            given?;
+        }
+    }
+    Ok(())
 }
 
 /// `path` with `suffix` appended to its file name.
@@ -472,7 +503,7 @@ fn find(entries: &[Entry], id: u64) -> Option<usize> {
 
 /// Reads until `buf` is full or the file ends; returns how many bytes were
 /// read.
-fn read_up_to(file: &mut File, buf: &mut [u8]) -> Result<usize, Error> {
+fn read_up_to(file: &mut impl Read, buf: &mut [u8]) -> Result<usize, Error> {
     let mut done = 0;
     while done < buf.len() {
         match file.read(&mut buf[done..]) {
@@ -571,7 +602,7 @@ fn apply(entries: &mut Vec<Entry>, last_id: &mut u64, body: &[u8]) -> Result<(),
                 return Err(Error::Corrupt);
             }
             if body[0] == 2 {
-                entry.finish();
+                entries.remove(index);
             } else {
                 entry.job.failed += 1;
                 if entry.job.failed == entry.job.max_attempts {
@@ -611,7 +642,7 @@ fn apply(entries: &mut Vec<Entry>, last_id: &mut u64, body: &[u8]) -> Result<(),
 /// Whether all the rest of the file is zeros, as in a file that grew in a crash
 /// before its data was written. The tail may be any length: it is read in
 /// pieces.
-fn only_zeros_left(file: &mut File) -> Result<bool, Error> {
+fn only_zeros_left(file: &mut impl Read) -> Result<bool, Error> {
     let mut piece = [0u8; 8192];
     loop {
         let read = read_up_to(file, &mut piece)?;
@@ -653,7 +684,7 @@ fn holds_a_record(bytes: &[u8]) -> bool {
 /// one and torn. Its length can't say where it ends, so what is left has to fit
 /// in one record and to hold no whole one. A payload that holds the bytes of a
 /// whole record makes the answer no, for they may be a record that was synced.
-fn is_torn_tail(file: &mut File, header: &[u8]) -> Result<bool, Error> {
+fn is_torn_tail(file: &mut impl Read, header: &[u8]) -> Result<bool, Error> {
     let mut rest = vec![0u8; MAX_BODY + 1];
     let read = read_up_to(file, &mut rest)?;
     rest.truncate(read);
@@ -663,10 +694,10 @@ fn is_torn_tail(file: &mut File, header: &[u8]) -> Result<bool, Error> {
     Ok(length_is_torn(header) && rest.len() <= MAX_BODY && !holds_a_record(&rest))
 }
 
-/// Replays the file: the entries in id order, the next id and how many bytes
+/// Replays the file: the jobs not done in id order, the next id and how many bytes
 /// the complete records take. A torn last record is left out of that count;
 /// damage before it is `Error::Corrupt`.
-fn replay(file: &mut File) -> Result<(Vec<Entry>, u64, u64), Error> {
+fn replay(file: &mut impl Read) -> Result<(Vec<Entry>, u64, u64), Error> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut last_id = 0u64;
     let mut kept = 0u64;

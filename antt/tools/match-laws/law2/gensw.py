@@ -22,6 +22,9 @@ import random
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 try:
     from . import gens as G
 except ImportError:  # run by its path
@@ -2026,6 +2029,7 @@ def own():
 
 def main():
     out, per, what = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+    refuse_links(out)
     if what in ("sysb", "systopb"):
         (sysgen if what == "sysb" else sysgen_top)(int(sys.argv[4]), int(sys.argv[5]))
     elif what in ("sys", "systop"):

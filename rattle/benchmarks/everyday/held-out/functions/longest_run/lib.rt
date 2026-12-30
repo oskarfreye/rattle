@@ -1,0 +1,26 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// The longest streak of equal values: days in a row with the same result.
+///
+/// The contract in words: the answer is the largest number of equal numbers standing side by side, and 0 for an empty list.
+#[total]
+pub fn longest_run(values: &[u32]) -> usize
+    ensures { result ≡ specs.longest values.now }
+{
+    let mut best = 0;
+    let mut run = 0;
+    let mut last = None;
+    for &value in values {
+        if last == Some(value) {
+            run += 1;
+        } else {
+            run = 1;
+        }
+        if run > best {
+            best = run;
+        }
+        last = Some(value);
+    }
+    best
+}

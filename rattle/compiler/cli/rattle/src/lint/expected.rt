@@ -114,7 +114,8 @@ pub fn may_be_missed<'a>(
                 },
             )
         }
-        Lint::UnfulfilledLintExpectations => true,
+        // It only reads impls, so it says nothing of where it may have missed one.
+        Lint::StdNameCollision | Lint::UnfulfilledLintExpectations => true,
     }
 }
 

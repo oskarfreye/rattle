@@ -1,6 +1,8 @@
-//! Dates, zones and RFC 3339 text against instants worked out by hand.
+//! Dates, zones, RFC 3339 text and HTTP dates against instants worked out by
+//! hand.
 
 use crate::calendar::{is_leap, Date, Weekday};
+use crate::http;
 use crate::zone::{Offset, Zone, ZoneError};
 use crate::DateTime;
 
@@ -247,6 +249,45 @@ fn a_rule_reads_julian_and_counted_days() {
 }
 
 #[test]
+fn a_zone_file_has_no_more_types_and_no_longer_names_than_one_can_use() {
+    let types = |n: usize| vec![(0, 0, 0); n];
+    assert!(Zone::tzif(&tzif(&[(0, 255)], &types(256), b"UTC\0", 0, "")).is_ok());
+    assert_eq!(Zone::tzif(&tzif(&[], &types(257), b"UTC\0", 0, "")), Err(ZoneError::Malformed));
+    let name = |n: usize| [vec![b'A'; n], vec![0]].concat();
+    assert!(Zone::tzif(&tzif(&[], &types(1), &name(255), 0, "")).is_ok());
+    assert_eq!(Zone::tzif(&tzif(&[], &types(1), &name(256), 0, "")), Err(ZoneError::Malformed));
+    // Counts that a 32-bit `usize` cannot hold as bytes are an error, not an overflow.
+    let mut huge = tzif(&[], &types(1), b"UTC\0", 0, "");
+    huge[32..36].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(Zone::tzif(&huge), Err(ZoneError::Truncated));
+}
+
+/// Every zone file that the system has is read; `right/` counts leap seconds and is refused for that.
+#[test]
+fn every_zone_file_of_the_system_is_still_read() {
+    let mut folders = vec![std::path::PathBuf::from("/usr/share/zoneinfo")];
+    let mut read = 0;
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(folder) else { continue };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.is_dir() {
+                if !path.is_symlink() {
+                    folders.push(path);
+                }
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            if bytes.starts_with(b"TZif") {
+                let zone = Zone::tzif(&bytes);
+                assert!(matches!(zone, Ok(_) | Err(ZoneError::LeapSeconds)), "{}: {zone:?}", path.display());
+                read += 1;
+            }
+        }
+    }
+    println!("{read} zone files of the system");
+}
+
+#[test]
 fn a_zone_file_that_is_wrong_anywhere_is_refused() {
     let good = york();
     for cut in [0, 3, 20, 44, 60, good.len() - 30, good.len() - 1] {
@@ -276,6 +317,122 @@ fn a_zone_file_that_is_wrong_anywhere_is_refused() {
 }
 
 #[test]
+fn a_rule_whose_daylight_time_spans_new_year_uses_the_right_year() {
+    // Daylight time ends on 2022-12-31T23:00Z: the first Sunday of January
+    // 2023 at 00:00 local daylight (+01:00), not January 2022.
+    let ends_at_new_year = Zone::posix("STD0DST,M3.2.0,M1.1.0/0").unwrap();
+    let local = |zone: &Zone, t| {
+        let local = zone.at(t);
+        (local.offset.seconds(), local.dst, local.abbreviation)
+    };
+    assert_eq!(local(&ends_at_new_year, 167_252_7599), (3600, true, "DST".into()));
+    assert_eq!(local(&ends_at_new_year, 167_252_7600), (0, false, "STD".into()));
+    assert_eq!(local(&ends_at_new_year, 167_252_9400), (0, false, "STD".into()));
+    // The other way round: daylight time begins on 2023-01-01T00:00Z.
+    let starts_at_new_year = Zone::posix("STD0DST,M1.1.0/0,M3.2.0").unwrap();
+    assert_eq!(local(&starts_at_new_year, 167_253_1199), (0, false, "STD".into()));
+    assert_eq!(local(&starts_at_new_year, 167_253_1200), (3600, true, "DST".into()));
+    assert_eq!(local(&starts_at_new_year, 167_858_2799), (3600, true, "DST".into()));
+    assert_eq!(local(&starts_at_new_year, 167_858_2800), (0, false, "STD".into()));
+
+    // Write out the changes of 1990 to 2038 in a zone file, and compare each
+    // rule with it at every transition (one second either side) and between.
+    let day = |year, month, week| Date::nth_weekday(year, month, week, Weekday::Sunday).unwrap().days() * 86_400;
+    let mut ends = Vec::new();
+    let mut starts = Vec::new();
+    for year in 1988..=2039 {
+        ends.push((day(year, 1, 1) - 3600, 0));   // M1.1.0/0 in +01:00
+        ends.push((day(year, 3, 2) + 7200, 1));   // M3.2.0/2 in +00:00
+        starts.push((day(year, 1, 1), 1));        // M1.1.0/0 in +00:00
+        starts.push((day(year, 3, 2) + 3600, 0)); // M3.2.0/2 in +01:00
+    }
+    // Before the first January end, daylight time was already in force
+    // from the March start of the previous year.
+    ends.push((day(1987, 3, 2) + 7200, 1));
+    ends.sort_by_key(|&(t, _)| t);
+    starts.sort_by_key(|&(t, _)| t);
+    let types = [(0, 0, 0), (3600, 1, 4)];
+    let explicit_ends = Zone::tzif(&tzif(&ends, &types, b"STD\0DST\0", 0, "")).unwrap();
+    let explicit_starts = Zone::tzif(&tzif(&starts, &types, b"STD\0DST\0", 0, "")).unwrap();
+    for (rule, explicit, changes) in [
+        (&ends_at_new_year, &explicit_ends, &ends),
+        (&starts_at_new_year, &explicit_starts, &starts),
+    ] {
+        for &(t, _) in changes {
+            for t in [t - 1, t] {
+                assert_eq!(rule.offset(t), explicit.offset(t), "{t}");
+                assert_eq!(rule.at(t), explicit.at(t), "{t}");
+            }
+        }
+        for year in 1990..=2038 {
+            for month in 1..=12 {
+                let t = Date::new(year, month, 15).unwrap().days() * 86_400;
+                assert_eq!(rule.offset(t), explicit.offset(t), "{year}-{month}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rules_whose_daylight_overlaps_or_repeats_a_change_stay_in_daylight_all_year() {
+    let local = |zone: &Zone, t| {
+        let local = zone.at(t);
+        (local.offset.seconds(), local.dst, local.abbreviation)
+    };
+    // Rule::parse accepts a rule whose daylight time runs past the next start,
+    // and one whose start and end are the same instant. Pairing each start with
+    // its own end keeps both in daylight time all year.
+    for (text, daylight) in [
+        ("STD0DST,M1.1.0/-3,M12.5.0/167", (3600, true, "DST".into())),
+        ("EST5EDT,M1.1.0/0,M1.1.0/1", (-14_400, true, "EDT".into())),
+    ] {
+        let zone = Zone::posix(text).unwrap();
+        let from = Date::new(1990, 1, 1).unwrap().days() * 86_400;
+        let to = Date::new(2039, 1, 1).unwrap().days() * 86_400;
+        for t in (from..to).step_by(3600) {
+            assert_eq!(local(&zone, t), daylight, "{text} at {t}");
+        }
+    }
+}
+
+#[test]
+fn new_rejects_out_of_range_time_without_overflow() {
+    let day = Date::new(2024, 2, 29).unwrap();
+    assert_eq!(DateTime::new(day, 24, 0, 0, 0, Offset::UTC), None);
+    for (hour, minute, second, nanos) in [
+        (u32::MAX, 0, 0, 0),
+        (0, u32::MAX, 0, 0),
+        (0, 0, u32::MAX, 0),
+        (0, 0, 0, u32::MAX),
+        (24, u32::MAX, u32::MAX, u32::MAX),
+        (u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+    ] {
+        assert_eq!(DateTime::new(day, hour, minute, second, nanos, Offset::UTC), None, "{hour} {minute} {second} {nanos}");
+    }
+    assert_eq!(DateTime::new(day, 23, 59, 59, 999_999_999, Offset::UTC).unwrap().rfc3339(), "2024-02-29T23:59:59.999999999Z");
+}
+
+#[test]
+fn extreme_instants_in_a_zone_return_none_without_panicking() {
+    // Both east and west rules, and a fixed zone either way, at the ends of i64.
+    let cet = Zone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+    let est = Zone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+    let east_zone = Zone::fixed("EAST", east(39_600));
+    let west_zone = Zone::fixed("WEST", east(-43_200));
+    let york = Zone::tzif(&york()).unwrap();
+    for zone in [&cet, &est, &east_zone, &west_zone, &york] {
+        for t in [i64::MIN, i64::MAX] {
+            assert_eq!(DateTime::in_zone(t, 0, zone), None, "{t}");
+            assert_eq!(DateTime::in_zone(t, 999_999_999, zone), None, "{t}");
+            // Zone::at and Zone::offset are public too: neither may panic.
+            assert_eq!(zone.offset(t), zone.at(t).offset, "{t}");
+        }
+    }
+    assert_eq!(DateTime::from_unix(i64::MIN, 0, Offset::UTC), None);
+    assert_eq!(DateTime::from_unix(i64::MAX, 0, Offset::UTC), None);
+}
+
+#[test]
 fn an_offset_with_seconds_is_written_in_whole_minutes_and_utc_keeps_the_instant() {
     // The seconds of the offset (+01:01:01) are dropped, with no change to the local time.
     let time = DateTime::from_unix(784_111_777, 0, east(3661)).unwrap();
@@ -284,4 +441,33 @@ fn an_offset_with_seconds_is_written_in_whole_minutes_and_utc_keeps_the_instant(
     // Writing it in UTC first keeps the instant.
     let utc = DateTime::from_unix(time.unix(), time.nanos(), Offset::UTC).unwrap();
     assert_eq!(DateTime::parse_rfc3339(&utc.rfc3339()).map(|t| t.unix()), Some(time.unix()));
+}
+
+#[test]
+fn a_two_digit_year_is_the_one_within_50_years_of_now() {
+    // 2085-01-01: "20" is 2120, 35 years ahead, not 2020, 65 years behind,
+    // which is what its day name (Wednesday, where 2020-11-06 was a Friday)
+    // says it is not.
+    assert_eq!(http::parse("Wednesday, 06-Nov-20 08:49:37 GMT", 3_629_145_600), Some(4_760_326_177));
+    // 1994-11-06: "00" is 2000, whose 29 February exists, six years ahead;
+    // 1900, the year in the century of `now` with those digits, had none.
+    assert_eq!(http::parse("Tuesday, 29-Feb-00 00:00:00 GMT", 784_111_777), Some(951_782_400));
+    // 2050-01-01: "00" is 2100, whose 29 February does not exist, so the
+    // century is settled first and the day read in 2000, 50 years behind.
+    assert_eq!(http::parse("Tuesday, 29-Feb-00 00:00:00 GMT", 2_524_608_000), Some(951_782_400));
+    // A date more than 50 years ahead is still the year before: from 2085
+    // "99" would be 2199, past 2135, so it reads 2099.
+    assert_eq!(http::parse("Thursday, 01-Jan-99 00:00:00 GMT", 3_629_145_600), Some(4_070_908_800));
+}
+
+/// Every type may point at the same bytes of the abbreviations, so their number and length are bounded: a small
+/// file makes no large zone.
+#[test]
+fn a_zone_file_with_too_many_types_or_too_long_an_abbreviation_is_refused() {
+    let chars = |length: usize| [vec![b'A'; length], vec![0]].concat();
+    let zone = |types: usize, length: usize| Zone::tzif(&tzif(&[], &vec![(0, 0, 0); types], &chars(length), 0, ""));
+    assert!(zone(256, 255).is_ok());
+    assert_eq!(zone(257, 3).unwrap_err(), ZoneError::Malformed);
+    assert_eq!(zone(1, 256).unwrap_err(), ZoneError::Malformed);
+    assert_eq!(zone(100_000, 100_000).unwrap_err(), ZoneError::Malformed);
 }

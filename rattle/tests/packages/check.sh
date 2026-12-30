@@ -208,9 +208,33 @@ refuses 'again is a symbolic link' 'mv larger/again larger/moved; ln -s moved la
 # Names and versions
 refuses 'neither a crate of its package nor of Rattle' 'crate deps '\''["@evil//:x"]'\'
 refuses 'neither a crate of its package nor of Rattle' 'crate test_deps '\''["compiler"]'\'
-refuses 'has to be named `larger`' 'package crates '\''{"other": {"path": "."}}'\'
-refuses 'has to be named `larger`' 'package crates '\''{"larger2": {"path": "."}}'\'
-refuses 'has to be named `larger`' 'package crates '\''{"larger_/../../x": {"path": "."}}'\'
+# A package's crates do not need the package name as a prefix (RFC 0000 / #706).
+again
+package crates '{"other": {"path": ".", "deps": ["std"]}, "larger___again": {"path": "again", "deps": ["std", "other"]}}'
+takes '@larger//other:other' bazel query @larger//...
+takes '@larger//larger___again:larger___again' bazel query @larger//...
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"larger_/../../x": {"path": "."}}'\'
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"": {"path": "."}}'\'
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"_other": {"path": "."}}'\'
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"2other": {"path": "."}}'\'
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"Other": {"path": "."}}'\'
+refuses 'a name of lowercase letters, digits and underscores' 'package crates '\''{"other-one": {"path": "."}}'\'
+refuses 'the name of a device of Windows' 'package crates '\''{"con": {"path": "."}}'\'
+refuses 'the name of a device of Windows' 'package crates '\''{"nul": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"http___codec": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"larger___": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"larger____codec": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"larger___a___b": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"larger___a__b": {"path": "."}}'\'
+refuses 'before `___`' 'package crates '\''{"larger___a_": {"path": "."}}'\'
+# A package whose normalized name contains `___` can still declare its own and qualified crates.
+again
+rename owner---parser
+package name '"owner---parser"'
+package crates '{"owner___parser": {"path": ".", "deps": ["std"]}, "owner___parser___codec": {"path": "again", "deps": ["std", "owner___parser"]}}'
+takes '@owner---parser//owner___parser:owner___parser' bazel query @owner---parser//...
+takes '@owner---parser//owner___parser___codec:owner___parser___codec' bazel query @owner---parser//...
+refuses 'before `___`' 'rename owner---parser; package name '\''"owner---parser"'\''; package crates '\''{"owner___other": {"path": "."}}'\'
 refuses 'asks for larger' 'package name '\''"other"'\'
 refuses 'asks for 0.2.0' 'program version '\''"0.2.0"'\'
 refuses 'a version of three numbers' 'program version '\''"0.1"'\'
@@ -237,13 +261,80 @@ refuses 'invalid user-provided repo name' 'rename -larger'
 refuses 'a name of lowercase letters, digits, underscores and dashes' 'rename Larger'
 refuses 'a name of lowercase letters, digits, underscores and dashes' 'rename 2larger'
 refuses 'both normalize to the crate name `a_b`' 'set_key Rattle.json "packages" "a-b" '\''{"version": "0.1.0", "path": "larger"}'\''; set_key Rattle.json "packages" "a_b" '\''{"version": "0.1.0", "path": "larger"}'\'''
-refuses "has the name of a crate in Rattle's library" 'rename core'
+for std_name in access alloc core global heap os std; do
+  refuses "has the name of a crate in Rattle's standard library" "rename $std_name"
+  refuses "has the name of a crate in Rattle's standard library" "package crates '{\"larger\": {\"path\": \".\"}, \"$std_name\": {\"path\": \".\"}}'"
+done
+# Optional library crates (`arena`, `bump`, `gpu`, `half`) stay free to use as
+# package/crate names, and packages can still depend on `//library/*` crates.
+for opt_name in arena bump gpu half; do
+  again
+  rename "$opt_name"
+  package name "\"$opt_name\""
+  package crates "{\"$opt_name\": {\"path\": \".\", \"deps\": [\"std\"]}}"
+  takes "@$opt_name//$opt_name:$opt_name" bazel query "@$opt_name//..."
+done
+# When an external package crate (`arena`) and `@rattle//library/arena` meet in
+# the same program, `rules.bzl` stops analysis and names both targets (#706).
+again
+rename arena
+package name '"arena"'
+package crates '{"arena": {"path": ".", "deps": ["std"]}}'
+sed -i 's|"@larger//larger"|"@arena//arena"|; /"@larger\/\/larger_again"/d' BUILD.bazel
+bazel build --nobuild :program 2> "$work/errors" || { echo 'should analyze :program with @arena//arena'; tail -20 "$work/errors"; failed=1; }
+sed -i 's|"@rattle//library/std",|"@rattle//library/std", "@rattle//library/arena",|' BUILD.bazel
+! bazel build --nobuild :program > "$work/out" 2> "$work/errors" && grep -qF 'are both crates named `arena`, so rename one' "$work/errors" ||
+  { echo 'should refuse @arena//arena alongside @rattle//library/arena'; cat "$work/out"; grep -E '^ERROR|Error in' "$work/errors" || true; failed=1; }
+again
+crate deps '["std", "arena"]'
+takes '  deps = ["@rattle//library/core:core", "@rattle//library/std:std", "@rattle//library/arena:arena"],' \
+  bazel query --output=build @larger//larger
 refuses 'has the name of a device of Windows' 'rename con'
 refuses 'so use `crates.from_file` once' 'echo '\''crates.from_file(file = "//:Rattle.json")'\'' >> MODULE.bazel'
 refuses 'the module `other` uses cargo rattle' 'mkdir other
   sed "s/^\"\"\".*/module(name = \"other\")/; /^use_repo/d" MODULE.bazel > other/MODULE.bazel
   cp BUILD.bazel Rattle.json other
   printf "bazel_dep(name = \"other\")\nlocal_path_override(module_name = \"other\", path = \"other\")\n" >> MODULE.bazel'
+
+# Project addresses (`from`, rfcs/0000-packages.md). The shared list of valid and invalid string
+# addresses is addresses.json beside this script, which .github/scripts/test_crate_index.py and
+# stack/cargo-rattle/tests/test_rfc723_requires_from.py read too, so the three address validators
+# (crates.bzl, crate_index.py, cargo-rattle) cannot drift apart.
+# Write the lists to files under $work first (not process substitution) so any Python or JSON
+# error stops the script under `set -e` instead of silently running zero iterations.
+python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1], encoding="utf-8"))["valid"]))' "$here/addresses.json" > "$work/valid_addresses"
+python3 -c 'import json, sys; [print(json.dumps(it["address"]) + "\t" + it["refusal"]) for it in json.load(open(sys.argv[1], encoding="utf-8"))["invalid"]]' "$here/addresses.json" > "$work/invalid_addresses"
+[ -s "$work/valid_addresses" ] && [ -s "$work/invalid_addresses" ]
+while IFS= read -r addr; do
+  again
+  program from "\"$addr\""
+  takes '@larger//larger:larger' bazel query @larger//...
+done < "$work/valid_addresses"
+# One line per vector: the address as a JSON string literal (quotes included) and the fixed text
+# the error has to contain.
+while IFS=$'\t' read -r json_addr refusal; do
+  refuses "$refusal" "program from '$json_addr'"
+done < "$work/invalid_addresses"
+
+# A valid `from` does not change the generated targets, and never reaches the lock file.
+again
+program from '"github.com/someone/larger"'
+takes '@larger//larger:larger' bazel query @larger//...
+bazel query --output=build @larger//... > "$work/from.build" 2> /dev/null
+cmp -s "$work/folder.build" "$work/from.build" || { echo '`from` should not change generated targets'; diff "$work/folder.build" "$work/from.build" || true; failed=1; }
+
+again
+by_url
+program from '"example.org/seeds/larger_v1~a.b"'
+takes '@larger//larger:larger' bazel query @larger//...
+! grep -qF 'example.org/seeds/larger_v1~a.b' MODULE.bazel.lock || { echo 'the lock file should not have `from`'; failed=1; }
+
+# The types around `from`: it has to be text, not a number or a boolean. addresses.json holds strings only.
+refuses 'unknown key `from`' 'package from '\''"github.com/someone/larger"'\'''
+refuses 'non-empty package address' 'program from 1'
+refuses 'non-empty package address' 'program from 1.5'
+refuses 'non-empty package address' 'program from true'
+refuses 'non-empty package address' 'program from false'
 
 [ "$failed" = 0 ]
 echo "cargo rattle takes the package, and refused $refused others."

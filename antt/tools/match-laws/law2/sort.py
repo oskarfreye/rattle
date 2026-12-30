@@ -18,8 +18,12 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 OUT, L = sys.argv[1], sys.argv[2]
 show = len(sys.argv) > 3
+refuse_links(OUT)
 meta = json.load(open(OUT + "/meta.json"))
 
 

@@ -228,29 +228,29 @@ fn verify_target(ctx: &CudaContext, target: PtxTarget) -> Result<(), String> {
     let ev_start = CudaEvent::new(ctx).map_err(|e| format!("create start event: {e}"))?;
     let ev_end = CudaEvent::new(ctx).map_err(|e| format!("create end event: {e}"))?;
 
-    let mod_add = ctx
-        .load_ptx(&KernelKind::VectorAdd.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_add = unsafe { ctx.load_ptx(&KernelKind::VectorAdd.emit(target)) }
         .map_err(|e| format!("load vector_add ({}): {e}", target.arch))?;
-    let mod_add_v4 = ctx
-        .load_ptx(&KernelKind::VectorAddV4.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_add_v4 = unsafe { ctx.load_ptx(&KernelKind::VectorAddV4.emit(target)) }
         .map_err(|e| format!("load vector_add_v4 ({}): {e}", target.arch))?;
-    let mod_scale = ctx
-        .load_ptx(&KernelKind::VectorScale.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_scale = unsafe { ctx.load_ptx(&KernelKind::VectorScale.emit(target)) }
         .map_err(|e| format!("load vector_scale ({}): {e}", target.arch))?;
-    let mod_axpy = ctx
-        .load_ptx(&KernelKind::VectorAxpy.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_axpy = unsafe { ctx.load_ptx(&KernelKind::VectorAxpy.emit(target)) }
         .map_err(|e| format!("load vector_axpy ({}): {e}", target.arch))?;
-    let mod_reduce = ctx
-        .load_ptx(&KernelKind::ReduceSumF32.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_reduce = unsafe { ctx.load_ptx(&KernelKind::ReduceSumF32.emit(target)) }
         .map_err(|e| format!("load reduce_sum_f32 ({}): {e}", target.arch))?;
-    let mod_reduce_v4 = ctx
-        .load_ptx(&KernelKind::ReduceSumV4F32.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_reduce_v4 = unsafe { ctx.load_ptx(&KernelKind::ReduceSumV4F32.emit(target)) }
         .map_err(|e| format!("load reduce_sum_v4_f32 ({}): {e}", target.arch))?;
-    let mod_matmul = ctx
-        .load_ptx(&KernelKind::MatmulTiledF32.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_matmul = unsafe { ctx.load_ptx(&KernelKind::MatmulTiledF32.emit(target)) }
         .map_err(|e| format!("load matmul_tiled_f32 ({}): {e}", target.arch))?;
-    let mod_matmul_rt = ctx
-        .load_ptx(&KernelKind::MatmulRegtiledF32.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_matmul_rt = unsafe { ctx.load_ptx(&KernelKind::MatmulRegtiledF32.emit(target)) }
         .map_err(|e| format!("load matmul_regtiled_f32 ({}): {e}", target.arch))?;
 
     let fn_add = mod_add
@@ -659,8 +659,8 @@ fn verify_target(ctx: &CudaContext, target: PtxTarget) -> Result<(), String> {
     // 6c. matmul_tf32_tc (pure PTX Tensor Core kernel, sm_80+ targets only)
     let mut kernels_verified = 8usize;
     if target.arch != "sm_70" {
-        let mod_tc = ctx
-            .load_ptx(&KernelKind::MatmulTf32Tc.emit(target))
+        // SAFETY: the PTX of `KernelKind::emit`.
+        let mod_tc = unsafe { ctx.load_ptx(&KernelKind::MatmulTf32Tc.emit(target)) }
             .map_err(|e| format!("load matmul_tf32_tc ({}): {e}", target.arch))?;
         let fn_tc = mod_tc
             .function(KernelKind::MatmulTf32Tc.name())
@@ -769,17 +769,17 @@ fn verify_target(ctx: &CudaContext, target: PtxTarget) -> Result<(), String> {
     ev_start
         .record(&stream)
         .map_err(|e| format!("ev start: {e}"))?;
-    h_in_a
-        .copy_to_device_async(&mut d_rt_a, &stream)
+    // SAFETY: `h_in_a` is not written again, and `ev_end.sync` waits for the copy.
+    unsafe { h_in_a.copy_to_device_async(&mut d_rt_a, &stream) }
         .map_err(|e| format!("async h2d a: {e}"))?;
-    h_in_b
-        .copy_to_device_async(&mut d_rt_b, &stream)
+    // SAFETY: `h_in_b` is not written again, and `ev_end.sync` waits for the copy.
+    unsafe { h_in_b.copy_to_device_async(&mut d_rt_b, &stream) }
         .map_err(|e| format!("async h2d b: {e}"))?;
     fn_add_v4
         .launch_vector_add_v4_on_stream(&d_rt_a, &d_rt_b, &mut d_rt_out, rt_cfg, &stream)
         .map_err(|e| format!("rt v4: {e}"))?;
-    h_out
-        .copy_from_device_async(&d_rt_out, &stream)
+    // SAFETY: `h_out` is read only after `ev_end.sync` below.
+    unsafe { h_out.copy_from_device_async(&d_rt_out, &stream) }
         .map_err(|e| format!("async d2h out: {e}"))?;
     ev_end.record(&stream).map_err(|e| format!("ev end: {e}"))?;
     ev_end.sync().map_err(|e| format!("ev sync: {e}"))?;
@@ -801,8 +801,8 @@ fn verify_target(ctx: &CudaContext, target: PtxTarget) -> Result<(), String> {
     let mut d_empty_out =
         DeviceBuffer::<f32>::alloc(ctx, 0).map_err(|e| format!("empty out: {e}"))?;
     let p_empty = PinnedBuffer::<f32>::alloc(ctx, 0).map_err(|e| format!("empty pin: {e}"))?;
-    p_empty
-        .copy_to_device_async(&mut d_empty_out, &stream)
+    // SAFETY: an empty buffer queues nothing.
+    unsafe { p_empty.copy_to_device_async(&mut d_empty_out, &stream) }
         .map_err(|e| format!("empty async h2d: {e}"))?;
     fn_add
         .launch_vector_add(
@@ -1018,23 +1018,23 @@ fn bench_target(ctx: &CudaContext, target: PtxTarget) -> Result<(), String> {
     let ev_start = CudaEvent::new(ctx).map_err(|e| format!("create bench start: {e}"))?;
     let ev_end = CudaEvent::new(ctx).map_err(|e| format!("create bench end: {e}"))?;
 
-    let mod_add = ctx
-        .load_ptx(&KernelKind::VectorAdd.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_add = unsafe { ctx.load_ptx(&KernelKind::VectorAdd.emit(target)) }
         .map_err(|e| format!("load vector_add ({}): {e}", target.arch))?;
-    let mod_add_v4 = ctx
-        .load_ptx(&KernelKind::VectorAddV4.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_add_v4 = unsafe { ctx.load_ptx(&KernelKind::VectorAddV4.emit(target)) }
         .map_err(|e| format!("load vector_add_v4 ({}): {e}", target.arch))?;
-    let mod_reduce = ctx
-        .load_ptx(&KernelKind::ReduceSumF32.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_reduce = unsafe { ctx.load_ptx(&KernelKind::ReduceSumF32.emit(target)) }
         .map_err(|e| format!("load reduce_sum_f32 ({}): {e}", target.arch))?;
-    let mod_reduce_v4 = ctx
-        .load_ptx(&KernelKind::ReduceSumV4F32.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_reduce_v4 = unsafe { ctx.load_ptx(&KernelKind::ReduceSumV4F32.emit(target)) }
         .map_err(|e| format!("load reduce_sum_v4_f32 ({}): {e}", target.arch))?;
-    let mod_matmul = ctx
-        .load_ptx(&KernelKind::MatmulTiledF32.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_matmul = unsafe { ctx.load_ptx(&KernelKind::MatmulTiledF32.emit(target)) }
         .map_err(|e| format!("load matmul_tiled_f32 ({}): {e}", target.arch))?;
-    let mod_matmul_rt = ctx
-        .load_ptx(&KernelKind::MatmulRegtiledF32.emit(target))
+    // SAFETY: the PTX of `KernelKind::emit`.
+    let mod_matmul_rt = unsafe { ctx.load_ptx(&KernelKind::MatmulRegtiledF32.emit(target)) }
         .map_err(|e| format!("load matmul_regtiled_f32 ({}): {e}", target.arch))?;
 
     let fn_add = mod_add
@@ -1175,7 +1175,8 @@ fn bench_target(ctx: &CudaContext, target: PtxTarget) -> Result<(), String> {
         5,
         BENCH_PCIE_ITERS,
         "h2d",
-        || h_pin.copy_to_device_async(&mut d_pcie, &stream),
+        // SAFETY: `h_pin` is not written while `time_gpu_op` queues and waits for copies.
+        || unsafe { h_pin.copy_to_device_async(&mut d_pcie, &stream) },
     )?;
     let h2d_gbps = pcie_bytes * (BENCH_PCIE_ITERS as f64) / (f64::from(h2d_ms) * 1e-3) / 1e9;
     let d2h_ms = time_gpu_op(
@@ -1185,7 +1186,8 @@ fn bench_target(ctx: &CudaContext, target: PtxTarget) -> Result<(), String> {
         5,
         BENCH_PCIE_ITERS,
         "d2h",
-        || h_pin.copy_from_device_async(&d_pcie, &stream),
+        // SAFETY: `h_pin` is not read or written again; the copies are all on `stream`.
+        || unsafe { h_pin.copy_from_device_async(&d_pcie, &stream) },
     )?;
     let d2h_gbps = pcie_bytes * (BENCH_PCIE_ITERS as f64) / (f64::from(d2h_ms) * 1e-3) / 1e9;
     drop(d_pcie);
@@ -1248,8 +1250,8 @@ fn bench_target(ctx: &CudaContext, target: PtxTarget) -> Result<(), String> {
         ));
     }
     if target.arch != "sm_70" {
-        let mod_tc = ctx
-            .load_ptx(&KernelKind::MatmulTf32Tc.emit(target))
+        // SAFETY: the PTX of `KernelKind::emit`.
+        let mod_tc = unsafe { ctx.load_ptx(&KernelKind::MatmulTf32Tc.emit(target)) }
             .map_err(|e| format!("load bench matmul_tf32_tc ({}): {e}", target.arch))?;
         let fn_tc = mod_tc
             .function(KernelKind::MatmulTf32Tc.name())

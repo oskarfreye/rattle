@@ -1,0 +1,31 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// The middle one of three readings, to drop an outlier.
+///
+/// The contract in words: whichever of the three lies between the other two is the answer.
+#[total]
+pub fn median_of_three(a: i32, b: i32, c: i32) -> i32
+    ensures a_low { b ≤ℤ a → a ≤ℤ c → result ≡ a }
+    ensures a_high { c ≤ℤ a → a ≤ℤ b → result ≡ a }
+    ensures b_low { a ≤ℤ b → b ≤ℤ c → result ≡ b }
+    ensures b_high { c ≤ℤ b → b ≤ℤ a → result ≡ b }
+    ensures c_low { a ≤ℤ c → c ≤ℤ b → result ≡ c }
+    ensures c_high { b ≤ℤ c → c ≤ℤ a → result ≡ c }
+{
+    if a <= b {
+        if b <= c {
+            b
+        } else if a <= c {
+            c
+        } else {
+            a
+        }
+    } else if a <= c {
+        a
+    } else if b <= c {
+        c
+    } else {
+        b
+    }
+}

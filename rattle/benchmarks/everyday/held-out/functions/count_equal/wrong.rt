@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it stops counting at the first hit.
+#[total]
+pub fn count_equal(values: &[u32], key: u32) -> usize
+    ensures { result ≡ specs.occurrences key values.now }
+{
+    let mut count = 0;
+    for &value in values {
+        if value == key {
+            count += 1;
+            break;
+        }
+    }
+    count
+}

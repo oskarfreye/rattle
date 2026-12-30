@@ -285,3 +285,43 @@ fn a_run_that_never_settles_stops_and_shows_nothing_new() {
     assert_eq!(app.shown(), &before);
     const { assert!(MAX_MESSAGES > 0) };
 }
+
+/// Loads the browser test's program and posts to its handler: without the token, with another one, with the right one.
+#[cfg(all(panic = "unwind", target_os = "linux"))]
+const POSTS: &str = r#"
+import http.client, importlib.util, os, sys, threading
+from functools import partial
+from http.server import ThreadingHTTPServer
+sys.path.insert(0, os.path.abspath(sys.argv[2]))
+sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[1])))
+spec = importlib.util.spec_from_file_location("harness", sys.argv[1])
+harness = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(harness)
+handler = harness.Handler
+handler.token = "right"
+handler.log_message = lambda *_: None
+with ThreadingHTTPServer(("127.0.0.1", 0), partial(handler, directory=".")) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for path in ["/result", "/resultwrong", "/resultright"]:
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=30)
+        connection.request("POST", path, body=b"passed")
+        print(connection.getresponse().status, handler.results.qsize())
+        connection.close()
+    server.shutdown()
+"#;
+
+// Rattle's std can't start a program.
+#[cfg(all(panic = "unwind", target_os = "linux"))]
+#[test]
+fn the_browser_test_takes_a_result_with_its_token_only() {
+    // This file is ui-state/src/tests.rs.
+    let folder = std::path::Path::new(file!()).ancestors().nth(2).unwrap();
+    let ran = std::process::Command::new("python3")
+        .args(["-I", "-B", "-c", POSTS])
+        .arg(folder.join("browser/test.py"))
+        .arg(folder.join("browser"))
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "403 0\n403 0\n204 1\n");
+}

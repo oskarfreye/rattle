@@ -41,6 +41,9 @@ def modules_of(roots):
     for path in [path for root in roots for path in sorted(Path(root).rglob("*.antt"))]:
         project = next(p for p in path.parents if (p / "antt-project.json").exists())
         config = json.loads((project / "antt-project.json").read_text())
+        # the name becomes part of the names of the files that are written
+        if set("/\\:\0") & set(config["name"]):
+            sys.exit(f"{project}: the project's name has a path in it: {config['name']!r}")
         source = project / config.get("src", "src")
         if path.is_relative_to(source):
             out[".".join([config["name"], *path.relative_to(source).with_suffix("").parts])] = path

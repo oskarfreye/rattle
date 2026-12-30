@@ -170,7 +170,7 @@ class Workflows(unittest.TestCase):
 
     def reports(self):
         found = []
-        for name in ("platforms.yml", "stack-cloud.yml", "nightly.yml"):
+        for name in ("platforms.yml", "stack-cloud.yml", "nightly.yml", "nightly-bench.yml"):
             path = self.ROOT / ".github/workflows" / name
             if path.is_file():
                 text = path.read_text(encoding="utf-8")
@@ -204,11 +204,11 @@ class Workflows(unittest.TestCase):
         report = text[text.index("\n  report:\n"):]
         self.assertIn(" unproved,", report[:report.index("steps:")])
 
-    def test_the_night_looks_for_a_pull_request_first_and_takes_at_most_eight_slots(self):
+    def test_the_night_looks_for_a_pull_request_first_and_runs_at_most_eight_tests_and_proofs_at_once(self):
         text = self.nightly()
         self.assertIn("tools/ci/lanes.py busy", text)
         self.assertIn("--workflow ci.yml --prefix rattle/ --prefix antt/", text)
-        self.assertIn("--budget 5400 --max-shards 10 --shard-limit 350", text)    # the night's shards run to 146 minutes, not 120
+        self.assertIn("--budget 5400 --max-shards 16 --shard-limit 350", text)    # the night's shards run to 146 minutes, not 120
         self.assertNotIn("pull-requests", text)    # not needed: a run showed the files of a pull request are readable with actions and contents
         for name in ("tests", "proofs"):
             job = text[text.index(f"\n  {name}:\n"):]
@@ -246,7 +246,7 @@ class Workflows(unittest.TestCase):
 
     def test_a_report_job_runs_when_the_lane_was_cancelled_and_says_what_to_do_then(self):
         for name, head, job in self.reports():
-            if name == "nightly.yml":  # it joins the results of all its jobs and reads them in the script
+            if name in ("nightly.yml", "nightly-bench.yml"):  # it joins the results of all its jobs and reads them in the script
                 self.assertIn('"$EVENT" = schedule', job, name)
                 self.assertIn('*" cancelled "*', job, name)
             else:

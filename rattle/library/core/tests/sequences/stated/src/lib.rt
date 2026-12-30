@@ -1,0 +1,33 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Callers whose proofs need what `strip_circumfix`, `was_empty` and `as_bytes` promise.
+
+#![total]
+#![dialect(Rust)]
+
+use core::char::ParseCharError;
+use core::panicking::LocationText;
+
+pub fn inside<'a>(items: &'a [u8], prefix: &[u8], suffix: &[u8]) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some rest ↦ length rest.now + length prefix.now + length suffix.now ≡ length items.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    items.strip_circumfix(prefix, suffix)
+}
+
+pub fn same(error: &ParseCharError) -> bool
+    ensures { result ≡ true }
+{
+    error.was_empty() == error.was_empty()
+}
+
+pub fn short(text: &LocationText) -> bool
+    ensures { result ≡ true }
+{
+    text.as_bytes().len() <= 277
+}

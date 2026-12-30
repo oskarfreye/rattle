@@ -10,6 +10,10 @@ fn payload_length(packet: &[u8]) -> Option<usize>
             → n ≡ a * 256 + b
     }
     ensures short { length packet.now < 3 → result ≡ None }
+    ensures good {
+        (a b : ℕ) → get_elem? packet.now 1 ≡ Some a → get_elem? packet.now 2 ≡ Some b
+            → 3 + (a * 256 + b) ≤ length packet.now → result ≢ None
+    }
 {
     if packet.len() < 3 {
         return None;

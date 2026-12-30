@@ -12,6 +12,7 @@
 //! child from which its parent passes names on (emit/modules.rs).
 
 use crate::antt_library::Import;
+use crate::files::refuse_tree;
 use crate::residue::passed_on;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -115,6 +116,7 @@ fn with_children(module: &str, text: &str, children: &BTreeSet<String>) -> Strin
 /// where they are missing, up to the root, and every file gets exactly the lines of the
 /// children that it has.
 pub fn lay(src: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    refuse_tree(src)?;
     let mut files = Vec::new();
     files_under(src, &mut files)?;
     files.sort();
@@ -134,6 +136,14 @@ pub fn lay(src: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let parts: Vec<String> = (rel.components())
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
+        // the parts are joined by dots and taken apart again: one that is empty or holds a dot
+        // ('.x.antt', 'A.B.antt') would be read back as another file's place
+        if parts
+            .iter()
+            .any(|part| part.is_empty() || part.contains('.'))
+        {
+            return Err(format!("{}: not the file of a module", p.display()).into());
+        }
         modules.insert(parts.join("."), (p, text));
     }
     if modules.contains_key(ROOT) {
@@ -163,14 +173,14 @@ pub fn lay(src: &Path) -> Result<(), Box<dyn std::error::Error>> {
     for (module, (path, text)) in &modules {
         let fitted = with_children(module, text, children.get(module).unwrap_or(&none));
         if fitted != *text {
-            std::fs::write(path, fitted)?;
+            crate::files::write(src, path, fitted)?;
         }
     }
     for (parent, its) in &children {
         if !modules.contains_key(parent) {
             let path = src.join(parent.replace('.', "/")).with_extension("antt");
             let license = licenses.remove(&path).unwrap_or_default();
-            std::fs::write(path, license + &with_children(parent, "", its))?;
+            crate::files::write(src, &path, license + &with_children(parent, "", its))?;
         }
     }
     Ok(())
@@ -219,8 +229,7 @@ mod tests {
 
     #[test]
     fn the_tree_follows_the_files() {
-        let dir = std::env::temp_dir().join(format!("agda2antt-tree-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::files::fresh_dir("agda2antt-tree");
         let write = |at: &str, text: &str| {
             let p = dir.join(at);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -247,6 +256,47 @@ mod tests {
         lay(&dir).unwrap();
         let kept = "-- Copyright X\n\npub mod D\n";
         assert_eq!(read("Lib.antt").as_deref(), Some(kept));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_with_a_leading_dot_overwrites_nothing() {
+        let dir = crate::files::fresh_dir("agda2antt-tree-dot");
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(dir.join("src.antt"), "mine\n").unwrap();
+        std::fs::write(src.join(".x.antt"), "pub x : T\n").unwrap();
+        assert!(lay(&src).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src.antt")).unwrap(),
+            "mine\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_tree_is_not_left_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::files::fresh_dir("agda2antt-tree-link");
+        let (src, outside) = (dir.join("src"), dir.join("outside"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("A.antt"), "pub mod Gone\n").unwrap();
+        symlink(&outside, src.join("Dir")).unwrap();
+        assert!(lay(&src).is_err());
+        // a linked module that would be written is refused, and its target stays as it was
+        std::fs::remove_file(src.join("Dir")).unwrap();
+        std::fs::write(outside.join("P.antt"), "pub p : T\n").unwrap();
+        symlink(outside.join("P.antt"), src.join("P.antt")).unwrap();
+        std::fs::create_dir_all(src.join("P")).unwrap();
+        std::fs::write(src.join("P").join("C.antt"), "pub c : T\n").unwrap();
+        assert!(lay(&src).is_err());
+        symlink(&src, dir.join("linked")).unwrap();
+        assert!(lay(&dir.join("linked")).is_err());
+        let read = |at: &str| std::fs::read_to_string(outside.join(at)).unwrap();
+        assert_eq!(read("A.antt"), "pub mod Gone\n");
+        assert_eq!(read("P.antt"), "pub p : T\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

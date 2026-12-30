@@ -173,6 +173,7 @@ pub struct CheckOptions {
     pub keeps_records: fn(&str, bool) -> bool,
     /// Whether the module of that name gets a checked file and records. Say no only of one at which no file below looks: such a file could not be held to it, and would be refused.
     /// An own module ([`CheckOptions::carry`]) gets a file all the same, and so does one that may lie in a directory below; what is written of those that look at it may serve no later check.
+    /// A check that says no of every module leaves the record of what was judged there as it is.
     pub keeps_files: fn(&str) -> bool,
     /// Given a module's whole name and whether the check was asked for it: whether the caller shows the goals of its holes. Yes for all by default, and always for the one file that a file check is of. Where not, goals
     /// may be only counted ([`crate::report::Goal::counted`]), which spares most of what a hole costs. A check that shows them elaborates such declarations again, but takes a file from below as it is.
@@ -750,7 +751,7 @@ impl Cache {
         Self::file_in(self.dir.join("records"), name, ".decls.oantt")
     }
 
-    /// `<folder>/<name><ending>`; for a name of over [`Cache::LONGEST_NAME_SPELLED`] bytes,
+    /// `<folder>/<name><ending>`; for a name of over [`Cache::LONGEST_NAME_SPELLED`] bytes, or one that is no single file name,
     /// `<folder>/long/<the name's sha256, 64 hex digits><ending>`, so that no length of name makes a
     /// file name that the file system refuses. The two forms lie in two
     /// folders, and a module's name holds no `/`, so neither can be taken for the other. Whose file
@@ -761,7 +762,10 @@ impl Cache {
         name: &str,
         ending: &str,
     ) -> std::path::PathBuf {
-        if name.len() <= Self::LONGEST_NAME_SPELLED {
+        // (a name that a caller made up could lead out of the folder, as `/a` and `../a` do)
+        let mut parts = std::path::Path::new(name).components();
+        let one = matches!(parts.next(), Some(std::path::Component::Normal(it)) if it == name);
+        if one && name.len() <= Self::LONGEST_NAME_SPELLED {
             return folder.join(format!("{name}{ending}"));
         }
         let digest = crate::artifact::sha256(name.as_bytes());
@@ -1080,4 +1084,24 @@ pub(super) fn side_by_side<A: Send, B: Send>(
             })
             .collect()
     })
+}
+
+#[cfg(test)]
+mod cache_file_tests {
+    use super::Cache;
+    use std::path::{Path, PathBuf};
+
+    /// The module's name may be a caller's own word: the cached file lies under the cache's folder whatever it says.
+    #[test]
+    fn no_module_name_leads_out_of_the_cache() {
+        let folder = PathBuf::from("cache");
+        for name in ["/etc/passwd", "../up", "a/../../up", "..", ".", "a/", ""] {
+            let at = Cache::file_in(folder.clone(), name, ".oantt");
+            assert_eq!(at.parent(), Some(folder.join("long").as_path()), "{name}");
+        }
+        for name in ["l.M", "Prim", "a b.c", "..x"] {
+            let at = Cache::file_in(folder.clone(), name, ".oantt");
+            assert_eq!(at.parent(), Some(Path::new("cache")), "{name}");
+        }
+    }
 }

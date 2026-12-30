@@ -15,6 +15,8 @@ from pathlib import Path
 
 from test_cargo_rattle import _cwd, run_cargo_rattle
 
+ADVICE = "then: cargo rattle add <its-url>"
+
 
 class PackVersionTests(unittest.TestCase):
     def pack(self, **manifest):
@@ -44,6 +46,38 @@ class PackVersionTests(unittest.TestCase):
                 self.assertEqual(code, 1, err)
                 self.assertIn("is not a version", err)
                 self.assertEqual(written, [])
+
+    def test_pack_gives_the_advice_to_add_only_for_an_archive_that_add_takes(self):
+        cases = (("0.1.0", "src/more.rt", None, None), ("1.0", "src/more.rt", "manifest-form", '"1.0"'),
+                 ("1.0.0-rc.1", "src/more.rt", "manifest-form", '"1.0.0-rc.1"'),
+                 ("0.1.0", "caf\u00e9.txt", "zip-name-form", "not printable ASCII"),
+                 ("0.1.0", "src/com1.rt", "zip-name-windows", '"com1.rt", which Windows cannot have'))
+        for version, file, code_word, why in cases:
+            with self.subTest(version=version, file=file), tempfile.TemporaryDirectory() as directory:
+                package, program = Path(directory) / "pkg", Path(directory) / "app"
+                (package / "src").mkdir(parents=True)
+                program.mkdir()
+                try:
+                    (package / file).write_text("", encoding="utf-8")
+                except OSError as e:  # Windows has no `com1.rt`
+                    self.skipTest(e)
+                (package / "Rattle.json").write_text(json.dumps(
+                    {"name": "demo", "version": version, "crates": {"demo": {"path": "."}}}), encoding="utf-8")
+                with _cwd(package):
+                    code, out, err = run_cargo_rattle("pack")
+                archive = package / ("demo-%s.zip" % version)
+                self.assertEqual((code, archive.is_file()), (0, True), err)
+                with _cwd(program):
+                    added, _, refusal = run_cargo_rattle("add", archive.resolve().as_uri())
+                self.assertEqual((added, (program / "Rattle.json").exists()), (0, True) if why is None else (1, False), refusal)
+                if why is None:
+                    self.assertIn(ADVICE, out)
+                    self.assertEqual(err, "")
+                    continue
+                self.assertNotIn(ADVICE, out + err)
+                for text in (err, refusal):
+                    self.assertIn("(%s): " % code_word, text)
+                    self.assertIn(why, text)
 
     def test_a_name_with_a_newline_at_its_end_is_refused(self):
         # `$` in a pattern matches before a final newline; the name would be a file name.

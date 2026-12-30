@@ -74,7 +74,7 @@ use proxy::Proxy;
 use request::Request;
 use url::Url;
 use http::chunked::Decoder;
-use response::{chunk_error, chunk_limits, framing, parse_head, Framing, Head, Parsed};
+use response::{chunk_error, chunk_limits, framing, parse_more, Framing, Head, Parsed};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -211,7 +211,8 @@ pub(crate) fn converse<L: Link>(link: &mut L, request: &Request, proxy: Option<&
     // Wait for the interim answer with a short deadline, never past the
     // overall one. Other 1xx answers are skipped on the way.
     link.set_deadline((Instant::now() + CONTINUE_WAIT).min(deadline));
-    let interim = read_interim(link, options);
+    let mut interim_count = 0;
+    let interim = read_interim(link, options, &mut interim_count);
     link.set_deadline(deadline);
     match interim {
         Ok(Interim::Continue(early)) | Ok(Interim::Timeout(early)) => {
@@ -221,7 +222,7 @@ pub(crate) fn converse<L: Link>(link: &mut L, request: &Request, proxy: Option<&
                 return (Err(error), Err(error), false);
             }
             let body_written = link.write_all(request.body_bytes()).map_err(|e| link.explain(e));
-            (body_written, receive_early(link, method, options, early), false)
+            (body_written, receive_early(link, method, options, early, interim_count), false)
         }
         Ok(Interim::Final(head, version, early)) => {
             // A final status instead of 100: it is the answer, and the body is not sent.
@@ -298,7 +299,7 @@ pub(crate) fn dial_via(url: &Url, proxy: Option<&Proxy>, options: &Options, dead
 fn tunnel(url: &Url, proxy: &Proxy, options: &Options, deadline: Instant) -> Result<TcpStream, Error> {
     let mut link = Within { stream: connect_to(proxy.host(), proxy.port(), deadline)?, deadline };
     link.write_all(&request::connect_bytes(url, proxy)).map_err(failure)?;
-    let (head, _, early) = read_head(&mut link, options)?;
+    let (head, _, early) = read_head(&mut link, options, 0)?;
     if !(200..300).contains(&head.status) {
         return Err(Error::Tunnel(head.status));
     }
@@ -351,7 +352,12 @@ fn connect_to(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, Err
             return Err(Error::Timeout);
         }
         match TcpStream::connect_timeout(&address, left) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => {
+                // The end of a handshake, a request after it and a WebSocket frame are small writes: none may wait for
+                // the server's delayed ACK (Nagle).
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
             Err(e) if e.kind() == io::ErrorKind::TimedOut => return Err(Error::Timeout),
             Err(e) => failed = e.kind(),
         }
@@ -370,8 +376,8 @@ pub struct Opened {
 /// that is an `UnexpectedEof` error), or when the server closes.
 pub struct Body {
     stream: Option<Conn>,
-    /// Bytes read with the head that belong to the body.
-    early: Vec<u8>,
+    /// Read the bytes that came with the head without moving the rest on every read.
+    early: io::Cursor<Vec<u8>>,
     /// Bytes still to come, when the length is known.
     left: Option<usize>,
     idle: Duration,
@@ -383,21 +389,16 @@ impl Read for Body {
         if room == 0 {
             return Ok(0);
         }
-        let n = if !self.early.is_empty() {
-            let n = room.min(self.early.len());
-            buf[..n].copy_from_slice(&self.early[..n]);
-            self.early.drain(..n);
-            n
-        } else {
+        let mut n = self.early.read(&mut buf[..room])?;
+        if n == 0 {
             let Some(stream) = self.stream.as_mut() else { return Ok(0) };
             // Each read waits at most `idle`, whatever is left of the first deadline.
             stream.set_deadline(Instant::now().checked_add(self.idle).ok_or(io::ErrorKind::InvalidInput)?);
-            let n = stream.read(&mut buf[..room])?;
+            n = stream.read(&mut buf[..room])?;
             if n == 0 && self.left.is_some() {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            n
-        };
+        }
         if let Some(left) = self.left.as_mut() {
             *left -= n;
         }
@@ -420,7 +421,7 @@ pub fn open_via(request: &Request, proxy: Option<&Proxy>, options: &Options) -> 
     let deadline = Instant::now().checked_add(options.timeout).ok_or(Error::BadRequest("the timeout is too long"))?;
     let mut conn = dial_via(request.url(), proxy, options, deadline)?;
     conn.write_all(&request.write_to(forwarding(request.url(), proxy))).map_err(|e| conn.explain(e))?;
-    let (head, _, early) = read_head(&mut conn, options)?;
+    let (head, _, early) = read_head(&mut conn, options, 0)?;
     let (stream, left) = match framing(request.method(), &head, options)? {
         Framing::None => (None, Some(0)),
         Framing::Length(n) => (Some(conn), Some(n)),
@@ -431,7 +432,7 @@ pub fn open_via(request: &Request, proxy: Option<&Proxy>, options: &Options) -> 
         Some(n) => early.into_iter().take(n).collect(),
         None => early,
     };
-    Ok(Opened { head, body: Body { stream, early, left, idle: options.timeout } })
+    Ok(Opened { head, body: Body { stream, early: io::Cursor::new(early), left, idle: options.timeout } })
 }
 
 /// Runs `look`, a lookup of a host's addresses, and waits for it only until
@@ -465,16 +466,26 @@ impl Within {
     }
 }
 
+/// What setting a timeout came to. macOS refuses it with `InvalidInput` on a connection that has
+/// ended both ways, as a reset leaves it. A read or a write there returns at once, and only it says
+/// what happened, so the refusal is left out. (`left` never gives the other invalid input, zero.)
+fn unless_ended(set: io::Result<()>) -> io::Result<()> {
+    match set {
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        other => other,
+    }
+}
+
 impl Read for Within {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.left()?))?;
+        unless_ended(self.stream.set_read_timeout(Some(self.left()?)))?;
         self.stream.read(buf)
     }
 }
 
 impl Write for Within {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(Some(self.left()?))?;
+        unless_ended(self.stream.set_write_timeout(Some(self.left()?)))?;
         self.stream.write(&buf[..buf.len().min(WRITE_SLICE)])
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -535,26 +546,30 @@ fn connect_failure(e: tls::stream::ConnectError) -> Error {
     }
 }
 
+fn read_into(stream: &mut (impl Read + Explain), chunk: &mut [u8]) -> Result<usize, Error> {
+    loop {
+        match stream.read(chunk) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {} // by a signal: try again
+            result => return result.map_err(|e| stream.explain(e)),
+        }
+    }
+}
+
 /// Reads more from `stream` onto `buf`; 0 means the other side closed.
 fn read_more(stream: &mut (impl Read + Explain), buf: &mut Vec<u8>) -> Result<usize, Error> {
     let mut chunk = [0u8; 8192];
-    let n = loop {
-        match stream.read(&mut chunk) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {} // by a signal: try again
-            result => break result.map_err(|e| stream.explain(e))?,
-        }
-    };
+    let n = read_into(stream, &mut chunk)?;
     buf.extend_from_slice(&chunk[..n]);
     Ok(n)
 }
 
 /// Reads the head of the final answer, skipping 1xx ones, and gives the
 /// head, the answer's HTTP version, and the bytes read after it.
-fn read_head(stream: &mut (impl Read + Explain), options: &Options) -> Result<(Head, (u8, u8), Vec<u8>), Error> {
+fn read_head(stream: &mut (impl Read + Explain), options: &Options, mut interim: usize) -> Result<(Head, (u8, u8), Vec<u8>), Error> {
     let mut buf = Vec::new();
-    let mut interim = 0;
+    let mut seen = 0;
     let (head, used) = loop {
-        match parse_head(&buf, options)? {
+        match parse_more(&buf, options, &mut seen)? {
             Parsed::Done(head, used) if head.status < 200 => {
                 interim += 1;
                 if interim > MAX_INTERIM {
@@ -601,17 +616,17 @@ enum Interim {
 /// caller's deadline bounds every read. When the wait runs out, the bytes
 /// read so far come back in `Interim::Timeout`: they may be the start of
 /// the answer, and dropping them would lose it.
-fn read_interim(stream: &mut (impl Read + Explain), options: &Options) -> Result<Interim, Error> {
+fn read_interim(stream: &mut (impl Read + Explain), options: &Options, skipped: &mut usize) -> Result<Interim, Error> {
     let mut buf = Vec::new();
-    let mut skipped = 0;
+    let mut seen = 0;
     loop {
-        match parse_head(&buf, options)? {
+        match parse_more(&buf, options, &mut seen)? {
             Parsed::Done(head, used) if head.status == 100 => {
                 return Ok(Interim::Continue(buf.split_off(used)));
             }
             Parsed::Done(head, used) if head.status < 200 => {
-                skipped += 1;
-                if skipped > MAX_INTERIM {
+                *skipped += 1;
+                if *skipped > MAX_INTERIM {
                     return Err(Error::TooLarge("interim answers"));
                 }
                 buf.drain(..used);
@@ -660,12 +675,12 @@ impl<R: Read> Read for Early<'_, R> {
 
 /// Reads the final answer, starting from `early` bytes read while waiting
 /// for `100 Continue`.
-fn receive_early(stream: &mut (impl Read + Explain), method: &str, options: &Options, early: Vec<u8>) -> Result<Answered, Error> {
+fn receive_early(stream: &mut (impl Read + Explain), method: &str, options: &Options, early: Vec<u8>, interim: usize) -> Result<Answered, Error> {
     if early.is_empty() {
-        receive_framed(stream, method, options)
+        receive_framed_after(stream, method, options, interim)
     } else {
         let mut chained = Early { early: io::Cursor::new(early), stream };
-        receive_framed(&mut chained, method, options)
+        receive_framed_after(&mut chained, method, options, interim)
     }
 }
 
@@ -683,7 +698,13 @@ pub fn receive(stream: &mut impl Read, method: &str, options: &Options) -> Resul
 /// a head without a body): the connection is then not reusable, because
 /// those bytes would stand in the socket and be taken as the next answer.
 fn receive_framed(stream: &mut (impl Read + Explain), method: &str, options: &Options) -> Result<Answered, Error> {
-    let (head, version, body) = read_head(stream, options)?;
+    receive_framed_after(stream, method, options, 0)
+}
+
+/// Like `receive_framed`, after `interim` answers were already skipped while
+/// waiting for `100 Continue`.
+fn receive_framed_after(stream: &mut (impl Read + Explain), method: &str, options: &Options, interim: usize) -> Result<Answered, Error> {
+    let (head, version, body) = read_head(stream, options, interim)?;
     receive_body_framed(stream, method, options, head, version, body)
 }
 
@@ -710,20 +731,22 @@ fn receive_body_framed(stream: &mut (impl Read + Explain), method: &str, options
         }
         Framing::Chunked => {
             let mut decoder = Decoder::new(chunk_limits(options));
-            let mut raw = body;
-            loop {
-                let used = decoder.feed(&raw).map_err(chunk_error)?;
-                if decoder.is_done() {
-                    surplus = used < raw.len();
-                    break;
-                }
-                raw.clear();
-                // A chunk that would pass `max_body` is refused at its size line, so the
-                // data kept never passes it. But we refuse only after the read that held
-                // that line, so up to one buffer (8 KiB) more than `max_body` can have been
-                // read from the socket. That is bounded, and fine: nothing keeps it.
-                if read_more(stream, &mut raw)? == 0 {
-                    return Err(Error::Malformed("the chunked body ended early"));
+            surplus = decoder.feed(&body).map_err(chunk_error)? < body.len();
+            if !decoder.is_done() {
+                drop(body);
+                // A chunk past max_body is refused at its size line. At most one read (8 KiB)
+                // can follow that line in the buffer. Only the decoder keeps any body bytes.
+                let mut chunk = [0u8; 8192];
+                loop {
+                    let n = read_into(stream, &mut chunk)?;
+                    if n == 0 {
+                        return Err(Error::Malformed("the chunked body ended early"));
+                    }
+                    let used = decoder.feed(&chunk[..n]).map_err(chunk_error)?;
+                    if decoder.is_done() {
+                        surplus = used < n;
+                        break;
+                    }
                 }
             }
             body = decoder.into_body();

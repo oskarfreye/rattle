@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// A number to a power, or `None` if it is too large.
+///
+/// The contract in words: if `base` to the power `exp` is below 2^64, the answer is that number, and otherwise `None`.
+#[total]
+pub fn checked_power(base: u64, exp: u32) -> Option<u64>
+    ensures fits { base ^ exp < 2 ^ 64 → result ≡ Some (base ^ exp) }
+    ensures too_large { 2 ^ 64 ≤ base ^ exp → result ≡ None }
+{
+    let mut power: u64 = 1;
+    for _ in 0..exp {
+        power = power.checked_mul(base)?;
+    }
+    Some(power)
+}

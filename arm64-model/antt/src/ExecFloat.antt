@@ -1,0 +1,12 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The floating-point, vector and atomic half of A64/Exec.lean (docs/ANTT.md says who writes it). `exec` is `none` for a form that is not
+-- in this module; today that is every form. Write the cases here, with the same shape as `Exec.exec`.
+from Prim.Native.Nat use ℕ
+from std.Option use Option, none
+from a64.Insn use Instr
+from a64.State use State
+
+abbrev pub execFloat : State → Instr → Option State
+execFloat s i = none

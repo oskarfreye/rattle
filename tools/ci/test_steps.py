@@ -1,11 +1,15 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 """steps.py and check.py: the first stage is written once, and the jobs of ci.yml run exactly its groups."""
+import os
 import re
 import subprocess
 import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -73,6 +77,46 @@ class Steps(unittest.TestCase):
         failed, skipped, _ = C.report([step], runner=lambda s: (0, "", 0), say=lambda *_: None, strict=True)
         self.assertEqual((failed, skipped), ([step], []))
 
+    def test_a_step_for_gnu_tools_names_the_ones_that_another_system_lacks(self):
+        def says(command, **_):
+            return subprocess.CompletedProcess(command, 0, b"find (GNU findutils) 4.10.0" if command[0] == "/bin/find" else b"2.3-Apple")
+        with mock.patch.object(S.shutil, "which", lambda tool: None if tool == "none" else "/bin/" + tool), \
+             mock.patch.object(S.subprocess, "run", says):
+            with mock.patch.object(S.sys, "platform", "darwin"):
+                self.assertIsNone(S.not_gnu("find"))
+                self.assertIn("GNU's sort, none ", S.not_gnu("find", "sort", "none"))
+            with mock.patch.object(S.sys, "platform", "linux"):
+                self.assertIsNone(S.not_gnu("find", "sort", "none"))  # CI runs the step, it never skips it
+
+    def test_release_sh_needs_gnu_seq_for_one_round(self):
+        # With ROUNDS=1 the comparison loop needs seq 2 1 to print nothing. The Mac's seq counts down.
+        def missing(seq, status=0):
+            def which(tool):
+                return None if tool == "seq" and seq is None else "/bin/" + tool
+
+            def version(command, **_):
+                if command[0] == "/bin/seq":
+                    return subprocess.CompletedProcess(command, status, seq)
+                return subprocess.CompletedProcess(command, 0, b"GNU")
+
+            with mock.patch.object(S.sys, "platform", "darwin"), mock.patch.object(S.shutil, "which", which), \
+                 mock.patch.object(S.subprocess, "run", version):
+                return next(step for step in S.script_steps() if step.id == "tests-release-sh").missing
+
+        reason = "needs GNU's seq (coreutils and findutils) first in PATH"
+        self.assertEqual(missing(b""), reason)
+        self.assertEqual(missing(None), reason)
+        self.assertEqual(missing(b"seq (GNU coreutils) 9.5", 1), reason)
+        self.assertIsNone(missing(b"seq (GNU coreutils) 9.5"))
+
+    def test_a_seq_that_cannot_start_is_reported_as_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            seq = Path(folder, "seq")
+            seq.write_text("not an executable format\n")
+            seq.chmod(0o755)
+            with mock.patch.dict(os.environ, PATH=folder), mock.patch.object(S.sys, "platform", "darwin"):
+                self.assertEqual(S.not_gnu("seq"), "needs GNU's seq (coreutils and findutils) first in PATH")
+
     def test_a_failing_step_is_reported_with_the_command_that_shows_it(self):
         step = S.Step("naming", "repo", "names", ["x"])
         said = []
@@ -93,6 +137,47 @@ class Steps(unittest.TestCase):
         self.assertIn("more characters", md)
         self.assertIn("earlier lines left out", md)
         self.assertNotIn("line 0\n", md)
+
+    def test_steps_that_build_nothing_run_side_by_side_and_are_reported_in_order(self):
+        started, said = threading.Event(), []
+
+        def runner(step):
+            if step.id == "b":
+                started.set()
+                return 1, "boom\n", 0.1
+            return (0, "", 0.1) if started.wait(60) else (1, "b never started", 60)
+        with mock.patch.object(C.os, "cpu_count", return_value=2):
+            failed, _, results = C.report([S.Step(i, "repo", i, ["x"]) for i in "ab"], runner=runner, say=said.append)
+        self.assertEqual([(s.id, state) for s, state, _, _ in results], [("a", "ok"), ("b", "failed")])
+        self.assertEqual([s.id for s in failed], ["b"])
+        self.assertTrue(said[0].startswith("ok") and said[1].startswith("FAILED"), said)
+
+    def test_the_slowest_steps_start_first_and_the_report_keeps_the_order_of_the_list(self):
+        started, ids = [], ["a", "tests-ci", "b", "tests-cargo-rattle"]
+        with mock.patch.object(C.os, "cpu_count", return_value=1):
+            _, _, results = C.report([S.Step(i, "scripts", i, ["x"]) for i in ids],
+                                     runner=lambda s: (started.append(s.id), (0, "", 0.1))[1], say=lambda *_: None)
+        self.assertEqual(started, ["tests-cargo-rattle", "tests-ci", "a", "b"])
+        self.assertEqual([s.id for s, _, _, _ in results], ids)
+
+    def test_every_step_named_as_slowest_is_a_step_of_the_scripts(self):
+        names = {s.id for s in S.script_steps()}
+        self.assertEqual([i for i in S.SLOWEST if i not in names], [])
+
+    def test_a_step_that_builds_starts_after_the_steps_before_it(self):
+        started, early = {i: threading.Event() for i in ("a", "fmt", "clippy")}, []
+        following = {"a": "fmt", "fmt": "clippy"}
+
+        def runner(step):
+            started[step.id].set()
+            if step.id in following and started[following[step.id]].wait(0.5):
+                early.append(following[step.id])
+            return 0, "", 0.1
+        with mock.patch.object(C.os, "cpu_count", return_value=3):
+            C.report([S.Step("a", "repo", "a", ["x"]), S.Step("fmt", "rust", "fmt", ["x"]), S.Step("clippy", "rust", "clippy", ["x"])],
+                     runner=runner, say=lambda *_: None)
+        self.assertEqual(early, [])
+        self.assertTrue(all(e.is_set() for e in started.values()))
 
     def test_a_green_run_has_no_failure_section(self):
         _, _, results = C.report([S.Step("a", "repo", "a", ["x"])], runner=lambda s: (0, "", 0.1), say=lambda *_: None)

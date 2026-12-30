@@ -1,0 +1,213 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The 11 steps of `main` (programs/main42), for any base address b and any word at index 3 (that word is never run) from any state, as a chain of flat states: `E k s` is the state after k steps,
+-- written over the fields of the state `s` that the run began in, and `step (E k s) ≡ some (E (k+1) s)` is checked by the kernel
+-- from the model's own rules. `E k s` is not the model's idea of what should happen: each link is a theorem.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌, ap, sym, ◌∙◌
+from a64.Word use Word, msb, shl, wadd, wnot, wrap, wsub
+from a64.State use Flags, State, readMem, writeMem
+from a64.Decode use decode
+from a64.Exec use addFlags, condHolds, pairOffset
+from a64.Proof use stepAt
+from a64.Step use step, stepDecoded, stepInstr, aligned-ok
+
+abbrev pub upd : (ℕ → Word) → ℕ → Word → ℕ → Word
+upd R r w i = cond (eqb i r) w (R i)
+
+abbrev pub PC1 : ℕ → Word
+PC1 b = wadd b 4
+
+abbrev pub PC2 : ℕ → Word
+PC2 b = wadd (wadd b 4) 4
+
+abbrev pub PC3 : ℕ → Word
+PC3 b = wadd (wadd (wadd b 4) 4) 8
+
+abbrev pub PC4 : ℕ → Word
+PC4 b = wadd (wadd (wadd (wadd b 4) 4) 8) 4
+
+abbrev pub PC5 : ℕ → Word
+PC5 b = wadd (wadd (wadd (wadd (wadd b 4) 4) 8) 4) 4
+
+abbrev pub PC6 : ℕ → Word
+PC6 b = wadd (wadd (wadd (wadd (wadd (wadd b 4) 4) 8) 4) 4) 4
+
+abbrev pub PC7 : ℕ → Word
+PC7 b = wadd (wadd (wadd (wadd (wadd (wadd (wadd b 4) 4) 8) 4) 4) 4) 4
+
+abbrev pub PC8 : ℕ → Word
+PC8 b = wadd (wadd (wadd (wadd (wadd (wadd (wadd (wadd b 4) 4) 8) 4) 4) 4) 4) 4
+
+abbrev pub PC9 : ℕ → Word
+PC9 b = wadd (wadd (wadd (wadd (wadd (wadd (wadd (wadd (wadd b 4) 4) 8) 4) 4) 4) 4) 4) 4
+
+abbrev pub PC10 : ℕ → Word
+PC10 b = wadd (wadd (wadd (wadd (wadd (wadd (wadd (wadd (wadd (wadd b 4) 4) 8) 4) 4) 4) 4) 4) 4) 4
+
+-- x9 after `sub x9, sp, #0xb0`.
+abbrev pub low : State → Word
+low s = wsub s.sp 176
+
+abbrev pub cmpFlags : State → Flags
+cmpFlags s = addFlags (low s) (wnot (shl (s.regs 28) 0)) 1
+
+-- The place where `stp x29, x30, [sp, #-16]!` stores.
+abbrev pub A : State → Word
+A s = wadd s.sp (pairOffset 126)
+
+-- The memory after the two stores.
+abbrev pub M2 : State → State
+M2 s = writeMem (writeMem s (A s) (s.regs 29)) (wadd (A s) 8) (s.regs 30)
+
+abbrev pub E0 : ℕ → State → State
+E0 b s = record s { pc = b }
+
+abbrev pub E1 : ℕ → State → State
+E1 b s = record s { regs = upd s.regs 9 (low s); pc = PC1 b }
+
+abbrev pub E2 : ℕ → State → State
+E2 b s = record s { regs = upd s.regs 9 (low s); pc = PC2 b; flags = cmpFlags s }
+
+abbrev pub E3 : ℕ → State → State
+E3 b s = record s { regs = upd s.regs 9 (low s); pc = PC3 b; flags = cmpFlags s }
+
+abbrev pub E4 : ℕ → State → State
+E4 b s = record s { regs = upd s.regs 9 (low s); pc = PC4 b; flags = cmpFlags s; sp = A s; mem = (M2 s).mem }
+
+abbrev pub E5 : ℕ → State → State
+E5 b s = record s { regs = upd (upd s.regs 9 (low s)) 29 (wadd (A s) 0); pc = PC5 b; flags = cmpFlags s; sp = A s; mem = (M2 s).mem }
+
+abbrev pub E6 : ℕ → State → State
+E6 b s = record s { regs = upd (upd s.regs 9 (low s)) 29 (wadd (A s) 0); pc = PC6 b; flags = cmpFlags s; sp = wsub (A s) 160; mem = (M2 s).mem }
+
+abbrev pub E7 : ℕ → State → State
+E7 b s = record s { regs = upd (upd (upd s.regs 9 (low s)) 29 (wadd (A s) 0)) 9 42; pc = PC7 b; flags = cmpFlags s; sp = wsub (A s) 160; mem = (M2 s).mem }
+
+abbrev pub R8 : State → ℕ → Word
+R8 s = upd (upd (upd (upd s.regs 9 (low s)) 29 (wadd (A s) 0)) 9 42) 0 42
+
+abbrev pub E8 : ℕ → State → State
+E8 b s = record s { regs = R8 s; pc = PC8 b; flags = cmpFlags s; sp = wsub (A s) 160; mem = (M2 s).mem }
+
+-- The stack pointer is put back from x29.
+abbrev pub B : State → Word
+B s = wadd (wadd (A s) 0) 0
+
+abbrev pub E9 : ℕ → State → State
+E9 b s = record s { regs = R8 s; pc = PC9 b; flags = cmpFlags s; sp = B s; mem = (M2 s).mem }
+
+-- What `ldp x29, x30, [sp], #16` reads.
+abbrev pub L1 : ℕ → State → Word
+L1 b s = readMem (E9 b s) (B s)
+
+abbrev pub L2 : ℕ → State → Word
+L2 b s = readMem (E9 b s) (wadd (B s) 8)
+
+abbrev pub E10 : ℕ → State → State
+E10 b s = record s { regs = upd (upd (R8 s) 29 (L1 b s)) 30 (L2 b s); pc = PC10 b; flags = cmpFlags s; sp = wadd (B s) (pairOffset 2); mem = (M2 s).mem }
+
+abbrev pub E11 : ℕ → State → State
+E11 b s = record s { regs = upd (upd (R8 s) 29 (L1 b s)) 30 (L2 b s); pc = L2 b s; flags = cmpFlags s; sp = wadd (B s) (pairOffset 2); mem = (M2 s).mem }
+
+-- The program counter of each state, as a number: b plus the offset, as long as the 12 words lie below 2^64.
+pub pc1 : (b : ℕ) → b + 48 < 18446744073709551616 → PC1 b ≡ b + 4
+pc1 b h = omega
+
+pub pc2 : (b : ℕ) → b + 48 < 18446744073709551616 → PC2 b ≡ b + 8
+pc2 b h = omega
+
+pub pc3 : (b : ℕ) → b + 48 < 18446744073709551616 → PC3 b ≡ b + 16
+pc3 b h = omega
+
+pub pc4 : (b : ℕ) → b + 48 < 18446744073709551616 → PC4 b ≡ b + 20
+pc4 b h = omega
+
+pub pc5 : (b : ℕ) → b + 48 < 18446744073709551616 → PC5 b ≡ b + 24
+pc5 b h = omega
+
+pub pc6 : (b : ℕ) → b + 48 < 18446744073709551616 → PC6 b ≡ b + 28
+pc6 b h = omega
+
+pub pc7 : (b : ℕ) → b + 48 < 18446744073709551616 → PC7 b ≡ b + 32
+pc7 b h = omega
+
+pub pc8 : (b : ℕ) → b + 48 < 18446744073709551616 → PC8 b ≡ b + 36
+pc8 b h = omega
+
+pub pc9 : (b : ℕ) → b + 48 < 18446744073709551616 → PC9 b ≡ b + 40
+pc9 b h = omega
+
+pub pc10 : (b : ℕ) → b + 48 < 18446744073709551616 → PC10 b ≡ b + 44
+pc10 b h = omega
+
+pub msb-false : (x : ℕ) → x < 9223372036854775808 → msb x ≡ false
+msb-false x h = rw div0 refl
+  where
+    div0 : x / 9223372036854775808 ≡ 0
+    div0 = omega
+
+pub msb-true : (x : ℕ) → 9223372036854775808 ≤ x → x < 18446744073709551616 → msb x ≡ true
+msb-true x h h' = rw div1 refl
+  where
+    div1 : x / 9223372036854775808 ≡ 1
+    div1 = omega
+
+-- `cmp x9, x28` with x9 = sp - 0xb0 leaves "greater or equal" (signed) when the limit is at least 0xb0 below sp and sp is a user address.
+pub bge : (s : State) → s.regs 28 + 176 ≤ s.sp → s.sp < 9223372036854775808 → condHolds (cmpFlags s) 10 ≡ true
+bge s h1 h2 = rw (mx, my, mr) refl
+  where
+    mx : msb (low s) ≡ false
+    mx = msb-false _ omega
+    my : msb (wnot (shl (s.regs 28) 0)) ≡ true
+    my = msb-true _ omega omega
+    mr : msb (wrap (low s + wnot (shl (s.regs 28) 0) + 1)) ≡ false
+    mr = msb-false _ omega
+
+pub step1 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.code (b + 0) ≡ some 0xd102c3e9 → step (E0 b s) ≡ some (E1 b s)
+unfolding decode
+step1 b s hb h = stepAt (E0 b s) (b + 0) 0xd102c3e9 omega h refl ∙ refl
+
+pub step2 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.code (b + 4) ≡ some 0xeb1c013f → step (E1 b s) ≡ some (E2 b s)
+unfolding decode
+step2 b s hb h = stepAt (E1 b s) (b + 4) 0xeb1c013f (pc1 b hb) h refl ∙ refl
+
+pub step3 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.regs 28 + 176 ≤ s.sp → s.sp < 9223372036854775808 → s.code (b + 8) ≡ some 0x5400004a → step (E2 b s) ≡ some (E3 b s)
+unfolding decode
+step3 b s hb h1 h2 h = stepAt (E2 b s) (b + 8) 0x5400004a (pc2 b hb) h refl ∙ rw (bge s h1 h2) refl
+
+pub step4 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.sp % 16 ≡ 0 → s.code (b + 16) ≡ some 0xa9bf7bfd → step (E3 b s) ≡ some (E4 b s)
+unfolding decode
+step4 b s hb al h = stepAt (E3 b s) (b + 16) 0xa9bf7bfd (pc3 b hb) h (aligned-ok (E3 b s) al) ∙ refl
+
+pub step5 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.code (b + 20) ≡ some 0x910003fd → step (E4 b s) ≡ some (E5 b s)
+unfolding decode
+step5 b s hb h = stepAt (E4 b s) (b + 20) 0x910003fd (pc4 b hb) h refl ∙ refl
+
+pub step6 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.code (b + 24) ≡ some 0xd10283ff → step (E5 b s) ≡ some (E6 b s)
+unfolding decode
+step6 b s hb h = stepAt (E5 b s) (b + 24) 0xd10283ff (pc5 b hb) h refl ∙ refl
+
+pub step7 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.code (b + 28) ≡ some 0xd2800549 → step (E6 b s) ≡ some (E7 b s)
+unfolding decode
+step7 b s hb h = stepAt (E6 b s) (b + 28) 0xd2800549 (pc6 b hb) h refl ∙ refl
+
+pub step8 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.code (b + 32) ≡ some 0xaa0903e0 → step (E7 b s) ≡ some (E8 b s)
+unfolding decode
+step8 b s hb h = stepAt (E7 b s) (b + 32) 0xaa0903e0 (pc7 b hb) h refl ∙ refl
+
+pub step9 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.code (b + 36) ≡ some 0x910003bf → step (E8 b s) ≡ some (E9 b s)
+unfolding decode
+step9 b s hb h = stepAt (E8 b s) (b + 36) 0x910003bf (pc8 b hb) h refl ∙ refl
+
+pub step10 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.sp % 16 ≡ 0 → s.sp < 9223372036854775808 → 176 ≤ s.sp → s.code (b + 40) ≡ some 0xa8c17bfd → step (E9 b s) ≡ some (E10 b s)
+unfolding decode
+step10 b s hb al h1 h2 h = stepAt (E9 b s) (b + 40) 0xa8c17bfd (pc9 b hb) h (aligned-ok (E9 b s) omega) ∙ refl
+
+pub step11 : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.code (b + 44) ≡ some 0xd65f03c0 → step (E10 b s) ≡ some (E11 b s)
+unfolding decode
+step11 b s hb h = stepAt (E10 b s) (b + 44) 0xd65f03c0 (pc10 b hb) h refl ∙ refl

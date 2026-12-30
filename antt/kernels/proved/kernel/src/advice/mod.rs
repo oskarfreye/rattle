@@ -168,6 +168,13 @@ pub fn successor(n: u8) -> u8 {
 /// Counts work. True if a trial is cut short: evaluation then stops where it stands, and nothing is remembered as final.
 #[inline(always)]
 pub fn tick(a: &mut Advice, work: u64) -> bool {
+    native::walked(a, work);
+    spend(a, work)
+}
+
+/// `tick`, for advice itself, none of whose work is a walk.
+#[inline(always)]
+pub(crate) fn spend(a: &mut Advice, work: u64) -> bool {
     a.spent = a.spent.wrapping_add(work);
     if a.spent > a.most {
         stop(Stop::Limit(2))
@@ -177,7 +184,7 @@ pub fn tick(a: &mut Advice, work: u64) -> bool {
 
 /// Counts the work of closing a text over very many variables.
 pub fn wide_closure(a: &mut Advice, t: T) {
-    tick(
+    spend(
         a,
         if store::listed(t) == 0 {
             loose(t)

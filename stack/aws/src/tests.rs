@@ -219,3 +219,14 @@ fn an_error_of_a_service_keeps_its_name_and_not_its_message() {
     handle.join().unwrap();
     assert_eq!(failed, Error::Service { status: 403, code: "AccessDeniedException".into() });
 }
+
+/// 100,000 names, the last one there already: found without comparing every name with every other one.
+#[test]
+fn a_name_twice_among_many_attributes_is_found_quickly() {
+    let mut item: dynamodb::Item = (0..100_000).map(|i| (format!("a{i:06}"), dynamodb::Attribute::Bool(true))).collect();
+    item.push(("a099999".into(), dynamodb::Attribute::Bool(true)));
+    let start = std::time::Instant::now();
+    let refused = dynamodb::put(&aws().loopback(9), "notes", &item, &DATE);
+    assert!(matches!(refused, Err(Error::BadInput(_))), "{refused:?}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
+}

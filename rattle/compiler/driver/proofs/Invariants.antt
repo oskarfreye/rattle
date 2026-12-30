@@ -61,7 +61,8 @@ pub from Rattle.driver.crate.invariants.Macros {𝓁} use
 pub from Rattle.driver.crate.invariants.Modules {𝓁} use
     modules-impl-Session-load, modules-impl-Session-set_modules, modules-impl-Session-set_source
 pub from Rattle.driver.crate.invariants.Modules.Paths {𝓁} use
-    modules-paths-children_of, modules-paths-named_by, modules-paths-within
+    modules-paths-children_of, modules-paths-named_by, modules-paths-within,
+    modules-paths-within_either
 pub from Rattle.driver.crate.invariants.Modules.RsFiles {𝓁} use modules-rs_files-find_attributes
 pub from Rattle.driver.crate.invariants.Outputs {𝓁} use
     outputs-at_field, outputs-built_in_ids, outputs-fail_on, outputs-headers_among, outputs-lay_out

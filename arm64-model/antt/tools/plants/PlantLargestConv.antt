@@ -1,0 +1,24 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- PLANTED CASE, must be refused: the calling convention (Convention.antt) claimed for the bytes of `largest` (LargestCode.antt). Those bytes write x20 over the
+-- slot where x29 was saved, so x29 is not back. `tools/planted.py` copies this file into a copy of `src/` and expects `antt` to reject it.
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌
+from std.Option use some
+from a64.State use State
+from a64.Proof use runN
+from a64.LargestTheorem use Start, Frame, largestMax
+from a64.Convention use Convention
+
+pub conv : (b : ℕ) (s : State) → Start b s → (r : State) × (runN 18 s ≡ some r) × Convention s r
+conv b s st = (r, p, record { returns = f.returns; stack = f.stack; kept = λ i l u. omega })
+  where
+    q : (r : State) × (runN 18 s ≡ some r) × Frame s r
+    q = largestMax b s st
+    r : State
+    r = q.0
+    p : runN 18 s ≡ some r
+    p = q.1
+    f : Frame s r
+    f = q.2

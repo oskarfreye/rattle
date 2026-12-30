@@ -1,0 +1,11 @@
+{
+  "name": "uuid",
+  "version": "0.1.0",
+  "crates": {
+    "uuid": {"path": ".", "deps": ["std", "crypto"]}
+  },
+  "packages": {
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"}
+  }
+}

@@ -1,0 +1,17 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Rows recorded under an EMULATOR (qemu-user 8, aarch64), not on a chip, with test/hardware/record.c: the inputs are in the comment above each row. They are
+-- not in cases.tsv, whose first seven columns have a digest that record.sh checks. Each row is here because a rule of the model needs it that the
+-- 35 rows of a chip do not exercise.
+from std.Path use refl, ◌≡◌
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from a64.Decode use decode
+from a64.Replay use check
+
+-- subs x27, x26, x4  with x26 = x4 = 0x1234 and C clear: the carry-in of a subtraction (1) is what sets C here; the model said C clear without it.
+-- recorded: nzcv=6 (Z and C), x27 = 0
+case-emulator-00000 : check 0xeb04035b [ (4 , 0x1234), (26 , 0x1234), (27 , 0x8e96d33a16396224) ] 0x300000001080 0x200000000800 0 [] [ (4 , 0x1234), (26 , 0x1234), (27 , 0x0) ] 0x300000001080 0x200000000804 6 [] ≡ true
+unfolding decode
+case-emulator-00000 = refl

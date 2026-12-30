@@ -8,7 +8,11 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 ROOT = sys.argv[2].rstrip("/") + "/"
+refuse_links(ROOT)
 R = ROOT + "z/"
 meta = json.load(open(ROOT + "z-meta.json"))
 H = sys.argv[1].rstrip("/") + "/old/"

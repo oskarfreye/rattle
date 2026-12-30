@@ -268,3 +268,47 @@ fn a_scheduler_hands_each_due_task_to_the_queue_once() {
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert!(system_clock() > at(2026, 1, 1, 0, 0, 0));
 }
+
+#[test]
+fn a_clock_set_back_by_hours_is_followed_and_a_smaller_step_repeats_nothing() {
+    let runs = |scheduler: &mut Scheduler, t: i64| scheduler.due(t).len();
+    // The clock says 2038 until it is corrected.
+    let (wrong, right) = (at(2038, 1, 1, 3, 0, 0), at(2024, 1, 1, 0, 0, 0));
+    let mut scheduler = Scheduler::new(utc());
+    scheduler.add(Cron::parse("0 3 * * *").unwrap(), wrong - 60, || Job::new("nightly", |_| Ok(())));
+    assert_eq!(runs(&mut scheduler, wrong), 1);
+    assert_eq!(runs(&mut scheduler, right), 0);
+    assert_eq!(scheduler.next(), Some(at(2024, 1, 1, 3, 0, 0)));
+    assert_eq!(runs(&mut scheduler, at(2024, 1, 1, 3, 0, 0)), 1);
+    // Back by three hours or less: the night's run is not made twice.
+    assert_eq!(runs(&mut scheduler, at(2024, 1, 1, 2, 59, 0)), 0);
+    assert_eq!(runs(&mut scheduler, at(2024, 1, 1, 0, 0, 0)), 0);
+    assert_eq!(runs(&mut scheduler, at(2024, 1, 1, 3, 1, 0)), 0);
+    assert_eq!(scheduler.next(), Some(at(2024, 1, 2, 3, 0, 0)));
+    // One second more than three hours is followed.
+    assert_eq!(runs(&mut scheduler, at(2024, 1, 1, 0, 1, 0) - 1), 0);
+    assert_eq!(scheduler.next(), Some(at(2024, 1, 1, 3, 0, 0)));
+    // And a second correction is followed as the first was.
+    assert_eq!(runs(&mut scheduler, at(2023, 6, 1, 0, 0, 0)), 0);
+    assert_eq!(scheduler.next(), Some(at(2023, 6, 1, 3, 0, 0)));
+    // What counts is the latest time seen, not only the one of a correction.
+    assert_eq!(runs(&mut scheduler, at(2023, 6, 1, 12, 0, 0)), 1);
+    assert_eq!(runs(&mut scheduler, at(2023, 6, 1, 2, 0, 0)), 0);
+    assert_eq!(scheduler.next(), Some(at(2023, 6, 1, 3, 0, 0)));
+}
+
+#[test]
+fn a_task_added_on_either_side_of_a_correction_runs_at_its_time() {
+    let mut scheduler = Scheduler::new(utc());
+    let task = || Job::new("minute", |_| Ok(()));
+    // Added while the clock was wrong, and the thread first looks when it's right.
+    scheduler.add(Cron::parse("0 3 * * *").unwrap(), at(2038, 1, 1, 3, 0, 0), task);
+    assert_eq!(scheduler.due(at(2024, 1, 1, 0, 0, 0)).len(), 0);
+    assert_eq!(scheduler.next(), Some(at(2024, 1, 1, 3, 0, 0)));
+    // Added once it's right, and due when the thread first sees the correction.
+    let mut scheduler = Scheduler::new(utc());
+    assert_eq!(scheduler.due(at(2038, 1, 1, 0, 0, 0)).len(), 0);
+    scheduler.add(Cron::parse("* * * * *").unwrap(), at(2024, 1, 1, 0, 0, 0) + 30, task);
+    assert_eq!(scheduler.due(at(2024, 1, 1, 0, 1, 0)).len(), 1);
+    assert_eq!(scheduler.next(), Some(at(2024, 1, 1, 0, 2, 0)));
+}

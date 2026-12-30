@@ -1,0 +1,10 @@
+{
+  "name": "gpu",
+  "version": "0.1.0",
+  "crates": {
+    "gpu": {"path": ".", "deps": ["std", "gpu_core"]}
+  },
+  "packages": {
+    "gpu_core": {"version": "0.1.0", "path": "../gpu-core"}
+  }
+}

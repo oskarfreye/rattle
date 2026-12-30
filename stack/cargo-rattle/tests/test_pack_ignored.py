@@ -70,7 +70,8 @@ class Ignored(Base):
 
     def test_a_folder_that_git_does_not_trust_is_said_and_the_archive_is_still_made(self):
         refused = subprocess.CompletedProcess([], 128, b"", b"fatal: detected dubious ownership in repository at 'x'\n")
-        with mock.patch.object(cargo_rattle.subprocess, "run", return_value=refused):
+        with mock.patch.object(cargo_rattle, "find_program", return_value="git"), \
+                mock.patch.object(cargo_rattle.subprocess, "run", return_value=refused):
             err, names = self.pack()
         self.assertIn("note: Git does not trust the owner of this folder", err)
         self.assertIn("parser-0.1.0/Rattle.json", names)

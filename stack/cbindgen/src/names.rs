@@ -3,10 +3,12 @@
 
 //! A crate's modules, and what a path in one of them names.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::parse::{self, Export, Item, Kind, Use};
+use crate::value::Known;
 
 /// The most modules one crate may have.
 const MAX_MODULES: usize = 2000;
@@ -41,6 +43,8 @@ pub struct Crate {
     /// Each item and the module that it is in.
     pub items: Vec<(Item, usize)>,
     pub exports: Vec<(Export, usize)>,
+    /// What is known of each constant's value, by its index in `items`.
+    pub constants: RefCell<BTreeMap<usize, Known>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,7 +95,7 @@ pub fn read_crate(root: &Path, read: &dyn Fn(&Path) -> Result<Option<String>, St
         }
         Ok(text)
     };
-    let mut all = Crate { modules: Vec::new(), items: Vec::new(), exports: Vec::new() };
+    let mut all = Crate { modules: Vec::new(), items: Vec::new(), exports: Vec::new(), constants: RefCell::default() };
     let parsed = |file: &Path, text: &str| parse::read(text).map_err(|error| format!("{}: {error}", file.display()));
     let text = read(root)?.ok_or_else(|| format!("{}: no such file", root.display()))?;
     let folder = root.parent().unwrap_or(Path::new("")).to_path_buf();

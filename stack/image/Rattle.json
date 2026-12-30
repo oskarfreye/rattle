@@ -1,0 +1,10 @@
+{
+  "name": "image",
+  "version": "0.1.0",
+  "crates": {
+    "image": {"path": ".", "deps": ["std", "compress"]}
+  },
+  "packages": {
+    "compress": {"version": "0.2.0", "path": "../compress"}
+  }
+}

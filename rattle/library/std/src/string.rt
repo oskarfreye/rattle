@@ -247,6 +247,9 @@ impl String {
         panics_only_if { len < length self.old × ¬ (specs.str.IsBoundary self.old len) }
     {
         if len < self.len() {
+            if !self.as_str().is_char_boundary(len) {
+                core::panicking::abort("assertion failed: self.is_char_boundary(new_len)");
+            }
             self.as_str().split_at(len);
             self.bytes.truncate(len);
         }
@@ -258,6 +261,9 @@ impl String {
         ensures rest { result ≡ drop position self.old }
         panics_only_if { ¬ (specs.str.IsBoundary self.old position) }
     {
+        if !self.as_str().is_char_boundary(position) {
+            core::panicking::abort("assertion failed: self.is_char_boundary(at)");
+        }
         let rest = String::from(self.as_str().split_at(position).1);
         self.bytes.truncate(position);
         rest
@@ -267,6 +273,9 @@ impl String {
         ensures { self.new ≡ (take position self.old ++ text.now) ++ drop position self.old }
         panics_only_if { ¬ (specs.str.IsBoundary self.old position) }
     {
+        if !self.as_str().is_char_boundary(position) {
+            core::panicking::abort("assertion failed: self.is_char_boundary(idx)");
+        }
         self.as_str().split_at(position);
         self.replace_between(position, position, text);
     }
@@ -474,6 +483,7 @@ impl AddAssign<&str> for String {
 }
 
 impl Extend<char> for String {
+    ghost extend_gives = { specs.text.KeepsText };
     ghost extend_one_gives = { λ before item after. after ≡ before ++ specs.utf8.encode item };
 
     #[partial]
@@ -495,6 +505,7 @@ impl Extend<char> for String {
 }
 
 impl<'a> Extend<&'a char> for String {
+    ghost extend_gives = { specs.text.KeepsText };
     ghost extend_one_gives = { λ before item after. after ≡ before ++ specs.utf8.encode item.now };
 
     #[partial]
@@ -516,6 +527,7 @@ impl<'a> Extend<&'a char> for String {
 }
 
 impl<'a> Extend<&'a str> for String {
+    ghost extend_gives = { specs.text.KeepsText };
     ghost extend_one_gives = { λ before item after. after ≡ before ++ item.now };
 
     #[partial]
@@ -537,6 +549,7 @@ impl<'a> Extend<&'a str> for String {
 }
 
 impl Extend<String> for String {
+    ghost extend_gives = { specs.text.KeepsText };
     ghost extend_one_gives = { λ before item after. after ≡ before ++ item };
 
     #[partial]

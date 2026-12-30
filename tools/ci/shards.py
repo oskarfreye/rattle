@@ -74,7 +74,7 @@ def pieces_of(unit, timings):
 
 
 def queue_only(timings):
-    """The test programs too long for a pull request's shards; the landing gate in the merge queue runs them.
+    """The test programs too long for a pull request's shards; the night runs them (antt_long.py).
     A program that can be cut into pieces is not among them: each piece is short."""
     return {u for u, sec in timings.get("units", {}).items() if sec > HEAVY_SECONDS and pieces_of(u, timings) == 1}
 

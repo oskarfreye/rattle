@@ -24,6 +24,18 @@ mod tests {
     }
 
     #[test]
+    fn concatenating_many_inputs_takes_time_in_proportion() {
+        let mut b = Builder::new("many", "main");
+        let x = b.param(f32_ty(&[1]));
+        let out = b.concatenate(vec![x; 100_000], 0);
+        let module = b.build(out).unwrap();
+        let started = std::time::Instant::now();
+        let y = eval_module(&module, &[TensorValue::f32(vec![1], vec![2.0]).unwrap()]).unwrap();
+        assert_eq!(y.as_floats().unwrap(), &vec![2.0; 100_000][..]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    #[test]
     fn emits_and_evaluates_matmul() {
         let mut b = Builder::new("matmul_mod", "main");
         let a = b.param(f32_ty(&[2, 3]));
@@ -425,5 +437,36 @@ module @matmul_mod {
         let m_empty = b_empty.build(e).unwrap();
         let mlir_empty = emit_module(&m_empty).unwrap();
         assert!(mlir_empty.contains("stablehlo.constant dense<> : tensor<2x0xf32>"));
+    }
+
+    #[test]
+    fn a_sum_over_an_axis_of_no_elements_is_the_initial_value() {
+        for elem in [ElemType::F32, ElemType::I64] {
+            let empty = |shape: Vec<usize>| match elem {
+                ElemType::F32 => TensorValue::f32(shape, Vec::new()).unwrap(),
+                _ => TensorValue::i64(shape, Vec::new()).unwrap(),
+            };
+            let all = |out: TensorValue, n: usize, v: i64| match elem {
+                ElemType::F32 => assert_eq!(out.as_floats().unwrap(), vec![v as f64; n]),
+                _ => assert_eq!(out.as_ints().unwrap(), vec![v; n]),
+            };
+            let mut b = Builder::new("dot", "main");
+            let x = b.param(TensorType::new(vec![2, 0], elem));
+            let y = b.param(TensorType::new(vec![0, 3], elem));
+            let out = b.matmul(x, y);
+            let m = b.build(out).unwrap();
+            all(eval_module(&m, &[empty(vec![2, 0]), empty(vec![0, 3])]).unwrap(), 6, 0);
+
+            let mut b = Builder::new("reduce", "main");
+            let x = b.param(TensorType::new(vec![4, 0], elem));
+            let init = match elem {
+                ElemType::F32 => ConstantValue::SplatF64(7.0),
+                _ => ConstantValue::SplatI64(7),
+            };
+            let init = b.constant(init, TensorType::scalar(elem));
+            let out = b.reduce(x, init, vec![1], ReduceOp::Add);
+            let m = b.build(out).unwrap();
+            all(eval_module(&m, &[empty(vec![4, 0])]).unwrap(), 4, 7);
+        }
     }
 }

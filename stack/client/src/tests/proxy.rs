@@ -396,10 +396,13 @@ fn send_without_a_proxy_never_sends_proxy_authorization() {
 
 #[test]
 fn send_via_with_a_proxy_that_is_not_there_is_a_connect_error() {
-    // The local port of a connection held open: nothing listens there, and no other test is given it.
+    // The local port of an accepted connection whose listener is gone: nothing listens there, and neither another
+    // test nor an outgoing call is given it.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _calling = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let held = listener.accept().unwrap().0;
     let address = held.local_addr().unwrap();
+    drop(listener);
     let proxy = Proxy::new(&format!("127.0.0.1:{}", address.port())).unwrap();
     let request = get("http://example.com/");
     assert!(matches!(send_via(&request, Some(&proxy), &options()), Err(Error::Connect(_))));

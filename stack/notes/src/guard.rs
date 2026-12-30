@@ -4,7 +4,7 @@
 //! `Gate` is a cap on how many passwords are hashed at once. `Throttle` slows
 //! down the sign ins for a name that keeps getting its password wrong.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -73,7 +73,9 @@ struct Entry {
 /// the address, so many addresses cannot each try again, and the delay grows
 /// with each failure (1 s, 2 s, 4 s ... up to `MAX_DELAY`). It never locks a name.
 pub struct Throttle {
-    table: Mutex<HashMap<String, Entry>>,
+    /// A tree and not a hash table: the client picks the names, and Rattle's hash table has a fixed seed, so
+    /// names that collide could be found beforehand.
+    table: Mutex<BTreeMap<String, Entry>>,
 }
 
 /// The delay after `failures` wrong passwords in a row, in seconds: none for the first
@@ -88,10 +90,10 @@ pub fn delay(failures: u32) -> u64 {
 
 impl Throttle {
     pub fn new() -> Throttle {
-        Throttle { table: Mutex::new(HashMap::new()) }
+        Throttle { table: Mutex::new(BTreeMap::new()) }
     }
 
-    fn table(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
+    fn table(&self) -> MutexGuard<'_, BTreeMap<String, Entry>> {
         // The lock is only held for a lookup, but a poisoned table is still a usable one.
         self.table.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -114,11 +116,16 @@ impl Throttle {
     pub fn failed(&self, name: &str, now: u64) {
         let mut table = self.table();
         if !table.contains_key(name) && table.len() >= MAX_TRACKED {
-            // The table is full of names that are not forgotten: the names it has keep their delay,
-            // and a new one is not tracked rather than letting a flood of names reset the others.
             table.retain(|_, entry| now <= entry.last.saturating_add(FORGET_AFTER));
             if table.len() >= MAX_TRACKED {
-                return;
+                // Full of names that are not forgotten. A new name is tracked all the same, or a flood of
+                // names would turn the delay off for every other one. The one that goes has the fewest wrong
+                // passwords, the longest ago: a name that is slowed down goes only after a flood has given
+                // each of the others as many as it has.
+                let least = table.iter().min_by_key(|(_, entry)| (entry.failures, entry.last)).map(|(name, _)| name.clone());
+                if let Some(least) = least {
+                    table.retain(|name, _| *name != least);
+                }
             }
         }
         let entry = table.entry(name.to_string()).or_insert(Entry { failures: 0, last: now, until: 0 });

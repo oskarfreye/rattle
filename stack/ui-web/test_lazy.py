@@ -7,6 +7,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import queue
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +22,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><main></main>
 <script type="module">
 import {mount} from "./ui.js";
 import "./lazy.js";
+const run = location.hash.slice(1);
 async function requests() {
     return Number(await (await fetch("count?" + Math.random())).text());
 }
@@ -52,9 +54,22 @@ try {
     // A fresh instance: the state starts over, but nothing is fetched again.
     if (lazy.shadowRoot.querySelector("button").textContent !== "Light") throw new Error("chunk kept old state");
     if (await requests() !== 1) throw new Error("settings.wasm fetched " + await requests() + " times");
-    await fetch("result", {method: "POST", body: "passed"});
+    // Plain HTML can write any src: all but a relative .wasm path is refused.
+    const bad = [location.origin + "/settings.wasm", "//" + location.host + "/settings.wasm",
+        "data:application/wasm;base64,AGFzbQEAAAA=", "x/../settings.wasm", "settings.wasm?x", ""];
+    const refused = [];
+    addEventListener("unhandledrejection", event => refused.push(event.reason.message));
+    for (const src of bad) {
+        const element = document.createElement("ui-lazy");
+        element.setAttribute("src", src);
+        document.body.append(element);
+    }
+    await new Promise(done => setTimeout(done, 500));
+    const kept = refused.filter(message => message.endsWith("not a relative path to a .wasm file"));
+    if (kept.length !== bad.length) throw new Error("accepted a source: " + kept.length + " refused, " + refused);
+    await fetch("result" + run, {method: "POST", body: "passed"});
 } catch (error) {
-    await fetch("result", {method: "POST", body: error.stack});
+    await fetch("result" + run, {method: "POST", body: error.stack});
 }
 </script>"""
 
@@ -76,7 +91,15 @@ class Counting(SimpleHTTPRequestHandler):
             Counting.chunks += 1
         super().do_GET()
 
+    # Set for each run. Only the browser that the run starts is told it.
+    token = None
+
     def do_POST(self):
+        # Another program on this machine can post to the port too.
+        if self.path != f"/result{Counting.token}":
+            self.send_response(403)
+            self.end_headers()
+            return
         Counting.results.put(self.rfile.read(int(self.headers["Content-Length"])).decode())
         self.send_response(204)
         self.end_headers()
@@ -106,7 +129,8 @@ def run(directory):
     Counting.extensions_map = handler.extensions_map
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        url = f"http://127.0.0.1:{server.server_address[1]}/index.html"
+        Counting.token = secrets.token_hex(16)
+        url = f"http://127.0.0.1:{server.server_address[1]}/index.html#{Counting.token}"
         # The page posts its result: --dump-dom with a budget of virtual time
         # now and then printed the page before its fetches were done.
         chrome = subprocess.Popen([browser(), "--headless", "--no-first-run", "--disable-background-networking",

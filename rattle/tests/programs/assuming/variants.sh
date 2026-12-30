@@ -135,6 +135,11 @@ check_assuming() {
     edit $source 'exchange(&mut x, &mut y);' "$merging"
     fails assuming 'an axiom that compares cells' 'nothing inside a cell'
 
+    # The `{-` and the `-}` stand in line comments, so what is between them is read.
+    edit $source 'fn main' "$counted requires {"$'\n-- {-\n'"a.now ≡ b.now"$'\n-- -}\n'"}; } fn main"
+    edit $source 'exchange(&mut x, &mut y);' "$merging"
+    fails assuming 'an axiom that compares cells between two line comments' 'nothing inside a cell'
+
     edit $source 'fn main' "$counted requires { a.now.id ≡ (b.now).id {- not a.now ≡ b.now -} }; } fn main"
     edit $source 'exchange(&mut x, &mut y);' "$merging"
     proves assuming 'an axiom that compares the fields beside them'

@@ -281,6 +281,27 @@ fn the_header_row_is_kept_and_lookup_is_by_name() {
 }
 
 #[test]
+fn wide_headers_keep_the_first_match_and_can_be_replaced() {
+    let mut reader = Reader::new(b',', Limits::new(128, 256, 5)).with_header();
+    let mut names: Record = (0..100).rev().map(|i| format!("field{i}")).collect();
+    names[4] = "имя".to_string();
+    names[71] = "имя".to_string();
+    reader.feed((names.join(",") + "\n").as_bytes()).unwrap();
+    let mut record: Record = (0..100).map(|i| i.to_string()).collect();
+    assert_eq!(reader.header(), Some(names.as_slice()));
+    assert_eq!(reader.get(&record, "имя"), Some("4"));
+    assert_eq!(reader.get(&record, "field0"), Some("99"));
+    assert_eq!(reader.get(&record, "field99"), Some("0"));
+    assert_eq!(reader.get(&record, "field1a"), None);
+    record.truncate(5);
+    assert_eq!(reader.get(&record, "field0"), None);
+    let mut reader = reader.with_header();
+    reader.feed(b"a,b\n").unwrap();
+    assert_eq!(reader.get(&record, "b"), Some("1"));
+    assert_eq!(reader.get(&record, "имя"), None);
+}
+
+#[test]
 fn the_header_row_counts_toward_the_record_limit() {
     let limits = Limits::new(100, 10, 2);
     let mut reader = Reader::new(b',', limits).with_header();

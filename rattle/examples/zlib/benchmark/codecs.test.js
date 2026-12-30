@@ -5,7 +5,7 @@ import fs from "fs";
 
 test("only selecting assembly builds needs the local CPU flags", async () => {
   const read = fs.readFileSync;
-  const flags = ["avx512vl", "avx512vbmi", "avx512_vbmi2", "avx512_vnni", "avx512_vpopcntdq"];
+  const flags = ["avx512vl", "avx512ifma", "avx512vbmi", "avx512_vbmi2", "avx512_vnni", "avx512_vpopcntdq"];
   let available = flags;
   let probes = 0;
   const spy = spyOn(fs, "readFileSync").mockImplementation((file, ...args) => {

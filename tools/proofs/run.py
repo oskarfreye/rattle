@@ -100,7 +100,7 @@ def plan_json(plan, changed, tree_paths):
         reach_q, all_q = reach.selection_queries(plan, w)
         why = plan.full.get(w) or (f"{len(plan.packages[w])} changed package(s)" + (f" + {len(plan.rattle_packages)} of rattle/ seen through @rattle" if w != reach.RATTLE and plan.rattle_packages else "")
                                    if reach_q else "no changed path reaches it")
-        wss.append({"id": w.replace("/", "_"), "path": w, "reach": reach_q, "everything": all_q, "why": why, "left_out": [],
+        wss.append({"id": w.replace("/", "_"), "path": w, "reach": reach_q, "everything": all_q, "crates": reach.crates_query(w), "why": why, "left_out": [],
                     "builds": reach.built_not_tested(plan, w), "builds_all": ["//compiler:verdicts"] if w == reach.RATTLE else []})
     return {"workspaces": wss, "antt": antt}
 
@@ -151,8 +151,9 @@ def stage(vol, head, plan, pj):
             pack = run(["git", "-C", str(ROOT), "pack-objects", "--revs", "--thin", "--stdout"], inp=f"{head}\n^{common_c}\n".encode()).stdout
             script = ("set -e; git config --global --add safe.directory '*'; mkdir -p /work/tree /work/pw /work/g; cd /work/g; git init -q --bare .; "
                       "echo /repo.git/objects > objects/info/alternates; head -c %d > /work/pack; git index-pack --stdin --fix-thin < /work/pack > /dev/null; "
-                      "rm -f /work/pack; git archive --format=tar %s %s | tar -C /work/tree -xf -; " % (len(pack), head, " ".join(paths))) + finish
+                      'rm -f /work/pack; git archive --format=tar "$@" | tar -C /work/tree -xf -; ' % len(pack)) + finish
             out = dk(*common[:-2], "--mount", f"type=bind,src={vm_repo},dst=/repo.git,readonly", "--entrypoint", "bash", IMAGE, "-c", script,
+                     "stage", head, *paths,  # arguments, never part of the script: the names are the tree's
                      inp=pack + extra, timeout=3600)
             return int(out.strip().splitlines()[-1])
     tree = run(["git", "-C", str(ROOT), "-c", "core.autocrlf=false", "archive", "--format=tar", head, *paths]).stdout
@@ -248,7 +249,7 @@ PRIME = r"""set -u
 mkdir -p /cache/locks /work/home /work/tmp; export HOME=/work/home
 Q=(--repository_cache=/cache/repo --repo_contents_cache=/work/rcc --define checked=off --noshow_progress --keep_going)
 cp /cache/compilers/%s /work/tree/rattle/build/rattle 2>/dev/null || { mkdir -p /work/tree/rattle/build; cp /cache/compilers/%s /work/tree/rattle/build/rattle; }
-for ws in %s; do
+for ws in "$@"; do
   id=$(echo "$ws" | tr / _)
   cd /work/tree/$ws
   [ "$ws" = rattle ] || bazel --output_user_root=/work/bz mod deps --repository_cache=/cache/repo --repo_contents_cache=/work/rcc --lockfile_mode=update 2>&1 | tail -3
@@ -271,10 +272,11 @@ def prime(a):
     dk("volume", "rm", "-f", vol, check=False)
     comp, _ = pinned()
     stage(vol, head, plan, pj)
-    script = PRIME % (comp, comp, " ".join(plan.workspaces))
+    script = PRIME % (comp, comp)
     print(dk("run", "--rm", "--cpus", "4", "--memory", "12g", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
              "--mount", f"type=volume,src={vol},dst=/work", "--mount", f"type=volume,src={VOL_CACHE},dst=/cache",
-             "--entrypoint", "bash", IMAGE, "-c", script, timeout=3000))
+             "--entrypoint", "bash", IMAGE, "-c", script,
+             "prime", *plan.workspaces, timeout=3000))  # arguments, never part of the script
     dk("volume", "rm", "-f", vol, check=False)
     return 0
 

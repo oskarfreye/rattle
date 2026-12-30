@@ -3,6 +3,8 @@
 
 //! What an operation may cost, and where the helpers of a bound definition are found.
 use super::*;
+// (no work of this module is a walk: native::walked)
+use super::spend as tick;
 use crate::{globals, laws};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -20,11 +22,20 @@ pub struct State {
     types: HashMap<u64, u64>,
     /// the root's body, if that is another definition
     alias: Option<u64>,
+    /// what this task's operations were charged
+    ops: u64,
+    /// how many steps one other step counts for, from the widest numeral that the task has met (0: one)
+    weight: u64,
+    /// the task's limit before any weight
+    full: u64,
+    /// the task's work counted in bulk, which counts more once such a numeral is met
+    bulk: u64,
 }
 
 impl State {
     pub fn begin_task(&mut self) {
-        self.noted = [0; 15]
+        self.noted = [0; 15];
+        (self.ops, self.weight, self.bulk) = (0, 0, 0);
     }
 
     /// Whether this task has not yet noted the reads of the definition `def` for the operation, which it does now.
@@ -88,6 +99,10 @@ pub fn answered(a: &mut Advice, c: T, answer: T) {
         door::read(a, APP, aux(c));
         door::read(a, NAT, EXT_NAT);
     }
+    // (a text that was looked up or put together: a short one is walked for no charge of its own)
+    if matches!(tag(answer), CHAR | STR) {
+        walked(a, 4);
+    }
 }
 
 /// A literal of this extension was met.
@@ -117,6 +132,84 @@ fn is_power_of_two(v: T) -> bool {
     last.is_power_of_two() && (0..below).all(|k| aux(kid(kid(v, 0), k)) == 0)
 }
 
+/// The most bits that the answer of an operation may have, where `cost` has a work for it.
+fn answer_bits(op: u8, x: T, y: T) -> u64 {
+    let (m, n) = (bits(x), bits(y));
+    let count = if tag(y) == NAT { aux(y) } else { u64::MAX };
+    match op {
+        OP_ADD => m.max(n) + 1,
+        OP_MUL => m + n,
+        OP_POW if m > 1 => (if is_power_of_two(x) { m - 1 } else { m }).saturating_mul(count) + 1,
+        OP_SHL if m > 0 => m.saturating_add(count),
+        _ => m.max(n),
+    }
+}
+
+/// How many more times a unit of bulk work counts, in a task with a wide numeral.
+const WALK: u64 = 128;
+
+/// From this many bits a numeral is wide. `suc` makes numerals that no operation answers, one step each, so the line is one bit
+/// below two words: from below it no `suc` leads to two words.
+pub const WIDE: u64 = 64;
+
+/// The task has met a numeral of this many bits, at an operation that is charged `work` (or at a literal, at no charge).
+///
+/// The kernel reads a wide numeral again, without a tick, in two places. So from the first numeral of `WIDE` bits on, the
+/// task's limit of work is lower. It only lowers that limit, which nothing but `tick` reads, so that a task runs as
+/// before until it stops. At the default limit of 50 million steps, a task that is made against either walk then ends
+/// within about half a minute (35 s at the most on a busy machine, at 65 bits to 8 million).
+///
+/// Where the tubes of a composite are compared, about two numerals are read for each step, some 27 ns a digit. So
+/// each unit of work but an operation's own counts for an eighth as many as the numeral has digits, and for one below 16
+/// digits: the arithmetic of `u64`, `u128` and of 512 bits counts as it did.
+///
+/// Where a text is walked to a place, each character converts the place, up to 0.6 µs for two words and 63 ns a digit
+/// beyond. The walk is charged a sixteenth of a unit a character, in one tick before it. So a tick of 4 units or more,
+/// which the other steps do not make, counts 128 times more (`walked`). A shorter text has a charge of 3 units or less,
+/// which other steps have too, so each character or text that an operation answers counts as 4 units of such work
+/// (`answered`). What charges an operation does not come this way. Those from before the numeral count as well: a text
+/// is charged before the place in it is computed, and the charge of that computation then meets the limit.
+pub fn met_numeral(a: &mut Advice, bits: u64, work: u64) {
+    a.native.ops = a.native.ops.saturating_add(work);
+    if bits >= WIDE {
+        let weight = (bits.div_ceil(48) / 8).max(1);
+        if a.native.weight == 0 {
+            a.native.full = a.most;
+        }
+        a.native.weight = a.native.weight.max(weight);
+    }
+    lower(a);
+}
+
+/// A tick of this much work.
+pub fn walked(a: &mut Advice, work: u64) {
+    if work >= 4 {
+        a.native.bulk = a.native.bulk.saturating_add(work);
+        lower(a);
+    }
+}
+
+fn lower(a: &mut Advice) {
+    let s = &a.native;
+    if s.weight > 0 {
+        let ops = s.ops.min(s.full);
+        let left = ops + (s.full - ops) / s.weight;
+        a.most = left.saturating_sub(s.bulk.saturating_mul(WALK));
+    }
+}
+
+/// The work of the task as its limit counts it, which a yes and a limit report.
+pub fn charged(a: &Advice) -> u64 {
+    if a.native.weight == 0 {
+        return a.spent;
+    }
+    let ops = a.native.ops.min(a.spent);
+    (a.spent - ops)
+        .saturating_add(a.native.bulk.saturating_mul(WALK))
+        .saturating_mul(a.native.weight.max(1))
+        .saturating_add(ops)
+}
+
 /// The work of an operation; none if its answer or its count is too wide.
 fn cost(op: u8, x: T, y: T) -> Option<u64> {
     let (m, n) = (bits(x) / 64 + 1, bits(y) / 64 + 1);
@@ -125,7 +218,7 @@ fn cost(op: u8, x: T, y: T) -> Option<u64> {
     Some(match op {
         OP_MUL | OP_DIV | OP_MOD if !is_power_of_two(y) => m + n + m * n / 16,
         OP_POW if bits(x) == 2 && is_power_of_two(x) => words(count)?,
-        OP_POW if bits(x) > 1 => words(bits(x).checked_mul(count?)).map(|w| w + w * w / 48)?,
+        OP_POW if bits(x) > 1 => power(bits(x), count?, m + n)?,
         OP_SHL if bits(x) > 0 => words(bits(x).checked_add(count?))?,
         // (wide::arith panics at a count past 32 bits)
         OP_SHR if count.is_some_and(|by| (1 << 32..bits(x)).contains(&by)) => return None,
@@ -133,19 +226,38 @@ fn cost(op: u8, x: T, y: T) -> Option<u64> {
     })
 }
 
+/// The work of a power of a base that is wider than one bit; `read` is what reading the two takes, which is all that
+/// remains where the answer is 1.
+fn power(base: u64, count: u64, read: u64) -> Option<u64> {
+    let bits = base.checked_mul(count).filter(|&all| all <= 1 << 30)?;
+    let words = bits / 64 + 1;
+    Some(if count == 0 {
+        read
+    } else {
+        words + words * words / 48
+    })
+}
+
 #[inline(never)]
 fn is_cheap(a: &mut Advice, op: u8, x: T, y: T) -> bool {
     cost(op, x, y)
         .filter(|&work| work < 32)
-        .inspect(|work| a.spent += 2 + work)
+        .inspect(|&work| {
+            met_numeral(a, answer_bits(op, x, y), 2 + work);
+            a.spent += 2 + work
+        })
         .is_some()
 }
 
 #[inline(always)]
 pub fn at_sight(a: &mut Advice, c: T, bound: u64, x: T, y: T) -> bool {
     let op = (bound % 32) as u8;
-    let cheap =
-        tag(x) == NAT && tag(y) == NAT && is_short(op, aux(x), aux(y)) || is_cheap(a, op, x, y);
+    let short = tag(x) == NAT && tag(y) == NAT && is_short(op, aux(x), aux(y));
+    // (a short answer may be wide too)
+    if short && answer_bits(op, x, y) >= WIDE {
+        met_numeral(a, WIDE, 0);
+    }
+    let cheap = short || is_cheap(a, op, x, y);
     if cheap && a.native.first_note(op, aux(c)) {
         answered(a, c, c);
     }
@@ -154,8 +266,10 @@ pub fn at_sight(a: &mut Advice, c: T, bound: u64, x: T, y: T) -> bool {
 
 /// Charges for the operation. False: a trial is cut short by it.
 pub fn affords(a: &mut Advice, bound: u64, x: T, y: T) -> bool {
-    match cost((bound % 32) as u8, x, y) {
+    let op = (bound % 32) as u8;
+    match cost(op, x, y) {
         Some(work) if work < 64 || a.spent.saturating_add(work) <= a.until => {
+            met_numeral(a, answer_bits(op, x, y), work);
             tick(a, work);
             true
         }
@@ -296,6 +410,49 @@ pub fn search(a: &mut Advice, s: &Vec<u64>, t: &Vec<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The answer is 1, and the base is still converted in full.
+    #[test]
+    fn a_power_with_exponent_zero_costs_the_reading_of_its_base() {
+        let words = 1 << 20;
+        assert_eq!(power(64 * words, 0, words + 2), Some(words + 2));
+        assert_eq!(power(2, 3, 2), Some(1));
+        assert_eq!(power(1 << 20, 1 << 20, 2), None);
+    }
+
+    #[test]
+    fn a_wide_numeral_lowers_the_limit_of_the_other_work() {
+        let mut a = Advice {
+            most: 10_000_000,
+            ..Advice::default()
+        };
+        met_numeral(&mut a, 63, 5);
+        walked(&mut a, 100);
+        assert_eq!(a.most, 10_000_000);
+        // (`suc` leads from 64 bits to two words, unseen)
+        let mut near = Advice {
+            most: 10_000_000,
+            ..Advice::default()
+        };
+        walked(&mut near, 100);
+        met_numeral(&mut near, 64, 0);
+        assert_eq!(near.most, 10_000_000 - 12800);
+        // (without texts, a few words are not weighted, but the walk from before counts)
+        met_numeral(&mut a, 512, 0);
+        assert_eq!(a.most, 10_000_000 - 12800);
+        walked(&mut a, 3);
+        assert_eq!(a.most, 10_000_000 - 12800);
+        walked(&mut a, 100);
+        assert_eq!(a.most, 10_000_000 - 25600);
+        met_numeral(&mut a, 48 * 512, 995);
+        assert_eq!(a.most, 1000 + 9_999_000 / 64 - 25600);
+        // (the walks count 128 times more, and they and the 500 of other work 64 times, beside the 1000 of the operations)
+        a.spent = 1500;
+        assert_eq!(charged(&a), 1000 + (500 + 200 * 128) * 64);
+        // (a narrower one later takes nothing back)
+        met_numeral(&mut a, 128, 0);
+        assert_eq!(a.most, 1000 + 9_999_000 / 64 - 25600);
+    }
 
     #[test]
     fn the_first_definition_is_noted_once_in_a_task() {

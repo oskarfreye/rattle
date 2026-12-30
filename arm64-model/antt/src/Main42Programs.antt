@@ -1,0 +1,29 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The theorem `main42` for the two files that the ARM64 backend wrote for `fn main() -> u8 { 42 }`: the Linux ELF (Main42.antt) and the
+-- macOS Mach-O (Main42Mac.antt). Each says: its words are the 11 that the theorem runs (checked here by `refl`, one by one), so for every
+-- start state in `Start` at that file's `main` the model reaches the return address with x0 = 42 and the `Frame` of the theorem.
+-- What this does not say is written at the top of Main42Theorem.antt.
+from Prim.Native.Nat use ℕ
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from a64.Main42 use mainBase, mainWords
+from a64.Main42Mac use macMainBase, macMainWords
+from a64.Main42Theorem use Core, Frame, Start, main42
+from a64.Proof use runN
+from a64.State use State
+
+coreLinux : Core mainWords
+coreLinux = record { c0 = refl; c1 = refl; c2 = refl; c4 = refl; c5 = refl; c6 = refl; c7 = refl; c8 = refl; c9 = refl; c10 = refl; c11 = refl }
+
+coreMac : Core macMainWords
+coreMac = record { c0 = refl; c1 = refl; c2 = refl; c4 = refl; c5 = refl; c6 = refl; c7 = refl; c8 = refl; c9 = refl; c10 = refl; c11 = refl }
+
+-- Linux ARM64, `main` at 0x10000.
+pub linux42 : (s : State) → Start mainBase mainWords s → (r : State) × (runN 11 s ≡ some r) × Frame s r
+linux42 s st = main42 mainBase mainWords coreLinux s st
+
+-- macOS ARM64, `main` at 0x10000c000.
+pub mac42 : (s : State) → Start macMainBase macMainWords s → (r : State) × (runN 11 s ≡ some r) × Frame s r
+mac42 s st = main42 macMainBase macMainWords coreMac s st

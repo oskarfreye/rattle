@@ -44,6 +44,8 @@ sys.dont_write_bytecode = True  # nothing is written into the tree that holds th
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "paste-back"))
 # how an antt text is read without antt: tokens, brackets, definitions and their clauses (no import statement can name a folder with a dash)
 paste_back = importlib.import_module("paste_back")
+sys.path.insert(1, os.path.dirname(HERE))
+antt_files = importlib.import_module("antt_files")
 
 FIXTURES = "fixtures/surface/accept"
 # A whole sweep that makes fewer sketches than this did not see the fixtures: COULD NOT RUN.
@@ -153,7 +155,10 @@ def sketches_of(tree, paths):
     """Every sketch of the texts, and the texts that could not be read."""
     made, unread = [], []
     for path in paths:
-        source = open(os.path.join(tree, path), encoding="utf-8").read()
+        try:
+            source = antt_files.read_source(os.path.join(tree, path))
+        except OSError as e:
+            raise CouldNotRun("a text cannot be read: %s" % e) from None
         holes = holes_of(source)
         if holes is None:
             unread.append(path)
@@ -1419,9 +1424,9 @@ def main(argv):
                 "DIR/%s is a symbolic link: a run empties it and writes there, so it must be a folder"
                 % made
             )
-    a.tree, a.work, a.base, a.head = (
-        os.path.abspath(x) for x in (a.tree, a.work, a.base, a.head)
-    )
+    # (the folders that were just looked at are the ones used: abspath reads 'link/..' another way than the system does)
+    a.tree, a.work = os.path.realpath(a.tree), real
+    a.base, a.head = (os.path.abspath(x) for x in (a.base, a.head))
     score = Score()
     try:
         sweep(a, score)
@@ -1441,10 +1446,7 @@ def main(argv):
     try:  # written last and whole: whoever reads the file never sees half a line
         out = os.path.join(a.work, "out")
         os.makedirs(out, exist_ok=True)
-        open(os.path.join(out, "line.txt.part"), "w", encoding="utf-8").write(
-            line + "\n"
-        )
-        os.replace(os.path.join(out, "line.txt.part"), os.path.join(out, "line.txt"))
+        antt_files.write(os.path.join(out, "line.txt"), line + "\n")
     except OSError:
         traceback.print_exc(file=sys.stdout)
         score.why = (

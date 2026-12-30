@@ -34,7 +34,7 @@ A kept connection that the server closed in the meantime is not a failure for a 
 
 ## Soak
 
-`load soak URL --pid PID -d TIME` runs the load, and every `--interval` looks at the server's process: `VmRSS` of `/proc/PID/status` (memory in RAM) and the entries of `/proc/PID/fd` (open files and sockets). The first look at or after `--warmup` is the baseline, so what a server takes while it starts is not growth. The run fails (exit status 1, with each reason printed) if:
+`load soak URL --pid PID -d TIME` runs the load, and every `--interval` looks at the server's process: `VmRSS` of `/proc/PID/status` (memory in RAM) and the entries of `/proc/PID/fd` (open files and sockets). The first look at or after `--warmup` is the baseline, so what a server takes while it starts is not growth. If no later look follows it, or the run ends before the warm-up, the tool uses the first sample of the run and says so. The run fails (exit status 1, with each reason printed) if:
 
 - the most memory seen after the baseline passes it by more than `--max-memory-growth` (default 64M),
 - the most open files seen passes it by more than `--max-open-files-growth` (default 16),
@@ -52,7 +52,7 @@ A load test of someone else's server is an attack on it. The target must resolve
 Linux build machine (Linux 7.0, container limited to 8 of its cores, the load and the server on the same 8), `rustc 1.99.0-nightly`, release build (`-C opt-level=3`), loopback, `GET`, 64 connections, 10 s each, one run each. [`notes`](../notes/README.md) is the example app, `hello` is the example of [`server`](../server/README.md) built as a program (`GET /hello/:name`).
 
 ```sh
-STACK_OUT=out STACK_RUSTFLAGS="-C opt-level=3" stack/test.sh load notes   # also builds out/load and out/notes
+STACK_OUT=$PWD/out STACK_RUSTFLAGS="-C opt-level=3" stack/test.sh load notes   # also builds out/load and out/notes
 out/notes 127.0.0.1:18080 &
 out/load http://127.0.0.1:18080/health -c 64 -d 10s                       # kept connections
 out/load http://127.0.0.1:18080/health -c 64 -d 10s --new-connections     # a new one for each request

@@ -1,0 +1,24 @@
+// Copyright 2026 The Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+use std::thread;
+
+fn show(who: &str) {
+    println!("{who}: {:?}", thread::current().name());
+}
+
+fn main() {
+    // A thread that no one named asks first, and the main thread asks only afterwards.
+    thread::spawn(|| show("unnamed")).join().unwrap();
+    thread::Builder::new().name("worker".to_string()).spawn(|| show("worker")).unwrap().join().unwrap();
+    show("main");
+    let again = thread::current();
+    println!("same: {}", again.id() == thread::current().id());
+    thread::scope(|scope| {
+        scope.spawn(|| show("scoped"));
+    });
+    let id = thread::spawn(|| thread::current().id()).join().unwrap();
+    println!("ids differ: {}", id != again.id());
+}

@@ -1,0 +1,14 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub is_vowel : (b : ℕ) → Bool
+is_vowel b = eqb b 97 || eqb b 101 || eqb b 105 || eqb b 111 || eqb b 117 || eqb b 65 || eqb b 69 || eqb b 73 || eqb b 79 || eqb b 85
+
+abbrev pub vowels : (text : List ℕ) → ℕ
+vowels [] = 0
+vowels (b ∷ rest) = cond (is_vowel b) 1 0 + vowels rest

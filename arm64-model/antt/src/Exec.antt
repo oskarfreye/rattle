@@ -1,0 +1,96 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The integer, branch and memory half of A64/Exec.lean. `exec` is `none` for a form that is not in this module:
+-- the floating-point half (`ExecFloat`) answers for those, and `Step.exec` asks both (docs/ANTT.md).
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, bit_and, bit_or, bit_xor
+from native.Bool use eqb, ltb
+from std.Bool use Bool, beq, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+from a64.Word use Word, field, isZero, msb, sext, shl, wadd, wmul, wnot, wrap, wsub
+from a64.Insn use Instr, addImm, addReg, addsImm, addsReg, andReg, andsReg, b, bCond, bl, cbnz, cbz, eorReg, ldp, ldr, movK, movZ, orrReg, ret, stp, str, subImm, subReg, subsImm, subsReg, ubfm
+from a64.State use Flags, mkFlags, State, nextPc, readMem, readReg, readRegSP, writeMem, writeReg, writeRegSP
+
+-- NZCV of `a + b + cin`: C is the carry out, V is set when both operands have one sign and the result the other.
+abbrev pub addFlags : Word → Word → ℕ → Flags
+addFlags x y cin =
+  let r = wrap (x + y + cin) in
+  mkFlags (msb r) (isZero r) (ltb 18446744073709551615 (x + y + cin))
+    (beq (msb x) (msb y) && not (beq (msb r) (msb x)))
+
+abbrev pub logicFlags : Word → Flags
+logicFlags r = mkFlags (msb r) (isZero r) false false
+
+-- Whether a condition code holds of NZCV: bits 3 to 1 pick the test, bit 0 inverts it, except for 1111.
+abbrev pub condHolds : Flags → ℕ → Bool
+condHolds f c =
+  let base = cond (eqb (c / 2) 0) f.z (cond (eqb (c / 2) 1) f.c (cond (eqb (c / 2) 2) f.n (cond (eqb (c / 2) 3) f.v
+      (cond (eqb (c / 2) 4) (f.c && not f.z) (cond (eqb (c / 2) 5) (beq f.n f.v) (cond (eqb (c / 2) 6) (not f.z && beq f.n f.v) true)))))) in
+  cond (eqb (c % 2) 1 && not (eqb c 15)) (not base) base
+
+-- PC plus a sign-extended immediate of `bits` bits, in units of 4 bytes.
+abbrev pub branchTo : Word → ℕ → ℕ → Word
+branchTo pc bits imm = wadd pc (wmul (sext bits imm) 4)
+
+-- The byte offset of a pair form: a sign-extended imm7 times 8.
+abbrev pub pairOffset : ℕ → Word
+pairOffset imm7 = wmul (sext 7 imm7) 8
+
+abbrev pub branchIf : Bool → State → Word → Option State
+branchIf t s target = some (cond t (record s { pc = target }) (nextPc s))
+
+-- The unsigned case of A64.Exec.bitfield. When imms is below immr the low bits move up.
+abbrev pub unsignedField : Word → ℕ → ℕ → Word
+unsignedField w immr imms =
+  cond (ltb imms immr) (shl (field w 0 (imms + 1)) (64 - immr)) (field w immr (imms - immr + 1))
+
+abbrev pub exec : State → Instr → Option State
+exec s (ubfm rd rn immr imms) = some (writeReg (nextPc s) rd (unsignedField (readReg s rn) immr imms))
+exec s (movZ rd imm hw) = some (writeReg (nextPc s) rd (shl (imm % 65536) (hw * 16)))
+exec s (movK rd imm hw) =
+  some (writeReg (nextPc s) rd (bit_or (bit_and (readReg s rd) (wnot (shl 65535 (hw * 16)))) (shl (imm % 65536) (hw * 16))))
+exec s (addImm rd rn imm) = some (writeRegSP (nextPc s) rd (wadd (readRegSP s rn) imm))
+exec s (subImm rd rn imm) = some (writeRegSP (nextPc s) rd (wsub (readRegSP s rn) imm))
+exec s (addReg rd rn rm amt) = some (writeReg (nextPc s) rd (wadd (readReg s rn) (shl (readReg s rm) amt)))
+exec s (subReg rd rn rm amt) = some (writeReg (nextPc s) rd (wsub (readReg s rn) (shl (readReg s rm) amt)))
+exec s (addsImm rd rn imm) =
+  some (writeReg (record (nextPc s) { flags = addFlags (readRegSP s rn) imm 0 }) rd (wadd (readRegSP s rn) imm))
+exec s (subsImm rd rn imm) =
+  some (writeReg (record (nextPc s) { flags = addFlags (readRegSP s rn) (wnot imm) 1 }) rd (wsub (readRegSP s rn) imm))
+exec s (addsReg rd rn rm amt) =
+  some (writeReg (record (nextPc s) { flags = addFlags (readReg s rn) (shl (readReg s rm) amt) 0 }) rd
+    (wadd (readReg s rn) (shl (readReg s rm) amt)))
+exec s (subsReg rd rn rm amt) =
+  some (writeReg (record (nextPc s) { flags = addFlags (readReg s rn) (wnot (shl (readReg s rm) amt)) 1 }) rd
+    (wsub (readReg s rn) (shl (readReg s rm) amt)))
+exec s (andReg rd rn rm amt) = some (writeReg (nextPc s) rd (bit_and (readReg s rn) (shl (readReg s rm) amt)))
+exec s (orrReg rd rn rm amt) = some (writeReg (nextPc s) rd (bit_or (readReg s rn) (shl (readReg s rm) amt)))
+exec s (eorReg rd rn rm amt) = some (writeReg (nextPc s) rd (bit_xor (readReg s rn) (shl (readReg s rm) amt)))
+exec s (andsReg rd rn rm amt) =
+  some (writeReg (record (nextPc s) { flags = logicFlags (bit_and (readReg s rn) (shl (readReg s rm) amt)) }) rd
+    (bit_and (readReg s rn) (shl (readReg s rm) amt)))
+exec s (b imm) = some (record s { pc = branchTo s.pc 26 imm })
+exec s (bl imm) = some (writeReg (record s { pc = branchTo s.pc 26 imm }) 30 (wadd s.pc 4))
+exec s (ret rn) = some (record s { pc = readReg s rn })
+exec s (bCond c imm) = branchIf (condHolds s.flags c) s (branchTo s.pc 19 imm)
+exec s (cbz rt imm) = branchIf (isZero (readReg s rt)) s (branchTo s.pc 19 imm)
+exec s (cbnz rt imm) = branchIf (not (isZero (readReg s rt))) s (branchTo s.pc 19 imm)
+exec s (ldr rt rn imm) = some (writeReg (nextPc s) rt (readMem s (wadd (readRegSP s rn) (imm * 8))))
+exec s (str rt rn imm) = some (writeMem (nextPc s) (wadd (readRegSP s rn) (imm * 8)) (readReg s rt))
+exec s (stp rt rt2 rn idx imm) =
+  some (cond (eqb idx 2) (stpDone s rt rt2 (stpAddr s rn idx imm))
+         (writeRegSP (stpDone s rt rt2 (stpAddr s rn idx imm)) rn (wadd (readRegSP s rn) (pairOffset imm))))
+  where
+    stpAddr : State → ℕ → ℕ → ℕ → Word
+    stpAddr s rn idx imm = cond (eqb idx 1) (readRegSP s rn) (wadd (readRegSP s rn) (pairOffset imm))
+    stpDone : State → ℕ → ℕ → Word → State
+    stpDone s rt rt2 addr = writeMem (writeMem (nextPc s) addr (readReg s rt)) (wadd addr 8) (readReg s rt2)
+exec s (ldp rt rt2 rn idx imm) =
+  some (cond (eqb idx 2) (ldpDone s rt rt2 (ldpAddr s rn idx imm))
+         (writeRegSP (ldpDone s rt rt2 (ldpAddr s rn idx imm)) rn (wadd (readRegSP s rn) (pairOffset imm))))
+  where
+    ldpAddr : State → ℕ → ℕ → ℕ → Word
+    ldpAddr s rn idx imm = cond (eqb idx 1) (readRegSP s rn) (wadd (readRegSP s rn) (pairOffset imm))
+    ldpDone : State → ℕ → ℕ → Word → State
+    ldpDone s rt rt2 addr = writeReg (writeReg (nextPc s) rt (readMem s addr)) rt2 (readMem s (wadd addr 8))
+exec s _ = none

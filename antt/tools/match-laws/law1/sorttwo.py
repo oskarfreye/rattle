@@ -18,6 +18,9 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from .conv import report
@@ -28,6 +31,7 @@ except ImportError:  # run by its path
 
 ORDER = ["PLAIN", "UNSETTLED", "UNREAD", "K3", "LIMIT", "TWO TEXTS", "NOT ONE TYPE"]
 root, label = sys.argv[1:3]
+refuse_links(root)
 tot = collections.Counter()
 kinds = collections.Counter()
 how = collections.Counter()

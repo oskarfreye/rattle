@@ -10,6 +10,7 @@ use crate::envelope::{
 use crate::reads::{Led, OwnedRead, Read, ReadsIn, Walked};
 use crate::span::{Handle, Span};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// What a file states of itself.
@@ -679,32 +680,73 @@ impl Stated {
             .iter()
             .flat_map(|line| line.0.as_array())
             .flatten();
-        let stated: Vec<&str> = (skipped.filter_map(|report| report["name"].as_str()))
-            .chain(self.refused.iter().map(String::as_str))
-            .collect();
+        let stated = DottedNames::of(
+            (skipped.filter_map(|report| report["name"].as_str()))
+                .chain(self.refused.iter().map(String::as_str)),
+        );
+        // whether an owner's name is stated, asked once for each owner: many rows may name one
+        let mut owners = BTreeMap::<usize, bool>::new();
         for row in rows.iter().filter(|row| stands_for_nothing(row)) {
-            let name = |row: &Value| row["name"].as_str().map(str::to_string);
+            let name = |row| Value::get(row, "name").and_then(Value::as_str);
             let owner = ["con", "field"]
                 .iter()
-                .find_map(|k| row["kind"].get(k)?.as_u64());
+                .find_map(|k| row["kind"].get(k)?.as_u64())
+                .map(|at| at as usize);
             let declared = match owner {
-                Some(at) => rows.get(at as usize).and_then(name),
+                Some(at) => rows.get(at).and_then(name),
                 None => name(row),
             }
             .ok_or("a row has no name")?;
-            let lifted = row["kind"] == "lifted"
-                && (stated.iter()).any(|d| {
-                    declared
-                        .strip_prefix(d)
-                        .is_some_and(|rest| rest.starts_with('.'))
-                });
-            if !stated.contains(&declared.as_str()) && !lifted {
+            let is_stated = match owner {
+                Some(at) => *(owners.entry(at)).or_insert_with(|| stated.holds(declared, false)),
+                None => stated.holds(declared, row["kind"] == "lifted"),
+            };
+            if !is_stated {
                 return Err(format!(
                     "the row `{declared}` stands for nothing in the kernel, and neither the skipped line nor the refused line names it"
                 ));
             }
         }
         Ok(())
+    }
+}
+
+/// Names, kept part by part between their dots, so that asking takes time in the length of the name asked for alone, however
+/// many names there are and however long.
+struct DottedNames<'a> {
+    /// from a node and a part, the node below; node 0 is the root
+    below: BTreeMap<(usize, &'a str), usize>,
+    /// the nodes where a name ends
+    ends: BTreeSet<usize>,
+}
+
+impl<'a> DottedNames<'a> {
+    fn of(names: impl Iterator<Item = &'a str>) -> DottedNames<'a> {
+        let (mut below, mut ends) = (BTreeMap::new(), BTreeSet::new());
+        for name in names {
+            let mut at = 0;
+            for part in name.split('.') {
+                let next = below.len() + 1;
+                at = *below.entry((at, part)).or_insert(next);
+            }
+            ends.insert(at);
+        }
+        DottedNames { below, ends }
+    }
+
+    /// Whether `name` is one of them; with `or_under`, also whether it begins with one of them and a dot.
+    fn holds(&self, name: &str, or_under: bool) -> bool {
+        let mut at = 0;
+        for part in name.split('.') {
+            if or_under && self.ends.contains(&at) {
+                return true;
+            }
+            let Some(&next) = self.below.get(&(at, part)) else {
+                return false;
+            };
+            at = next;
+        }
+        self.ends.contains(&at)
     }
 }
 

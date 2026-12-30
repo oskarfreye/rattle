@@ -25,7 +25,7 @@ GPU compute is the **most research-heavy row** of the roadmap. This example sits
 - `src/tests.rs` — pure host unit tests (exact single-allocation capacity, parameter ordering, brace balance, PTX instruction presence, `f32`/`f16` bit-exact conversion round-trip, overflow, alignment, reduce/matmul validation) plus an `#[ignore]` hardware smoke test.
 - `src/main.rs` — CLI binary supporting `--emit-ptx` (all 9 kernels, `sm_70`/`sm_80`/`sm_120`), `--run-tests` (`--require-gpu`), and `--bench` (GPU-side `CudaEvent` timing for bandwidth at 16M/64M, tiled/regtiled/TF32-TC matmul, cuBLAS FP32/TF32/FP16-F32acc/FP16, and pinned PCIe H2D/D2H).
 
-Only `src/cuda_driver.rs` and `src/cublas.rs` contain `unsafe` code.
+`unsafe` code is in `src/cuda_driver.rs` and `src/cublas.rs`, and the runner and the tests call into it where only the caller can vouch: `CudaContext::load_ptx` (a kernel is native GPU code) and `PinnedBuffer`'s queued copies (the GPU uses the host memory after they return). Each launch helper accepts only the kernel it passes parameters for, told by its name.
 
 ## Usage
 

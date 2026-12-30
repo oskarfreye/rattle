@@ -1,6 +1,7 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 """Tests of reach.py with made-up trees: python3 -m unittest discover -s tools/proofs"""
+import re
 import unittest
 import reach
 
@@ -46,6 +47,28 @@ class Selection(unittest.TestCase):
         q, _ = reach.selection_queries(p, "rattle")
         self.assertTrue(q.startswith("tests(rdeps(//..., set(//library/std:*"))
 
+    def test_a_proved_crate_that_no_test_names_is_selected(self):
+        # //compiler:proved and `tests(//...)` name no library: without this part a crate that no test uses is never proved.
+        self.assertIn(reach.UNTESTED_CRATES, reach.ALL_RATTLE)
+        query, _ = reach.selection_queries(plan("rattle/library/std/src/lib.rt"), "rattle")
+        self.assertTrue(query.endswith(" union (rdeps(//..., set(//library/std:*)))"), query)
+
+    def test_a_test_that_reads_only_a_part_of_a_crate_does_not_prove_it(self):
+        for rule, proves in [("_theorem_test", True), ("_verdict_test", True), ("_run_test", True), ("_crate_test", True), ("sh_test", True),
+                             ("_errors_test", False), ("_imports_test", False), ("interpreter_test", False), ("_stack_test", False)]:
+            self.assertEqual(bool(re.search(reach._PROVING_RULES, rule + " rule")), proves, rule)
+        self.assertIn(reach._PROVING, reach.UNTESTED_CRATES)
+
+    def test_a_select_in_any_rule_counts_for_nothing(self):
+        kinds = re.search(r'kind\("([^"]*)", rdeps\(//\.\.\., kind\("\^config_setting rule\$"', reach._NOT_THE_WHOLE_PROOF).group(1)
+        for rule in ("_library", "_binary", "alias", "sh_test", "filegroup", "genrule"):
+            self.assertTrue(re.search(kinds, rule + " rule"), rule)
+        self.assertIn(reach._NOT_THE_WHOLE_PROOF, reach.UNTESTED_CRATES)
+
+    def test_a_label_of_the_exceptions_is_taken_out_of_the_query_and_an_empty_list_changes_nothing(self):
+        self.assertEqual(reach.without_left_out("q", {"//a:b": "why", "//c:d": "why"}), "q except set(//a:b //c:d)")
+        self.assertEqual(reach.without_left_out("q", {}), "q")
+
     def test_nothing_reached_is_none_not_everything(self):
         p = plan("stack/server/src/lib.rs")
         self.assertFalse(p.selects_anything())
@@ -88,6 +111,20 @@ class Selection(unittest.TestCase):
         self.assertEqual(reach.built_not_tested(plan("rattle/MODULE.bazel"), "rattle"), ["//compiler:verdicts"])
         self.assertEqual(reach.built_not_tested(plan("rattle/library/std/src/lib.rt"), "rattle"), [])
         self.assertEqual(reach.built_not_tested(plan("rattle/compiler/lemmas/x.antt"), "stack/http"), [])
+
+
+class NamesInQueries(unittest.TestCase):
+    """A folder name is a word of a query only if it cannot be read as part of the query."""
+
+    def test_a_package_whose_name_cannot_be_written_in_a_query_selects_everything(self):
+        for name in ("x:*))except(set(//...", "a b", "c)", "d'e", "f+(g"):
+            with self.subTest(name=name):
+                plan = reach.make_plan([f"rattle/{name}/a.rt"], ["rattle/MODULE.bazel", "rattle/BUILD.bazel", f"rattle/{name}/BUILD.bazel"],
+                                       lambda d: True)
+                self.assertIn("rattle", plan.full)
+                query, everything = reach.selection_queries(plan, "rattle")
+                self.assertEqual(query, everything)
+                self.assertNotIn(name, query)
 
 
 if __name__ == "__main__":

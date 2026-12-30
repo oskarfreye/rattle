@@ -49,6 +49,13 @@ unsafe extern "C" {
     fn rattle_gpu_atomic_compare_exchange_i32(to: *mut i32, expected: i32, new: i32) -> i32;
     fn rattle_gpu_atomic_compare_exchange_u64(to: *mut u64, expected: u64, new: u64) -> u64;
     fn rattle_gpu_atomic_compare_exchange_i64(to: *mut i64, expected: i64, new: i64) -> i64;
+    safe fn rattle_gpu_shfl_down_f32(value: f32, delta: u32) -> f32;
+    safe fn rattle_gpu_shfl_xor_f32(value: f32, lane_mask: u32) -> f32;
+    safe fn rattle_gpu_cvt_f16_to_f32(bits: u16) -> f32;
+    safe fn rattle_gpu_dp4a_s32(a: u32, b: u32, c: i32) -> i32;
+    safe fn rattle_gpu_dp4a_u32_s32(a: u32, b: u32, c: i32) -> i32;
+    safe fn rattle_gpu_rsqrt_approx_f32(x: f32) -> f32;
+    safe fn rattle_gpu_ex2_approx_f32(x: f32) -> f32;
 }
 
 /// This thread's number among all of a launch along one axis.
@@ -420,6 +427,184 @@ pub unsafe extern "C" fn atomics_f64(values: *const f64, sum: *mut f64, flag: *m
         unsafe {
             rattle_gpu_atomic_add_f64(sum, *values.add(index as usize));
             rattle_gpu_atomic_exchange_f64(flag, 1.0);
+        }
+    }
+}
+
+/// 16-byte aligned four-float vector for 128-bit (`ld.v4.u32` / `st.v4.u32`) loads and stores.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct Float4 {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+}
+
+/// 16-byte aligned two-double vector for 128-bit (`ld.v2.u64` / `st.v2.u64`) loads and stores.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct Double2 {
+    a: f64,
+    b: f64,
+}
+
+/// 8-byte aligned two-float vector for 64-bit (`ld.v2.u32` / `st.v2.u32`) loads and stores.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct Float2 {
+    a: f32,
+    b: f32,
+}
+
+/// Loads, transforms, and stores 16-byte and 8-byte aligned aggregate structs without spilling to local memory.
+///
+/// # Safety
+///
+/// Each pointer leads to `n` aligned elements in the device's memory; each output range is exclusively writable,
+/// mutually disjoint from the other output ranges, and does not overlap any input range.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vec_aggregates(
+    f4_in: *const Float4,
+    f4_out: *mut Float4,
+    d2_in: *const Double2,
+    d2_out: *mut Double2,
+    f2_in: *const Float2,
+    f2_out: *mut Float2,
+    n: u32,
+) {
+    let index = index();
+    if index < n {
+        let at = index as usize;
+        unsafe {
+            let v4 = *f4_in.add(at);
+            let copy4 = v4;
+            *f4_out.add(at) = Float4 {
+                a: copy4.a + 1.0,
+                b: copy4.b * 2.0,
+                c: copy4.c - 3.0,
+                d: copy4.d + copy4.a,
+            };
+            let v2d = *d2_in.add(at);
+            *d2_out.add(at) = Double2 { a: v2d.a + v2d.b, b: v2d.a - v2d.b };
+            let v2f = *f2_in.add(at);
+            *f2_out.add(at) = Float2 { a: v2f.b, b: v2f.a + 0.5 };
+        }
+    }
+}
+
+/// 16-byte aligned aggregate mixing `f64` and `f32` fields: vectorized `ld.v2.u64` / `st.v2.u64` accesses overlap the
+/// narrower `f32` field accesses, so `Writer::accessed_text` keeps the local in `.local` memory.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct Mixed16 {
+    a: f64,
+    b: f32,
+    c: f32,
+}
+
+/// Loads, copies, transforms, and stores a 16-byte aligned mixed-width aggregate (`f64` beside two `f32`) through the
+/// `.local` fallback path.
+///
+/// # Safety
+///
+/// Each pointer leads to `n` aligned elements in the device's memory; `out` is exclusively writable and does not
+/// overlap `input`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mixed_aggregate(input: *const Mixed16, out: *mut Mixed16, n: u32) {
+    let index = index();
+    if index < n {
+        let at = index as usize;
+        unsafe {
+            let value = *input.add(at);
+            let copy = value;
+            *out.add(at) = Mixed16 {
+                a: copy.a + (copy.b as f64),
+                b: copy.c + 1.5,
+                c: copy.b - 2.25,
+            };
+        }
+    }
+}
+
+/// Shifts each lane down by `delta` within its warp and computes each warp's sum by butterfly shuffles.
+///
+/// # Safety
+///
+/// Each pointer leads to as many numbers as there are threads, and the block size is a multiple of 32.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn warp_shuffles(values: *const f32, down: *mut f32, xor_sum: *mut f32, delta: u32) {
+    let at = index() as usize;
+    let x = unsafe { *values.add(at) };
+    let shifted = rattle_gpu_shfl_down_f32(x, delta);
+    let mut sum = x;
+    sum = sum + rattle_gpu_shfl_xor_f32(sum, 16);
+    sum = sum + rattle_gpu_shfl_xor_f32(sum, 8);
+    sum = sum + rattle_gpu_shfl_xor_f32(sum, 4);
+    sum = sum + rattle_gpu_shfl_xor_f32(sum, 2);
+    sum = sum + rattle_gpu_shfl_xor_f32(sum, 1);
+    unsafe {
+        *down.add(at) = shifted;
+        *xor_sum.add(at) = sum;
+    }
+}
+
+/// Converts every binary16 bit pattern to `f32`, plus a constant `0x3c00` (`1.0`) written at `out[n]`.
+///
+/// # Safety
+///
+/// `bits` leads to `n` numbers and `out` to `n + 1` numbers in the device's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn f16_to_f32(bits: *const u16, out: *mut f32, n: u32) {
+    let index = index();
+    if index < n {
+        let at = index as usize;
+        unsafe { *out.add(at) = rattle_gpu_cvt_f16_to_f32(*bits.add(at)) };
+    }
+    if index == 0 {
+        unsafe { *out.add(n as usize) = rattle_gpu_cvt_f16_to_f32(0x3c00) };
+    }
+}
+
+/// Computes signed-by-signed and unsigned-by-signed 4-way 8-bit dot products with `i32` accumulation.
+///
+/// # Safety
+///
+/// Each pointer leads to `n` numbers in the device's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp4a(
+    a: *const u32,
+    b: *const u32,
+    c: *const i32,
+    signed_out: *mut i32,
+    mixed_out: *mut i32,
+    n: u32,
+) {
+    let index = index();
+    if index < n {
+        let at = index as usize;
+        unsafe {
+            let (av, bv, cv) = (*a.add(at), *b.add(at), *c.add(at));
+            *signed_out.add(at) = rattle_gpu_dp4a_s32(av, bv, cv);
+            *mixed_out.add(at) = rattle_gpu_dp4a_u32_s32(av, bv, cv);
+        }
+    }
+}
+
+/// Evaluates approximate reciprocal square root and base-2 exponential.
+///
+/// # Safety
+///
+/// Each pointer leads to `n` numbers in the device's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fast_math(x: *const f32, rsqrt_out: *mut f32, ex2_out: *mut f32, n: u32) {
+    let index = index();
+    if index < n {
+        let at = index as usize;
+        unsafe {
+            let v = *x.add(at);
+            *rsqrt_out.add(at) = rattle_gpu_rsqrt_approx_f32(v);
+            *ex2_out.add(at) = rattle_gpu_ex2_approx_f32(v);
         }
     }
 }

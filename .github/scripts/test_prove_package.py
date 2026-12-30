@@ -1,11 +1,12 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Tests of prove_package.py: which answers of `prove` it takes, that it fails when any of the three packages behaves
+"""Tests of prove_package.py: which answers of `prove` it takes, that it fails when any of the cases is answered
 differently, and what it takes from a release. A stand-in `cargo-rattle` plays the package; the real one is the job's."""
 import contextlib
 import hashlib
 import io
 import json
+import os
 import sys
 import tarfile
 import tempfile
@@ -19,107 +20,219 @@ import prove_package as pp  # noqa: E402
 LIB = "pub fn double(x: u8) -> u8\n    requires { x < 128 }\n    " + pp.CONTRACT + "\n{\n    x + x\n}\n"
 TACTIC = "-- Turns on the default tactic.\npub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n"
 
-# What the compiler printed for each of the three packages (a package of preview 2, shortened).
-PROVED = "    Checking the proof kit of /x\n     Proving hello v0.1.0 (.)\n      Proved `hello` (5 steps, 2.5s)\nnote: this rests on\n"
-FALSE = ("     Proving hello v0.1.0 (.)\nerror: the goal fails\n    goal returns, line 8 : result \u2261 x + x + 1\n"
-         "    if a goal is false, fix the code, its contract or an invariant\nfound 1 error\n"
-         "error: the theorem of `hello` failed, so nothing is proved\n")
-HOLE = ("     Proving hello v0.1.0 (.)\nerror: this hole needs `double-ensures-as-written {\U0001d4c1} record {}`\n"
-        " --> proofs/Lib.antt:8:24\nfound 1 error\nerror: the theorem of `hello` failed, so nothing is proved\n")
+KIT_FILE = "prebuilt/library/core/core.rti"
+UNREAD = "prebuilt/library/core/core.theorem"
+
+
+def line(reason, **fields):
+    return json.dumps({"reason": reason, "version": 1, **fields}) + "\n"
+
+
+def end(verdict, status, goals=0, errors=0, message=None):
+    return line("prove-finished", verdict=verdict, exit_status=status, goals=goals, errors=errors, message=message)
+
+
+def goal(name="returns", status="refused", declaration="double"):
+    return line("goal", declaration=declaration, name=name, status=status)
+
+
+def error(message="this hole needs `double-ensures-as-written {\U0001d4c1} record {}`", file="proofs/Lib.antt", severity="error"):
+    return line("error", severity=severity, message=message, file=file)
+
+
+# What `prove --message-format json` of the package of preview 4 printed for each case, without the fields that are not read.
+PROVED = end("proved", 0)
+FALSE = goal() + end("refused", 101, goals=1)
+HOLE = error() + end("refused", 101, errors=1)
+BYTE = end("failed", 1, message=f"cargo-rattle: {KIT_FILE} differs from the proof kit's hash: unpack the package again")
+MISSING = end("failed", 1, message=f"cargo-rattle: {KIT_FILE} is missing from the proof kit: unpack the package again")
+STEP = "     Running `/p/rattle theorem --crate-name hello --interface /p/prove/prebuilt/library/core/core.rti src/lib.rt`\n"
 
 STAND_IN = r'''#!/usr/bin/env python3
-import sys
+import hashlib, json, os, sys, time
 from pathlib import Path
-mode = (Path(__file__).with_name("mode.txt")).read_text().strip()
-PROVED, FALSE, HOLE = %(proved)r, %(false)r, %(hole)r
+assert os.environ["PATH"] == "/usr/bin:/bin" and not list(Path(os.environ["HOME"]).iterdir()), os.environ
+here = Path(__file__).resolve().parent
+mode = (here / "mode.txt").read_text().strip()
+A = json.loads((here / "answers.json").read_text(encoding="utf-8"))
 args = sys.argv[1:]
 if args[0] == "new":
     folder = Path(args[1])
     (folder / "src").mkdir(parents=True)
     (folder / "proofs").mkdir()
-    (folder / "src/lib.rt").write_text(%(lib)r, encoding="utf-8")
-    (folder / "proofs/Lib.antt").write_text(%(tactic)r, encoding="utf-8")
+    (folder / "src/lib.rt").write_text(A["lib"], encoding="utf-8")
+    (folder / "proofs/Lib.antt").write_text(A["tactic"], encoding="utf-8")
     sys.exit(0)
-lib = Path("src/lib.rt").read_text(encoding="utf-8")
-proofs = Path("proofs/Lib.antt").read_text(encoding="utf-8")
-false = "x + x + 1" in lib
-hole = "= ?" in proofs
-if mode == "accepts-false" and false:
-    print(PROVED, file=sys.stderr); sys.exit(0)
-if mode == "accepts-hole" and hole:
-    print(PROVED, file=sys.stderr); sys.exit(0)
-if mode == "refuses-true" and not false and not hole:
-    print(FALSE, file=sys.stderr); sys.exit(101)
-if mode == "wrong-status" and false:
-    print(FALSE, file=sys.stderr); sys.exit(1)
-if mode == "says-proved-and-fails" and false:
-    print(PROVED + FALSE, file=sys.stderr); sys.exit(101)
-if mode == "false-answers-as-hole" and false:
-    print(HOLE, file=sys.stderr); sys.exit(101)
-if mode == "silent-refusal" and false:
-    print("error: the theorem of `hello` failed\n", file=sys.stderr); sys.exit(101)
+assert args == ["prove", "--verbose", "--message-format", "json"], args
+
+def answer(name, status):
+    print(A[name], end="")
+    sys.exit(status)
+
+def step():
+    print("     Running `%s/rattle interface --output x`" % here, file=sys.stderr)
+    if mode != "names-no-file":
+        print("     Running `%s/rattle theorem --logic-hashes %s/prove/logic.hashes --checked-logic %s/prove/prebuilt/checked_logic --interface %s/prove/%s src/lib.rt`"
+              % (here, here, here, here, A["kit_file"]), file=sys.stderr)
+
+if mode == "hangs":
+    time.sleep(60)
+if mode == "steps-before-the-kit":
+    step()
+if mode != "never-checks-the-kit":
+    for name, (size, digest) in json.loads((here / "prove/KIT.json").read_text())["files"].items():
+        file = here / "prove" / name
+        if mode == "checks-only-sizes" and file.is_file() and file.stat().st_size == size:
+            continue
+        if not file.is_file():
+            answer("missing", 1)
+        if hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+            answer("byte", 1)
+step()
+lib = Path("src/lib.rt")
+last = Path("target/last")
+if mode == "keeps-the-answer-of-a-newer-file" and last.exists() and lib.stat().st_mtime_ns <= int(last.read_text()):
+    answer("proved", 0)
+false = "x + x + 1" in lib.read_text(encoding="utf-8")
+hole = "= ?" in Path("proofs/Lib.antt").read_text(encoding="utf-8")
+if mode == "keeps-a-refusal" and Path("target/refused").exists():
+    answer("false", 101)
+last.parent.mkdir(exist_ok=True)
 if false:
-    print(FALSE, file=sys.stderr); sys.exit(101)
+    Path("target/refused").write_text("")
+    if mode == "accepts-false" or (mode == "accepts-false-in-a-new-folder" and not last.exists()):
+        answer("proved", 0)
+    if mode == "false-answers-as-hole":
+        answer("hole", 101)
+    answer("false", 1 if mode == "wrong-status" else 101)
 if hole:
-    print(HOLE, file=sys.stderr); sys.exit(101)
-print(PROVED, file=sys.stderr); sys.exit(0)
-''' % {"proved": PROVED, "false": FALSE, "hole": HOLE, "lib": LIB, "tactic": TACTIC}
+    answer("proved", 0) if mode == "accepts-hole" else answer("hole", 101)
+if mode == "refuses-true":
+    answer("false", 101)
+last.write_text(str(lib.stat().st_mtime_ns))
+answer("proved", 0)
+'''
 
 
 def package(folder, mode):
-    folder = Path(tempfile.mkdtemp(dir=folder)) / "rattle-x86_64-linux"
-    (folder / "prove").mkdir(parents=True)
-    (folder / "prove/KIT.json").write_text("{}")
+    folder = Path(tempfile.mkdtemp(dir=folder)).resolve() / "rattle-x86_64-linux"
+    files = {"logic.hashes": b"hashes\n", KIT_FILE: b"the interface of core", UNREAD: b"the theorem of core"}
+    for name, data in files.items():
+        (folder / "prove" / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / "prove" / name).write_bytes(data)
+    listed = {name: [len(data), hashlib.sha256(data).hexdigest()] for name, data in files.items()}
+    (folder / "prove/KIT.json").write_text(json.dumps({"files": listed}))
     (folder / "rattle").write_bytes(b"\x7fELF")
     (folder / "cargo-rattle").write_text(STAND_IN, encoding="utf-8")
     (folder / "mode.txt").write_text(mode)
+    (folder / "answers.json").write_text(json.dumps({
+        "proved": PROVED, "false": FALSE, "hole": HOLE, "byte": BYTE, "missing": MISSING, "lib": LIB, "tactic": TACTIC,
+        "kit_file": KIT_FILE}), encoding="utf-8")
     return folder
 
 
 def run(folder, *argv):
     out = io.StringIO()
     with mock.patch.object(sys, "argv", ["prove_package.py", "run", str(folder), *argv]), contextlib.redirect_stdout(out):
-        code = pp.main()
+        try:
+            code = pp.main()
+        except OSError as e:
+            raise AssertionError(f"the check stopped: {e}") from e
     return code, out.getvalue()
 
 
+def failed(out):
+    return [text.split()[1].rstrip(":") for text in out.splitlines() if text.startswith("FAILED")]
+
+
 class Judge(unittest.TestCase):
-    def test_the_three_answers_of_a_package_of_preview_2_are_taken(self):
-        self.assertEqual(pp.judge("proved", 0, PROVED), [])
-        self.assertEqual(pp.judge("false", 101, FALSE), [])
-        self.assertEqual(pp.judge("hole", 101, HOLE), [])
+    def test_the_answers_of_a_package_of_preview_4_are_taken(self):
+        self.assertEqual(pp.judge("proved", 0, PROVED, STEP), [])
+        self.assertEqual(pp.judge("false", 101, FALSE, STEP), [])
+        self.assertEqual(pp.judge("again", 0, PROVED, STEP), [])
+        self.assertEqual(pp.judge("new", 101, FALSE, STEP), [])
+        self.assertEqual(pp.judge("hole", 101, HOLE, STEP), [])
+        self.assertEqual(pp.judge("byte", 1, BYTE, "", KIT_FILE), [])
+        self.assertEqual(pp.judge("missing", 1, MISSING, "", KIT_FILE), [])
 
-    def test_a_true_package_that_is_refused_is_a_problem(self):
-        self.assertTrue(pp.judge("proved", 101, FALSE))
+    def test_a_line_of_another_version_is_a_problem(self):
+        for version in (2, None, "1", True, 1.0):
+            with self.subTest(version=version):
+                out = PROVED.replace('"version": 1', f'"version": {json.dumps(version)}')
+                self.assertEqual(pp.judge("proved", 0, out, STEP),
+                                 [f"line 1 of the output has version {version!r}, and this script knows 1"])
 
-    def test_a_true_package_with_status_0_and_no_proved_is_a_problem(self):
-        self.assertIn("the output has no `Proved`", pp.judge("proved", 0, "     Proving hello v0.1.0 (.)\n"))
+    def test_a_line_that_is_no_json_object_is_a_problem(self):
+        for text in ("Proved `hello`\n", "[]\n", "\n"):
+            with self.subTest(text=text):
+                self.assertIn("is no JSON object", pp.judge("proved", 0, text + PROVED, STEP)[0])
 
-    def test_a_false_package_that_is_accepted_is_a_problem(self):
-        self.assertTrue(pp.judge("false", 0, PROVED))
+    def test_an_answer_that_was_cut_off_or_ends_twice_is_a_problem(self):
+        for out in ("", goal(), PROVED + PROVED, PROVED + goal()):
+            with self.subTest(out=out):
+                self.assertEqual(pp.judge("proved", 0, out, STEP), ["the output does not end with its one `prove-finished` line"])
 
-    def test_a_refusal_with_another_status_is_a_problem(self):
-        self.assertIn("the exit status is 1, not 101", pp.judge("false", 1, FALSE))
-        self.assertIn("the exit status is 2, not 101", pp.judge("hole", 2, HOLE))
+    def test_another_verdict_is_a_problem(self):
+        for verdict in ("proved", "timed_out", "failed", "unknown", None):
+            with self.subTest(verdict=verdict):
+                self.assertEqual(pp.judge("false", 101, goal() + end(verdict, 101, goals=1), STEP), [f"the verdict is {verdict!r}, not 'refused'"])
 
-    def test_a_refusal_that_also_says_proved_is_a_problem(self):
-        self.assertIn("the output says `Proved`", pp.judge("false", 101, PROVED + FALSE))
+    def test_another_exit_status_is_a_problem(self):
+        self.assertEqual(pp.judge("false", 102, goal() + end("refused", 102, goals=1), STEP), ["the exit status is 102, not 101"])
+        self.assertEqual(pp.judge("proved", 1, end("proved", 1), STEP), ["the exit status is 1, not 0"])
 
-    def test_a_refusal_that_does_not_name_the_goal_is_a_problem(self):
-        text = "error: the theorem of `hello` failed, so nothing is proved\n"
-        self.assertTrue(any("does not name" in p for p in pp.judge("false", 101, text)))
-        self.assertTrue(any("does not name" in p for p in pp.judge("hole", 101, text)))
+    def test_a_last_line_with_another_exit_status_than_the_real_one_is_a_problem(self):
+        self.assertEqual(pp.judge("proved", 0, end("proved", 101), STEP), ["the last line says exit status 101, and it was 0"])
 
-    def test_one_refusal_taken_for_the_other_is_a_problem(self):
-        self.assertTrue(any("the other refusal" in p for p in pp.judge("false", 101, FALSE + HOLE)))
-        self.assertTrue(pp.judge("hole", 101, FALSE))
-        self.assertTrue(pp.judge("false", 101, HOLE))
+    def test_a_goal_that_is_not_the_one_of_the_false_contract_is_a_problem(self):
+        for goals in ("", goal(name="requires"), goal(declaration="tests-doubles"), goal(status="timed_out"), goal(status="open"), goal() + goal()):
+            with self.subTest(goals=goals):
+                self.assertIn("the open goals are", "".join(pp.judge("false", 101, goals + end("refused", 101), STEP)))
 
-    def test_a_refusal_that_does_not_say_nothing_is_proved_is_a_problem(self):
-        self.assertTrue(any("nothing is proved" in p for p in pp.judge("false", 101, FALSE.replace("nothing is proved", "ok"))))
+    def test_a_refusal_whose_text_says_proved_is_a_problem(self):
+        self.assertEqual(pp.judge("false", 101, FALSE, STEP + "      Proved `hello` (5 steps, 2.5s)\n"), ["the text for a person says `Proved`"])
+
+    def test_a_goal_in_a_package_that_is_proved_is_a_problem(self):
+        self.assertIn("the open goals are", "".join(pp.judge("proved", 0, goal() + PROVED, STEP)))
+
+    def test_an_error_that_is_not_the_hole_is_a_problem(self):
+        for errors in ("", error(message="a name is not known"), error(file="src/lib.rt"), error() + error()):
+            with self.subTest(errors=errors):
+                self.assertIn("is not the one error", "".join(pp.judge("hole", 101, errors + end("refused", 101), STEP)))
+
+    def test_an_error_beside_the_goal_is_a_problem_and_a_warning_is_none(self):
+        self.assertIn("there are errors", "".join(pp.judge("false", 101, error() + FALSE, STEP)))
+        self.assertEqual(pp.judge("false", 101, error(severity="warning") + FALSE, STEP), [])
+
+    def test_a_failure_that_does_not_say_what_is_wrong_with_the_damaged_file_is_a_problem(self):
+        for case, out in (("byte", MISSING), ("missing", BYTE), ("byte", end("failed", 1, message="no memory")), ("byte", end("failed", 1)),
+                          ("byte", BYTE.replace(KIT_FILE, UNREAD))):
+            with self.subTest(case=case, out=out):
+                self.assertIn(f"the message does not say that {KIT_FILE} ", "".join(pp.judge(case, 1, out, "", KIT_FILE)))
+
+    def test_a_last_line_that_counts_other_goals_or_errors_is_a_problem(self):
+        self.assertIn("the last line counts 1 goals and 0 errors", "".join(pp.judge("proved", 0, end("proved", 0, goals=1), STEP)))
+        self.assertIn("the last line counts 0 goals and 2 errors", "".join(pp.judge("proved", 0, end("proved", 0, errors=2), STEP)))
+
+    def test_a_number_of_the_last_line_that_is_no_whole_number_is_a_problem(self):
+        for out in (end("proved", False), end("proved", 0.0), end("proved", 0, goals=False), end("proved", 0, errors=0.0)):
+            with self.subTest(out=out):
+                self.assertEqual(len(pp.judge("proved", 0, out, STEP)), 1)
+        self.assertIn("counts '0' goals and 0 errors", pp.judge("proved", 0, end("proved", 0, goals="0"), STEP)[0])
+
+    def test_a_proof_that_rests_on_more_than_the_package_is_a_problem(self):
+        for key in ("axioms", "assumed", "taken"):
+            with self.subTest(key=key):
+                out = line("prove-finished", verdict="proved", exit_status=0, goals=0, errors=0, message=None, **{key: ["x"]})
+                self.assertEqual(pp.judge("proved", 0, out, STEP), [f"the answer rests on more than the package: ['{key}']"])
+
+    def test_a_step_that_ran_with_a_damaged_kit_is_a_problem(self):
+        self.assertEqual(pp.judge("byte", 1, BYTE, STEP, KIT_FILE), ["a step ran before the damage was found"])
 
 
 class Run(unittest.TestCase):
+    CASES = ["proved", "false", "again", "new", "hole", "byte", "missing"]
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -130,48 +243,96 @@ class Run(unittest.TestCase):
     def test_a_package_that_does_what_it_should_passes(self):
         code, out = self.go("honest")
         self.assertEqual(code, 0, out)
-        for case in ("proved", "false", "hole"):
-            self.assertIn(f"ok      {case}", out)
+        self.assertEqual([text.split()[1].rstrip(":") for text in out.splitlines()], self.CASES)
+        self.assertEqual(failed(out), [])
 
-    def test_each_planted_fault_fails_the_check_and_names_its_package(self):
-        for plant, case in (("true-refused", "proved"), ("false-accepted", "false"), ("hole-closed", "hole")):
+    def test_each_planted_fault_fails_the_check_and_names_its_case(self):
+        plants = {"true-refused": "proved", "false-accepted": "false", "again-refused": "again", "new-accepted": "new", "hole-closed": "hole",
+                  "byte-kept": "byte", "file-kept": "missing"}
+        self.assertEqual(list(plants), list(pp.PLANTS))
+        for plant, case in plants.items():
             with self.subTest(plant=plant):
                 code, out = self.go("honest", "--plant", plant)
-                self.assertEqual(code, 1, out)
-                self.assertIn(f"FAILED  {case}", out)
-                self.assertEqual(out.count("FAILED"), 1, out)
+                self.assertEqual((code, failed(out)), (1, [case]), out)
 
-    def test_a_compiler_that_accepts_a_false_contract_fails_the_check(self):
-        code, out = self.go("accepts-false")
-        self.assertEqual(code, 1)
-        self.assertIn("FAILED  false", out)
+    def test_each_fault_of_a_package_fails_the_cases_that_show_it(self):
+        for mode, cases in {
+            "accepts-false": ["false", "new"],
+            "accepts-false-in-a-new-folder": ["new"],
+            "accepts-hole": ["hole"],
+            "refuses-true": ["proved", "again"],
+            "wrong-status": ["false", "new"],
+            "false-answers-as-hole": ["false", "new"],
+            "keeps-the-answer-of-a-newer-file": ["false"],
+            "keeps-a-refusal": ["again"],
+            "never-checks-the-kit": ["byte", "missing"],
+            "checks-only-sizes": ["byte"],
+            "steps-before-the-kit": ["byte", "missing"],
+        }.items():
+            with self.subTest(mode=mode):
+                code, out = self.go(mode)
+                self.assertEqual((code, failed(out)), (1, cases), out)
 
-    def test_a_compiler_that_accepts_an_open_hole_fails_the_check(self):
-        code, out = self.go("accepts-hole")
-        self.assertEqual(code, 1)
-        self.assertIn("FAILED  hole", out)
+    def test_the_damaged_file_is_one_that_the_proof_was_given_and_the_output_names_it(self):
+        _, out = self.go("honest")
+        self.assertIn(f"byte 10 of {KIT_FILE} is changed", out)
+        self.assertIn(f"{KIT_FILE} is taken away", out)
+        self.assertNotIn(UNREAD, out)
 
-    def test_a_compiler_that_refuses_a_true_package_fails_the_check(self):
-        code, out = self.go("refuses-true")
-        self.assertEqual(code, 1)
-        self.assertIn("FAILED  proved", out)
+    def test_with_no_file_to_damage_the_other_answers_are_still_printed(self):
+        code, out = self.go("names-no-file")
+        self.assertEqual((code, failed(out)), (1, ["byte", "missing"]), out)
+        self.assertIn("not run: the first proof names no result", out)
 
-    def test_a_refusal_with_the_wrong_status_fails_the_check(self):
-        code, out = self.go("wrong-status")
-        self.assertEqual(code, 1)
-        self.assertIn("exit status is 1, not 101", out)
+    def test_a_package_whose_own_kit_is_damaged_fails_and_the_output_says_why(self):
+        folder = package(self.tmp.name, "honest")
+        (folder / "prove" / UNREAD).unlink()
+        code, out = run(folder)
+        self.assertEqual((code, failed(out)), (1, self.CASES), out)
+        self.assertIn("is missing from the proof kit", out)
 
-    def test_a_refusal_that_says_proved_fails_the_check(self):
-        code, out = self.go("says-proved-and-fails")
-        self.assertEqual(code, 1)
+    def test_no_answer_in_time_is_a_problem_and_no_crash(self):
+        home = Path(self.tmp.name) / "home"
+        home.mkdir()
+        with mock.patch.object(pp, "SECONDS", 1):
+            status, out, err, _ = pp.cargo(package(self.tmp.name, "hangs"), home, pp.clean_env(home), "prove", "--verbose", "--message-format", "json")
+        self.assertEqual((status, out, err), (None, "", "no answer within 1 s"))
+        self.assertTrue(pp.judge("proved", status, out, err))
 
-    def test_a_false_contract_that_is_reported_as_a_hole_fails_the_check(self):
-        code, out = self.go("false-answers-as-hole")
-        self.assertEqual(code, 1)
+    def test_a_package_in_a_folder_with_a_space_in_its_name_passes(self):
+        folder = Path(self.tmp.name) / "with a space"
+        folder.mkdir()
+        code, out = run(package(folder, "honest"))
+        self.assertEqual((code, failed(out)), (0, []), out)
 
-    def test_a_refusal_with_no_goal_and_no_reason_fails_the_check(self):
-        code, out = self.go("silent-refusal")
-        self.assertEqual(code, 1)
+    def test_the_package_itself_is_not_changed(self):
+        for name, broken in (("hard links", None), ("copies", OSError("another file system"))):
+            with self.subTest(name):
+                folder = package(self.tmp.name, "honest")
+                self.addCleanup(lambda: [p.chmod(0o755) for p in (folder, *folder.rglob("*")) if p.is_dir()])
+                for p in sorted(folder.rglob("*"), reverse=True):  # as a package that is mounted read-only
+                    p.chmod(0o555 if p.is_dir() else 0o444)
+                folder.chmod(0o555)
+                before = {p: (p.read_bytes(), p.stat().st_mode) for p in folder.rglob("*") if p.is_file()}
+                with mock.patch.object(pp.os, "link", side_effect=broken, wraps=None if broken else os.link):
+                    self.assertEqual(run(folder)[0], 0)
+                self.assertEqual({p: (p.read_bytes(), p.stat().st_mode) for p in folder.rglob("*") if p.is_file()}, before)
+
+    def test_a_changed_byte_keeps_the_size_and_the_time_of_the_file(self):
+        folder, copy = package(self.tmp.name, "honest"), package(self.tmp.name, "honest")
+        os.utime(folder / "prove" / KIT_FILE, ns=(10**18, 10**18))
+        pp.damage(folder, copy, KIT_FILE, "byte", None)
+        old, new = folder / "prove" / KIT_FILE, copy / "prove" / KIT_FILE
+        self.assertEqual((new.stat().st_size, new.stat().st_mtime_ns), (old.stat().st_size, 10**18))
+        self.assertEqual(sum(a != b for a, b in zip(old.read_bytes(), new.read_bytes())), 1)
+
+    def test_the_summary_has_a_row_for_each_case(self):
+        summary = Path(self.tmp.name) / "summary.md"
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+            self.go("accepts-false")
+        rows = [row.split(" | ") for row in summary.read_text(encoding="utf-8").splitlines() if row.startswith("| ")][1:]
+        self.assertEqual([row[0].split()[1] for row in rows], self.CASES)
+        self.assertEqual([row[-1] == "as expected |" for row in rows], [True, False, True, False, True, True, True])
 
     def test_a_folder_that_is_not_a_package_is_refused(self):
         with self.assertRaises(SystemExit):
@@ -293,6 +454,45 @@ class Fetch(unittest.TestCase):
         good = hashlib.sha256(data).hexdigest()
         with self.assertRaises(SystemExit):
             self.fetch(data, "sha256:" + good, good)
+
+
+class Outside(unittest.TestCase):
+    """What the fetch unpacks stays in the folder of the package."""
+
+    def fetched(self, members):
+        import io
+        import tarfile
+        import types
+        from unittest import mock
+
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+            for name, link in members:
+                m = tarfile.TarInfo(name)
+                if link is None:
+                    m.size = 1
+                    tar.addfile(m, io.BytesIO(b"x"))
+                else:
+                    m.type, m.linkname = tarfile.SYMTYPE, link
+                    tar.addfile(m)
+        data = raw.getvalue()
+        asset = {"name": pp.ARCHIVES[0], "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "browser_download_url": "https://x/a"}
+        releases = json.dumps([{"tag_name": "v1", "published_at": "2026", "assets": [asset]}]).encode()
+        with tempfile.TemporaryDirectory() as dest, mock.patch.object(pp, "get", lambda *a: releases), \
+                mock.patch.object(pp.urllib.request, "urlopen", lambda *a, **kw: io.BytesIO(data)), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                pp.fetch(types.SimpleNamespace(repo="o/r", tag=None, dest=os.path.join(dest, "out")))
+            except (SystemExit, tarfile.FilterError):
+                return False, os.path.exists(os.path.join(dest, "out", "beside"))
+            return True, os.path.exists(os.path.join(dest, "out", "beside"))
+
+    def test_a_member_or_a_link_that_leaves_the_folder_is_refused(self):
+        top = "rattle-x86_64-linux"
+        self.assertEqual(self.fetched([(top + "/a", None)]), (True, False))
+        for members in ([(top + "/../beside", None)], [(top + "/l", "../beside")], [(top + "/a", None), (top + "/l", "/etc")]):
+            with self.subTest(members=members):
+                self.assertEqual(self.fetched(members), (False, False))
 
 
 if __name__ == "__main__":

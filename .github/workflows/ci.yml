@@ -15,20 +15,21 @@ name: ci
 
 on:
   pull_request:
-    # `edited` is here for one reason: a change of the base branch (also GitHub's own, when the base branch is merged and deleted) changes what
-    # the plan selects, so the change is checked again. An edit of the title or the text starts a run that does nothing (see `plan`).
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+    # No `edited`, on purpose. GitHub judges a required check by the newest run of each workflow on the head commit, and every run
+    # of this workflow is such a run: one that an edit of the title or the text starts and that makes no `ci-ok` hides the `ci-ok` of
+    # the run before it, and the pull request stays blocked. A change of the base branch is therefore not checked by itself: `ci-ok`
+    # is red for any base but the default one (below), and closing and reopening the pull request (or a push) runs it again.
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
 
 permissions: {}
 
-# A pull request has one group: a new push, or a change of its base, replaces its older run. An edit of the title or the text is in a
-# group of its own and cancels nothing. A merge group is never cancelled.
+# A pull request has one group: a new push replaces its older run. A merge group is never cancelled.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null) && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'pull_request' && format('edit-{0}', github.run_id) || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null) }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,9 +41,6 @@ env:
 jobs:
   plan:
     name: plan
-    # An edit of the title or the text of a pull request changes nothing that is checked: no job runs, and `ci-ok` is not made (the job
-    # that would be it is named `ci-edit` then), so the answer for the head commit stays the one of its last real run.
-    if: ${{ github.event.action != 'edited' || github.event.changes.base != null }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -135,6 +133,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            /.github/
+            /tools/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -212,6 +214,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # No test of antt reads these four folders
+          sparse-checkout: |
+            /*
+            !/antt/mathlib/
+            !/rattle/
+            !/stack/
+            !/x86-model/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -235,6 +245,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # No test of antt reads these four folders
+          sparse-checkout: |
+            /*
+            !/antt/mathlib/
+            !/rattle/
+            !/stack/
+            !/x86-model/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -258,6 +276,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # stack/test.sh skips the grammar checks of stack/http without rattle/examples/http, and stack/assets/test.py reads pictures of rattle/examples
+          sparse-checkout: |
+            /.github/
+            /tools/
+            /stack/
+            /rattle/examples/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -287,6 +312,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # No test of antt reads these four folders
+          sparse-checkout: |
+            /*
+            !/antt/mathlib/
+            !/rattle/
+            !/stack/
+            !/x86-model/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -328,6 +361,17 @@ jobs:
         run: ./target/release/antt check --no-cache ../rattle/reference/mounts/syntax_types/src
       - name: The proof about the first PostgreSQL message checks
         run: ./target/release/antt check --no-cache ../stack/postgres/src/framing/src
+      - name: The spec checks under everyday/ check with no axiom
+        run: |
+          ./target/release/antt check --no-cache ../rattle/benchmarks/everyday/spec-checks/src
+          ./target/release/antt report --no-cache ../rattle/benchmarks/everyday/spec-checks/src > "$RUNNER_TEMP/spec-checks.json"
+          python3 - "$RUNNER_TEMP/spec-checks.json" <<'PY'
+          import json, sys
+          said = json.load(open(sys.argv[1], encoding="utf-8"))
+          got = (said["verdict"], said["trust"]["assumed"], said["trust"]["on_trust_by_module"])
+          if got != ("accepted", [], []):
+              sys.exit(f"expected accepted with no axioms, got {got}")
+          PY
       - name: Check it again from the cache
         run: |
           ./target/release/antt check lib > out.txt 2>&1
@@ -369,6 +413,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            /.github/
+            /tools/
+            /stack/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -401,6 +450,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            /x86-model/x86-run/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: A forked runner starts with no timers
         run: |
@@ -472,9 +524,23 @@ jobs:
           # is the tip of the base branch when the pull request was opened, and main has moved since. A run that was
           # started by hand has no base: it checks everything.
           if [ "$EVENT" = pull_request ]; then range=(--base "$(git rev-parse HEAD^1)" --head HEAD); else range=(--all); fi
-          python3 -B "$TOOLS/tools/ci/bazel_select.py" select --root . "${range[@]}" --budget 2700 --max-shards 16 \
+          python3 -B "$TOOLS/tools/ci/bazel_select.py" select --root . "${range[@]}" --budget 2700 --max-shards 26 \
             --out "$RUNNER_TEMP/shards" \
             --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Every manual test that no run reaches has a reason in rattle/tests/manual-tests.txt
+        env:
+          EVENT: ${{ github.event_name }}
+          TOOLS: ${{ steps.bazel.outputs.tools }}
+        run: |
+          # Check manual tests and select keys when a BUILD or .bzl file of rattle/ changes, or the list itself.
+          # Let Git match the paths, including names it would quote. A rename away counts as a deletion too.
+          if [ "$EVENT" = pull_request ] && git diff --quiet --no-renames HEAD^1 HEAD -- \
+              ':(glob)rattle/**/BUILD' ':(glob)rattle/**/BUILD.bazel' ':(glob)rattle/**/*.bzl' \
+              ':(glob)rattle/**/MODULE.bazel' rattle/tests/manual-tests.txt; then
+            echo "No BUILD or .bzl file and not the list: nothing to check."; exit 0
+          fi
+          if [ ! -f "$TOOLS/tools/ci/manual_tests.py" ]; then echo "The base has no manual_tests.py yet: not checked this time."; exit 0; fi
+          python3 -B "$TOOLS/tools/ci/manual_tests.py" check --root rattle
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rattle-shards
@@ -499,6 +565,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            /tools/ci/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -560,6 +629,65 @@ jobs:
           fi
           exit 0
 
+  # The same targets on BuildBuddy's machines (tools/ci/remote.py, docs/ci.md "BuildBuddy"). Off unless the repository variable
+  # BUILDBUDDY is `on`; only for a pull request from this repository (GitHub gives a fork's pull request no secret). It never
+  # decides alone: ci-ok accepts the skipped test and proof shards below only after `outcome=pass` of a run that succeeded
+  # (tools/ci/gate.py), and every other answer runs those shards as before. The one place where this workflow reads a secret;
+  # tools/ci/workflow_rules.py keeps it to this job, its `if:` and one `env:` line.
+  rattle-remote:
+    name: Rattle, the same targets on BuildBuddy
+    needs: [plan, rattle-select, rattle-stamp, rattle-compiler]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY)) && needs.rattle-select.result == 'success' && needs.rattle-stamp.result == 'success' && !fromJSON(needs.plan.outputs.plan).draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # A run that dies (the time limit, the machine) must not make the jobs below skip as after a failure: they run, and `outcome` is empty.
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      outcome: ${{ steps.remote.outputs.outcome }}
+      checked: ${{ steps.remote.outputs.checked }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.tools_sha }}
+          path: trusted
+          sparse-checkout: |
+            tools/ci
+            tools/proofs
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rattle-shards
+          path: ${{ runner.temp }}/shards
+      - id: bazel
+        uses: ./.github/actions/bazel
+        with:
+          compiler: ${{ needs.rattle-compiler.result == 'success' && 'artifact' || 'cache' }}
+          compiler-key: ${{ needs.rattle-stamp.outputs.key }}
+      - id: remote
+        name: Run the targets on BuildBuddy; the answer is data, the step does not fail
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+          IMAGE: gcr.io/flame-public/rbe-ubuntu24-04@sha256:be9853fc45092d2cf2bda3abed30d22182881659a50bf35c7125161d7cfc8a75
+          TOOLS: ${{ steps.bazel.outputs.tools }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          COMPILER: ${{ steps.bazel.outputs.compiler-source }} ${{ steps.bazel.outputs.compiler-sha256 }}
+        # Bazel's remote actions use the compiler of the client (rules_rust), so the client runs in the image that the machines run.
+        # Only this step is in it: the steps above run on the runner as in the shards, so main's cached compiler is found under the
+        # path and the compression tool (zstd) that it was stored with. `--env NAME` hands a value on without putting it in a command line.
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          docker run --rm --user "$(id -u):$(id -g)" --env BUILDBUDDY_API_KEY --env RUNNER_TEMP --env HOME="$RUNNER_TEMP/home" --env USER=runner \
+            --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --volume "$RUNNER_TEMP:$RUNNER_TEMP" --volume /usr/local/bin/bazel:/usr/local/bin/bazel:ro \
+            --workdir "$GITHUB_WORKSPACE" "$IMAGE" \
+            python3 -B "$TOOLS/tools/ci/remote.py" run --root . --shards "$RUNNER_TEMP/shards/shards.json" --instance "pr-$NUMBER" \
+            --compiler "$COMPILER" --limit-minutes 45 --summary "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT"
+
   rattle-compiler:
     name: Rattle, the compiler built from the change
     needs: [plan, rattle-stamp, stage1-repo, stage1-workflows, stage1-scripts, stage1-rust, antt-fast, stack-tests, ci-controls]
@@ -586,8 +714,8 @@ jobs:
 
   rattle-tests:
     name: Rattle tests, shard ${{ matrix.index }} of ${{ matrix.of }}
-    needs: [plan, rattle-select, rattle-compiler, rattle-stamp]
-    if: ${{ !cancelled() && needs.rattle-stamp.result == 'success' && needs.rattle-select.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.rattle-compiler.result) }}
+    needs: [plan, rattle-select, rattle-compiler, rattle-stamp, rattle-remote]
+    if: ${{ !cancelled() && (needs.rattle-remote.result != 'success' || needs.rattle-remote.outputs.outcome != 'pass' || vars.BUILDBUDDY_COMPARE == 'on') && needs.rattle-stamp.result == 'success' && needs.rattle-select.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.rattle-compiler.result) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.limit }}
     permissions:
@@ -628,8 +756,8 @@ jobs:
   rattle-proofs:
     name: Rattle proofs, shard ${{ matrix.index }} of ${{ matrix.of }}
     # Not after the tests: the proofs that need the whole compiler's proofs take hours, and red tests must not hide them either.
-    needs: [plan, rattle-select, rattle-compiler, rattle-stamp]
-    if: ${{ !cancelled() && needs.rattle-stamp.result == 'success' && needs.rattle-select.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.rattle-compiler.result) }}
+    needs: [plan, rattle-select, rattle-compiler, rattle-stamp, rattle-remote]
+    if: ${{ !cancelled() && (needs.rattle-remote.result != 'success' || needs.rattle-remote.outputs.outcome != 'pass' || vars.BUILDBUDDY_COMPARE == 'on') && needs.rattle-stamp.result == 'success' && needs.rattle-select.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.rattle-compiler.result) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.limit }}
     permissions:
@@ -682,6 +810,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            /.github/
+            /tools/
+            /x86-model/
+            /arm64-model/
+            /ptx-model/
+            /win-model/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -745,6 +881,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # No test of antt reads these four folders
+          sparse-checkout: |
+            /*
+            !/antt/mathlib/
+            !/rattle/
+            !/stack/
+            !/x86-model/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -758,9 +902,9 @@ jobs:
   # required must have succeeded; skipped and cancelled are failures there. The copy of
   # gate.py is the base's, not the change's.
   ci-ok:
-    name: ${{ github.event.action == 'edited' && github.event.changes.base == null && 'ci-edit' || 'ci-ok' }}
-    if: ${{ always() && (github.event.action != 'edited' || github.event.changes.base != null) }}
-    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, ci-controls, stage1-rust, antt-fast, stack-tests, antt-shards, antt-proofs, stack-controls, x86-run, rattle-select, rattle-stamp, rattle-compiler, rattle-tests, rattle-proofs, lean, landing, macos]
+    name: ci-ok
+    if: ${{ always() }}
+    needs: [plan, stage1-repo, stage1-workflows, stage1-scripts, ci-controls, stage1-rust, antt-fast, stack-tests, antt-shards, antt-proofs, stack-controls, x86-run, rattle-select, rattle-stamp, rattle-remote, rattle-compiler, rattle-tests, rattle-proofs, lean, landing, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -779,14 +923,14 @@ jobs:
           persist-credentials: false
       - name: A run against another base than the default one proves nothing about it
         # The plan is made from the base of the change, so a change that was checked against a side branch (small plan) and then
-        # turned to the default branch would be green for a plan that was never made for it. Its base changed: that starts this run
-        # again (`edited`), and until the base is the default one, this check is red.
+        # turned to the default branch would be green for a plan that was never made for it. So a run against another base is red,
+        # and it stays red until a run that was started after the change of the base.
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref != github.event.repository.default_branch }}
         env:
           BASE: ${{ github.event.pull_request.base.ref }}
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
-          message="This pull request is checked against $BASE, and what it selects there says nothing about $DEFAULT. Change its base to $DEFAULT: that starts the checks again."
+          message="This pull request is checked against $BASE, and what it selects there says nothing about $DEFAULT. Change its base to $DEFAULT, then close and reopen it (or push): that runs the checks again."
           echo "::error::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
           exit 1

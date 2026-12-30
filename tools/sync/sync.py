@@ -63,6 +63,11 @@ def mover(table):
     return where
 
 
+def shown(text):
+    """text for a terminal: a file name of theirs could else erase or hide the lines around it."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
+
+
 def entries(rev, cwd):
     out = git("ls-tree", "-r", "-z", "--full-tree", rev, cwd=cwd).stdout.decode("utf8", "surrogateescape")
     result = {}
@@ -93,6 +98,11 @@ def moved_tree(rev, where, cwd):
 
 def sync(rev, cwd=ROOT, table=None, branch=None, dry=False, out=print, ours="HEAD"):
     table = table or json.loads(MOVES.read_text(encoding="utf8"))
+    write = out
+
+    def out(line):
+        write(shown(line))
+
     where = mover(table)
     head = git("rev-parse", "--verify", "-q", ours + "^{commit}", cwd=cwd, check=False).stdout.decode().strip()
     theirs = git("rev-parse", "--verify", "-q", rev + "^{commit}", cwd=cwd, check=False).stdout.decode().strip()
@@ -115,11 +125,6 @@ def sync(rev, cwd=ROOT, table=None, branch=None, dry=False, out=print, ours="HEA
                      if old.get(p) != new.get(p) and where(p) in ("drop", "ours"))
     for p in skipped:
         out(f"not taken (we {'dropped' if where(p) == 'drop' else 'rewrote'} it): {p}")
-    watched = sorted(p for p in set(old) | set(new) if old.get(p) != new.get(p)
-                     and p.startswith((".github/", "tools/")) and where(p) == p)
-    for p in watched:
-        what = "new" if p not in old else "deleted" if p not in new else "changed"
-        out(f"{what} on their side, taken: {p}  (read it before you push: it may need a budget or a bot we do not have)")
     # merge-tree takes commits, not trees: give each tree a commit of its own, with no parent. They are
     # loose objects that nothing refers to; `git gc` removes them.
     env = {"GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME", "sync"), "GIT_AUTHOR_EMAIL": os.environ.get("GIT_AUTHOR_EMAIL", "sync@localhost"),
@@ -137,6 +142,13 @@ def sync(rev, cwd=ROOT, table=None, branch=None, dry=False, out=print, ours="HEA
         return 2
     # Line 0 is the tree, then one line "MODE SHA STAGE<TAB>PATH" for each stage of each conflicted file.
     tree, conflicts = lines[0], sorted({l.split("\t", 1)[1] for l in lines[1:] if "\t" in l})
+    # What runs for us that the merge changes, asked of its result: git may follow a file that we moved there, which the
+    # names of their changes do not tell.
+    said = git("diff-tree", "-r", "-z", "--no-renames", "--name-status", tree_of_head, tree, "--", ".github", "tools", cwd=cwd)
+    fields = said.stdout.decode("utf8", "surrogateescape").split("\0")[:-1]
+    for status, p in zip(fields[::2], fields[1::2]):
+        what = {"A": "new", "D": "deleted"}.get(status, "changed")
+        out(f"{what} on their side, taken: {p}  (read it before you push: it may need a budget or a bot we do not have)")
     if dry:
         out(f"dry run: {'clean' if merged.returncode == 0 else str(len(conflicts)) + ' conflicting paths'}")
         for p in conflicts:

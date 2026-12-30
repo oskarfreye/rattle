@@ -6,6 +6,8 @@
 set -u
 H=$(cd "$(dirname "$0")" && pwd); ROOT=${ROOT:?the folder that holds the sets}; O=$ROOT/mutants
 L=$1; B=$2; N=$3; shift 3
+# (the redirections below follow a link, so the workspace may hold none)
+[[ -z "$(find "$ROOT/" -type l -print -quit)" ]] || { echo "$ROOT holds a symbolic link" >&2; exit 1; }
 mkdir -p "$O"
 python3 "$H"/plantm.py "$ROOT" "$L" "$O" "$N"
 python3 "$H"/run.py "$O" plantm "$L" "$B" "$@"

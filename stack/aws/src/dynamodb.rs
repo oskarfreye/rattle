@@ -34,8 +34,9 @@ fn check_table(table: &str) -> Result<(), Error> {
 
 fn write(item: &Item) -> Result<Value, Error> {
     let mut fields = Vec::with_capacity(item.len());
+    let mut names = std::collections::BTreeSet::new();
     for (name, attribute) in item {
-        if name.is_empty() || fields.iter().any(|(other, _)| other == name) {
+        if name.is_empty() || !names.insert(name.as_str()) {
             return Err(Error::BadInput("an attribute has no name, or a name twice"));
         }
         let value = match attribute {

@@ -17,7 +17,7 @@ proofs/Invariants.antt the invariant of each loop
 ## The loop
 
 1. Write the code, the contract and what the contract uses.
-2. `cargo rattle check` reads the Rust half and its types in under a second. It checks no contract, and its last line says so. `cargo rattle watch` does the same at every save and keeps three answers apart: `check` (the code reads), `run` and `test` (with `--run`, `--test`), and `proof`, which says `PROVED` only when `cargo rattle prove` proved these very files, and otherwise `NOT PROVED` and which functions changed.
+2. `cargo rattle check` reads the Rust half and its types in under a second. It checks no contract, and its last line says so. `cargo rattle watch` does the same at every save and keeps three answers apart: `check` (the code reads), `run` and `test` (with `--run`, `--test`), and `proof`, which says `PROVED` only when `cargo rattle prove` proved these very files, and otherwise `NOT PROVED` and why.
 3. `cargo rattle prove` checks everything and takes a few seconds. For long output run `cargo rattle prove 2>&1 | head -80`. It prints `Proved` only if every contract holds, and then exits with status 0.
 4. The output names each open goal, the facts you may use, and the text to paste. Copy names from it and never guess one. When a tactic found values at which a goal fails, `prove` says them in one line, with your own names (`a`, `balance.old`). The values only fit what is known at that point: that is a hint that the code, an invariant or a `requires` is missing something, and not a counterexample, because a weak invariant gives values that the program never reaches. `prove` does not run your code. With `--run-values` it runs the function on the values, where it can, and says what came back: use it on code that you wrote or have read. `--no-values` leaves the line out.
 5. For each open goal ask whether it is true from the facts printed above it. If it is false, the code, the contract or an invariant is wrong. If it is true, give the tactic a lemma, or answer that goal in `proofs/Lib.antt`.
@@ -117,7 +117,7 @@ pub ruleset default_tactic = (auto, total-append)
 ```console
 $ cargo rattle prove
      Proving tally v0.1.0 (.)
-      Proved `tally` (5 steps, 3.0s)
+      Proved `tally` (5 steps, 3.0s) for x86_64-linux
 ```
 
 ## A second example: an index loop and one open goal
@@ -209,7 +209,7 @@ Operators: `≡` equals, `≢` differs, `×` and (`(k : ℕ) × P` is "some k wi
 
 | You see | It means | Do |
 |---|---|---|
-| `has goals that proofs/ doesn't answer` | no default tactic | `proofs/Lib.antt` needs `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic` |
+| `has goals that proofs/ doesn't answer` | no default tactic, or a loop has no invariant | `proofs/Lib.antt` needs `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`. If it has a default tactic, look for `given loop-x : ..`, two rows down |
 | `has goals that its tactic doesn't prove`, with a `goal` line | a goal is left | see below |
 | `given loop-x : ..` and `each loop's invariant is ⊤` | a loop has no invariant | `proofs/Invariants.antt`, in the shape printed |
 | `is not in scope` | a name is missing | the message names the import to add |
@@ -227,6 +227,14 @@ When a goal is left, read the facts printed above it. If it follows from them, a
 - A struct or enum value cannot go out of scope unless it is `Copy` or marked `#[derive(Drop)]`.
 - Mark the code that you prove `#[total]`: without it nothing is promised about panics or termination.
 - A name in a clause's pattern is a new variable: `Some limit ↦ ..` matches anything. Write `result ≡ Some types.LIMIT`.
+
+## Pitfalls in proof files
+
+- `yes` and `no` are constructors, so a pattern cannot use them as names. `as` and `open` are reserved words.
+- There is no pattern `()`: give the argument a name and write `elim h [ ]`.
+- To move lemmas into `proofs/Facts.antt`, start that file with the import block. In `proofs/Lib.antt` write `pub mod Facts` above every definition, then `from Rattle.NAME.crate.proofs.Facts use total-append`, with your crate for `NAME`. `use *` takes only a module below the file's own, so from `Invariants.antt` or another proof file, name what you want.
+- For a record that another file uses, write `pub record Pair : Type 0 where` and under it `pub left : ℕ`: each field needs its own `pub`.
+- The order is `abbrev pub`, not `pub abbrev`.
 
 ## More lemmas
 

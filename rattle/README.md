@@ -30,7 +30,7 @@ A verified program can still abort by running out of stack or heap, and the back
 
 ## Getting started
 
-The quickest way to try Rattle is the download: [0.1.0-preview.2](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.2) holds the compiler for Linux and Windows on x86-64, with no build. The [main README](../README.md#get-started) shows how to check and run it. It is early, nobody has audited it, and on Windows it proves nothing. The rest of this section builds the compiler from source.
+The quickest way to try Rattle is the download: [0.1.0-preview.4](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.4) holds the compiler for Linux and Windows on x86-64, with no build. The [main README](../README.md#get-started) shows how to check and run it. It is early, nobody has audited it, and on Windows it proves nothing. The rest of this section builds the compiler from source.
 
 You will need x86-64 Linux with AVX2, 16 GiB of memory, about 10 GB of disk, network access, gcc, and [Bazelisk](https://bazel.build/install/bazelisk) installed as `bazel`. [Build the compiler from source](#building-from-source), which takes four to six hours and also needs rustup and 32 GiB of memory, and then run the following from this folder.
 
@@ -67,13 +67,15 @@ This builds AnTT with Cargo, uses AnTT to build a first compiler, and then rebui
 
 ### Less disk
 
-A proof run keeps, for each step, the cache that AnTT builds it with, and no step reads it again. On a whole run these caches were 79 of 155 GB, as measured on the machine that builds the release. `--config=small-disk` does not keep them: each step starts with an empty cache and removes it when it ends, so a step never meets a cache that another wrote.
+Each proof step builds with a cache of AnTT's, which no later step reads, so the step removes it when it ends. Each step starts with an empty cache, so it never meets one that another wrote. Kept, these caches were 79 of the 155 GB of a whole run, as measured on the machine that builds the release.
+
+The one thing that reads them afterwards is [the recheck of the proved compiler](bootstrap/recheck/README.md), so build what you recheck with `--config=keep-caches`:
 
 ```sh
-bazel build --config=small-disk //library/core:core
+bazel build --config=keep-caches //compiler/cli/verified
 ```
 
-The results are the same files, byte for byte, and take the same processor time. In trials of `//library/core:core` the output went from 4.02 to 1.85 GB (54 % less), and a program with its verdict from 7.77 to 3.47 GB. The one thing that needs those caches is [the recheck of the proved compiler](bootstrap/recheck/README.md), so build what you recheck without this option.
+The other results are the same files, byte for byte, and take the same processor time. In trials of `//library/core:core` the output went from 4.02 GB with the caches to 1.85 GB without them, and a program with its verdict from 7.77 to 3.47 GB.
 
 ## Testing
 

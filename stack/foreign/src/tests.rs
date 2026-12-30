@@ -38,7 +38,7 @@ mod webview {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use crate::platform::{Media, ask_media, badge, declared, media_status};
+    use crate::platform::{Media, answer, ask_media, badge, declared, media_status};
 
     /// This test program is not in an app, so it has no `Info.plist`; `stack/ui-desktop/native.py` has one.
     #[test]
@@ -48,6 +48,13 @@ mod platform {
             assert!(!ask_media(media));
             assert!(media_status(media).is_some_and(|status| (0..4).contains(&status)), "{media:?}");
         }
+    }
+
+    /// `ask_media` gets this far only in an app with a reason, so the class of its block is looked up here.
+    #[test]
+    fn macos_has_the_class_of_the_block_and_it_is_looked_up_once() {
+        let first = answer().expect("the class of a block");
+        assert!(std::ptr::eq(first, answer().unwrap()));
     }
 
     #[test]

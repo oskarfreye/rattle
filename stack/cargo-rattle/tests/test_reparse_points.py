@@ -69,7 +69,7 @@ class AProjectThatOneDriveKeeps(Base):
         for argv in (("build",), ("check",)):
             code, _, err = self.run_in(folder, *argv, "--compiler", str(self.compiler))
             self.assertEqual(code, 0, err)
-        code, _, err = self.run_in(folder, "clean")
+        code, _, err = self.clean(folder)
         self.assertEqual(code, 0, err)
         self.assertFalse((folder / "target").exists())
         self.assertTrue((folder / "src/main.rt").is_file())

@@ -1,0 +1,3 @@
+drop1 drop2 ; .
+7 drop3 drop4 ; .
+2 11 1 drop5 drop6 .

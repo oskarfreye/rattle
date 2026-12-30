@@ -1,0 +1,12 @@
+{
+  "name": "ui_web",
+  "version": "0.1.0",
+  "crates": {
+    "ui_web": {"path": ".", "deps": ["std", "ui", "ui_state", "json"]}
+  },
+  "packages": {
+    "ui": {"version": "0.1.0", "path": "../ui"},
+    "ui_state": {"version": "0.1.0", "path": "../ui-state"},
+    "json": {"version": "0.1.0", "path": "../json"}
+  }
+}

@@ -92,9 +92,13 @@ pub fn check(declared: &[Param], arguments: &[Arg]) -> Result<(), ArgError> {
 }
 
 /// The parameters of the entry of this name, in order. `None` if the module has no such entry, or declares a
-/// parameter that isn't one number, such as an array.
+/// parameter that isn't one number, such as an array, or has preprocessor lines or a quote inside a
+/// string, either of which can hide from this reading what the driver compiles.
 pub fn kernel_parameters(ptx: &str, kernel: &str) -> Option<Vec<Param>> {
-    let text = without_comments(ptx);
+    let text = code_only(ptx)?;
+    if text.lines().any(|line| line.trim_start().starts_with('#')) {
+        return None;
+    }
     let mut rest = text.as_str();
     loop {
         let at = rest.find(".entry")?;
@@ -135,11 +139,14 @@ fn parameter(declaration: &str) -> Option<Param> {
     })
 }
 
-/// PTX has the comments of C.
-fn without_comments(text: &str) -> String {
+/// The text of a module without its comments, and with each string empty. PTX has the comments of C; a
+/// string, such as a file's name in `.file`, holds whatever its author likes, and is no declaration.
+/// `None` for a `\"` in a string: whether the driver ends the string there isn't known here, and
+/// each reading hides other text.
+fn code_only(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find('/') {
+    while let Some(at) = rest.find(['/', '"']) {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         if let Some(comment) = rest.strip_prefix("//") {
@@ -147,11 +154,24 @@ fn without_comments(text: &str) -> String {
         } else if let Some(comment) = rest.strip_prefix("/*") {
             rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
             out.push(' ');
+        } else if let Some(string) = rest.strip_prefix('"') {
+            // It ends at the next quote that no `\` escapes, or with its line.
+            let mut escaped = false;
+            let end = string.find(|c| {
+                let ends = c == '\n' || (c == '"' && !escaped);
+                escaped = c == '\\' && !escaped;
+                ends
+            });
+            if string[..end.unwrap_or(string.len())].contains("\\\"") {
+                return None;
+            }
+            rest = end.map_or("", |end| string[end..].strip_prefix('"').unwrap_or(&string[end..]));
+            out.push_str("\"\"");
         } else {
             out.push('/');
             rest = &rest[1..];
         }
     }
     out.push_str(rest);
-    out
+    Some(out)
 }

@@ -32,9 +32,9 @@ mod tests;
 
 pub use cublas::{Blas, f32_to_f16_bits};
 pub use memory::{Buffer, Element, Pinned};
-pub use stream::{Event, Scope, Stream};
+pub use stream::{Capture, Event, Graph, Scope, Stream};
 
-use driver::{Api, Handle};
+use driver::{Api, GraphApi, Handle};
 use gpu_core::{Arg, ArgError, Launch, LaunchError};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
@@ -50,7 +50,7 @@ pub enum Error {
     Driver { call: &'static str, code: i32 },
     /// A call of cuBLAS failed, with its `cublasStatus_t`.
     Cublas { call: &'static str, code: i32 },
-    /// A buffer was given to the cuBLAS of another `Gpu`.
+    /// A buffer, module, pinned slice or graph was given to another `Gpu`.
     OtherGpu,
     /// The driver refused a module, with what its compiler said.
     Module(String),
@@ -72,7 +72,7 @@ impl std::fmt::Display for Error {
             Error::OldDriver(name) => write!(f, "the CUDA driver lacks `{name}`"),
             Error::Driver { call, code } => write!(f, "{call} failed with CUDA error {code}"),
             Error::Cublas { call, code } => write!(f, "{call} failed with cuBLAS status {code}"),
-            Error::OtherGpu => f.write_str("the buffer belongs to another GPU"),
+            Error::OtherGpu => f.write_str("the resource belongs to another GPU"),
             Error::Module(log) => write!(f, "the driver refuses the module: {log}"),
             Error::NoKernel(name) => write!(f, "the module has no kernel `{name}` that takes only numbers"),
             Error::Arguments(error) => error.fmt(f),
@@ -138,11 +138,24 @@ impl Gpu {
         Ok(unsafe { CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned())
     }
 
+    /// Waits for what is on the default stream.
+    pub(crate) fn synchronize_default(&self) -> Result<(), Error> {
+        self.enter()?;
+        // SAFETY: the null handle names the legacy default stream of the current context.
+        result("cuStreamSynchronize", unsafe { (self.api.stream_synchronize)(std::ptr::null_mut()) })
+    }
+
     /// Waits for all that has been launched or copied.
+    ///
+    /// While any thread records a graph with `Stream::capture` on this device, this fails, and that capture fails too.
     pub fn synchronize(&self) -> Result<(), Error> {
         self.enter()?;
         // SAFETY: there is a current context.
         result("cuCtxSynchronize", unsafe { (self.api.context_synchronize)() })
+    }
+
+    pub(crate) fn graphs(&self) -> Result<&GraphApi, Error> {
+        self.api.graphs.as_ref().map_err(|&name| Error::OldDriver(name))
     }
 
     /// Loads cuBLAS for this GPU.
@@ -180,7 +193,7 @@ impl Drop for Gpu {
 }
 
 pub struct Module<'g> {
-    gpu: &'g Gpu,
+    pub(crate) gpu: &'g Gpu,
     handle: Handle,
     /// Kept for the kernels' parameters.
     ptx: String,
@@ -196,7 +209,8 @@ impl Module<'_> {
     pub unsafe fn launch(&self, kernel: &str, launch: &Launch, arguments: &[Arg]) -> Result<(), Error> {
         // SAFETY: as the caller says.
         unsafe { self.start(kernel, launch, arguments, std::ptr::null_mut())? };
-        self.gpu.synchronize()
+        // Not `Gpu::synchronize`, which would end a capture on another thread.
+        self.gpu.synchronize_default()
     }
 
     /// Puts a launch on a stream, or runs it on the default one.

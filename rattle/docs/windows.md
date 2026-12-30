@@ -4,10 +4,10 @@ This page says how to get the Rattle compiler onto a Windows machine today, how 
 
 Short version:
 
-- Every release has a package for Windows, `rattle-x86_64-windows.zip` on the [releases page](https://github.com/rattle-foundation/rattle/releases): `rattle.exe`, `rattle_host.dll`, the standard library, `cargo-rattle`, `build.cmd` and examples. There is no installer.
+- Every release has a package for Windows, `rattle-x86_64-windows.zip` on the [releases page](https://github.com/rattle-foundation/rattle/releases): `rattle.exe`, `rattle_host.dll`, the standard library, `cargo-rattle`, `build.cmd` and examples. To install it for your own user, run `irm https://rattlefoundation.org/install.ps1 | iex` in PowerShell (it needs Python 3.11 or later on `PATH`), or use the [Scoop bucket](https://github.com/rattle-foundation/scoop-bucket).
 - GitHub also builds that package from a commit once a week, and tests it on a Windows runner ([how](../../docs/ci.md#the-windows-package)). That zip is an artifact of the run, for testing, and not a release.
 - To build `rattle.exe` yourself takes a Linux x86-64 machine and a Windows x86-64 machine.
-- The programs it makes run on Windows. **Nothing about them is proved**: nothing models Windows yet, so the compiler refuses every proof step for it. A build with no proof [checks each index, sum, division and shift as the program runs](#bounds-and-overflow-checks).
+- The programs it makes run on Windows. **Nothing about them is proved**: [a model](../../win-model/win-user/README.md) of 88 Windows functions exists, but no proof uses it yet, so the compiler refuses every proof step for Windows. `cargo rattle prove` runs there with a package that has a proof kit (a `prove` folder), and what it proves is [the program for x86-64 Linux](#cargo-rattle-prove-on-windows). A build with no proof [checks each index, sum, division and shift as the program runs](#bounds-and-overflow-checks).
 - It is a preview. [`docs/project/FUNCTIONALITY-CHECKLIST.yaml`](../../docs/project/FUNCTIONALITY-CHECKLIST.yaml) lists "The Rattle compiler runs on Windows" and "Compile programs for Windows x86-64 and ARM64" ([#30](https://github.com/rattle-foundation/rattle/issues/30)) as `No`.
 
 ## Download `rattle.exe`
@@ -16,7 +16,7 @@ Take `rattle-x86_64-windows.zip` and `SHA256SUMS` from the release page, check t
 
     certutil -hashfile rattle-x86_64-windows.zip SHA256
 
-Open a Command Prompt in the folder it made and run `build.cmd hello.rt hello.exe`, then `hello.exe`. For a project, put the folder on your `PATH` and run `cargo-rattle new hello` (it needs Python 3.11 or later), then `cargo-rattle run` and `cargo-rattle build --release` in `hello`. [`cargo-rattle.exe`](../../stack/cargo-rattle/windows/launcher.rs) is what lets `cargo rattle ...` find the script. `cargo-rattle prove` says that nothing is proved on Windows and exits with 1.
+Open a Command Prompt in the folder it made and run `build.cmd hello.rt hello.exe`, then `hello.exe`. For a project, put the folder on your `PATH` and run `cargo-rattle new hello` (it needs Python 3.11 or later), then `cargo-rattle run` and `cargo-rattle build --release` in `hello`. [`cargo-rattle.exe`](../../stack/cargo-rattle/windows/launcher.rs) is what lets `cargo rattle ...` find the script. `cargo-rattle prove` needs [a proof kit](#cargo-rattle-prove-on-windows). In a package without one it says so and exits with 1.
 
 The package has the layout that [the layout page](package-layout.md) describes. The workflow `windows-package.yml` makes the same layout from the tree: it unpacks the zip, runs [`tests/windows/build`](../tests/windows/build/README.md), and runs `cargo-rattle new`, `run` and `build --release` with it.
 
@@ -61,7 +61,7 @@ The compiler is written in Rattle, so a Windows build starts from a Linux one. T
 
    It checks its inputs, builds the Windows linker `link_windows`, compiles `std` and the compiler for `x86_64-windows`, links `build/windows/rattle.exe`, checks that every function it imports from `rattle_host.dll` is one that the DLL exports, and writes `build/windows/SHA256SUMS`. Every step is `--unproved`. Two runs write the same bytes ([the check](../tests/windows/compiler/README.md)).
 
-   `build/windows/` now holds `rattle.exe`, `rattle_host.dll`, `std\` (21 files: an interface, a codegen interface and an object for each of seven crates) and `SHA256SUMS`.
+   `build/windows/` now holds `rattle.exe`, `rattle_host.dll`, `std\` and `SHA256SUMS`. For each of seven crates, `std\` has an interface, a codegen interface, an object, the bodies (`NAME.bodies`) and the object at `-O3` (`NAME.optimized`). It also has `contracts.jsonl`, the contracts of the traits' methods.
 
 5. **Copy `build/windows` to the Windows machine**, and keep `rattle.exe` and `rattle_host.dll` in one folder. Windows finds the DLL beside the program. Put them in a folder that only trusted users can write to: Windows looks for the DLL beside the program first, and then in folders that others may write to ([the reference](REFERENCE.md#a-crate) says why, in its paragraph on `--image`).
 
@@ -96,7 +96,7 @@ Build and run it:
         @built "app=hello.rt,$libraries"
     .\hello.exe
 
-The build prints a note that nothing models Windows, so nothing about the program is proved. The program prints `hello`.
+The build prints a note that nothing about the program is proved. The program prints `hello`.
 
 ### Bounds and overflow checks
 
@@ -115,18 +115,11 @@ What each option does:
 | `--target x86_64-windows` | The target. The default of every `rattle` is `x86_64-linux` |
 | `--library-crates`, `NAME=...rti` | The built standard library, as in [the Linux example](../README.md#building-without-proofs) |
 
-For `-O3`, `build` reads `NAME.rtb` in place of `NAME.rto`. `std\` has no such files, so make them once from the library's sources: `tests/windows/compiler/reference.sh` writes those as `lib\`, here `reference\lib\`.
+For `-O3`, `build` reads `NAME.rtb` in place of `NAME.rto`. These are the bodies, which `bootstrap/windows.sh` writes as `std\NAME.bodies`: copy each to `lib\NAME.rtb`, as the lines below do.
 
 If `NAME.rts` is beside `NAME.rti`, `build -O3` links it in place of compiling that crate again with your program. `bootstrap/windows.sh` writes these objects as `std\NAME.optimized`: copy each to `lib\NAME.rts`, from the same run that wrote the `.rti`, `.rtc` and `.rtb` beside it. An object records the bodies that it was made from, and the build refuses one that was not made from the files beside it, with a message that names it: copy the right file, or remove it to compile that crate again with the program. It has to be an object that `windows.sh` wrote. Without them every crate is compiled in full on each build, which took 15 s for a program of ten lines on 8 cores, and with them 1.6 s. The program has the same bytes either way.
 
-    $below = @{ core = @(); global = @('core'); os = @('core'); access = @('core', 'os'); heap = @('core', 'access', 'os')
-        alloc = @('core', 'global'); std = @('core', 'access', 'alloc', 'global', 'heap', 'os') }
-    foreach ($n in $names) {
-        $options = @()
-        foreach ($d in $below[$n]) { $options += '--interface', "std\$d.interface", '--codegen-interface', "std\$d.codegen-interface" }
-        .\rattle.exe bodies --target x86_64-windows --library-crates $libraries --crate-name $n `
-            --output "lib\$n.rtb" @options "reference\lib\$n\src\lib.rt"
-    }
+    foreach ($n in $names) { Copy-Item "std\$n.bodies" "lib\$n.rtb" }
     .\rattle.exe build --unproved -O3 --whole-program --target x86_64-windows `
         --library-crates $libraries --crate-name app --output hello.exe `
         @built "app=hello.rt,$libraries"
@@ -145,6 +138,7 @@ systems with Rust is mostly right here too. These are the places where one that 
 | What the program does | Rust on Windows | Rattle on Windows |
 |---|---|---|
 | It reads `raw_os_error()`, or prints an error | Windows' number, and a text in the system's language | Linux's number and an English text: for a folder that isn't empty 39 and not 145. `kind()` is the same but for the rows below |
+| It calls Windows itself, and makes an error of `GetLastError()` or `WSAGetLastError()` with `io::Error::from_raw_os_error` | The right error | The number is read as Linux's, so `kind()` is wrong. `io::Error::last_os_error()` has Rust's `kind()`, but for three kinds that `ErrorKind` lacks (`TooManyOpenFiles`, `FilesystemLoop`, `InputOutputError`: `Uncategorized`), and a Linux number for `raw_os_error()` |
 | A socket's read runs into its timeout | `TimedOut` | `WouldBlock`. Ask for both, as Rust's documentation says |
 | It sets a socket's timeout to more than 24 days | Cut to 49 days | Cut to 24 days |
 | It receives a datagram into a buffer that is too small | An error | The part that fits. The rest is lost |
@@ -168,26 +162,37 @@ systems with Rust is mostly right here too. These are the places where one that 
 same program that agree. It ran on Windows 11 on 24 December 2026, and was compared with rustc 1.97.1. It doesn't cover everything
 that `std` has.
 
+## `cargo rattle prove` on Windows
+
+`cargo-rattle prove` checks the contracts of your package on Windows too, if the compiler package has a proof kit: a folder `prove` with the results for its own `rattle.exe`. A package without one says so and proves nothing.
+
+| | |
+|---|---|
+| Covered | The program for `x86_64-linux`, made of the files that a build on Linux reads, by the same steps as there. If a source file is found on Windows by a name that Linux finds nothing by, as `Geo.rt` for `mod geo;`, `prove` refuses. [One rare case](../../stack/cargo-rattle/README.md#prove-a-package) is left |
+| Not covered | Every `.exe`, also the one that `cargo-rattle build` makes of the same package: its machine code, the calls into Windows, and each file `NAME.windows.rt`. `cargo-rattle status` lists those files |
+
+Each `Proved` names the target and says that it is not for Windows. In the JSON it is `target` of [the last line](../../stack/cargo-rattle/PROVE-JSON.md#the-last-line).
+
 ## What is missing
 
 Taken from the pages named in each row. The numbers are those of the day they were measured.
 
 | Gap | What is true today |
 |---|---|
-| An installer | None. The release has a zip, and GitHub builds one of the tree each week for testing. Neither is signed, so Windows may warn you |
-| Proofs | None for Windows. `--unproved` is required, and a step that makes or checks a proof refuses `--target x86_64-windows`, since nothing models Windows. A `rattle.exe` has no verdict. This is the roadmap's A2 level for a target: calls into the OS would be stated assumptions, and even that model is not written |
+| A signed download | None. The release's zip, which `install.ps1` and Scoop take, and the one that GitHub builds of the tree each week for testing are not signed, so Windows may warn you |
+| Proofs | None of a program for Windows. `--unproved` is required, and a step that makes or checks a proof refuses `--target x86_64-windows`. A `rattle.exe` has no verdict. The roadmap aims at level A2 here: calls into the OS would be stated assumptions. [`win-model/win-user`](../../win-model/win-user/README.md) states them for 88 functions and is tested on one machine, but no proof uses it yet, and nothing models how Windows loads a program |
 | The compiler on Windows | A preview, built by cross-compiling. The checklist says `No` |
 | The standard library | Most system calls have no Windows body yet and answer `-38` (`ENOSYS`). Programs that reach one can fail to link and say which |
 | Programs | Of 441 test programs, 18 are not run on Windows (they say `#![targets("x86_64-linux")]`, or link C or Rust code, or need a signal). Of the 423 that run, 416 give the expected result and 7 are known to fail: raw socket options, `read_vectored` of a pipe, `dup2` onto descriptors 1 and 2, `TcpStream::try_clone`, `UnixStream::pair` and file attributes. Measured on `main` 54f640de4. [The list with each cause](../tests/windows/programs/README.md) |
 | Threads | Windows gives each thread its whole stack at once, 8 MiB, where Linux gives a page when it is first used. 1,000 threads that do nothing took 8.1 GB of the memory that Windows can promise (the page file counts), of which they used 29 MB. Where that is not there, `spawn` fails. `thread::Builder::stack_size` asks for less, down to 256 KiB |
-| Debugging | The code uses the red zone and has no unwind data, so a Windows exception handler cannot walk its frames. A panic ends the process with `0xC000001D`, and a stack overflow or full heap with `0x80000003` |
+| Debugging | The code has no unwind data, so a Windows exception handler cannot walk its frames. A panic ends the process with `0xC000001D`, and a stack overflow or full heap with `0x80000003` |
 | Windows ARM64 | Not built. It is part of [#30](https://github.com/rattle-foundation/rattle/issues/30) |
 | Self-rebuild | [`tests/windows/self-build`](../tests/windows/self-build/README.md) checks that the Windows compiler can rebuild itself, byte for byte. It is a test, not part of the steps above |
 
 Other pieces that run on Windows:
 
-- **AnTT** is being ported. Its CI lanes build it on Windows and run its tests there every day (`platforms.yml`, `windows-tests.yml`). They are experimental and not required checks. The checklist lists "AnTT runs on Windows" as `No`. [How its cache tells builds apart on Windows](../../antt/docs/windows-build-id.md).
-- **`cargo rattle`** is a Python script. The package has `cargo-rattle.exe`, which Cargo finds on Windows and which starts the script with the Python on your machine; from a checkout, run it as `python path\to\cargo-rattle`. [Its README](../../stack/cargo-rattle/README.md#install) says how. Its `test` and `install` commands need Bazel and a Linux compiler.
+- **AnTT** is being ported. Its CI lanes build it on Windows and run its tests there every day (`platforms.yml`). They are experimental and not required checks. The checklist lists "AnTT runs on Windows" as `No`. [How its cache tells builds apart on Windows](../../antt/docs/windows-build-id.md).
+- **`cargo rattle`** is a Python script. The package has `cargo-rattle.exe`, which Cargo finds on Windows and which starts the script with the Python on your machine; from a checkout, run it as `python path\to\cargo-rattle`. [Its README](../../stack/cargo-rattle/README.md#install) says how. `cargo-rattle test` runs your `#[test]` functions there. `install` needs Bazel and a Linux compiler.
 
 ## Where to read more
 

@@ -10,7 +10,7 @@ use crate::limit::{Limit, Meter, limit, stack_address};
 use crate::machine::{Machine, Memory};
 use std::cell::Cell;
 use std::marker::PhantomData;
-use std::ops::Range;
+use std::ops::{Index, Range};
 use std::sync::atomic::Ordering::{Relaxed, Release};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex};
@@ -755,8 +755,25 @@ impl Drop for Words {
     }
 }
 
-/// So many words of a room, and of what is mapped past its end, that no `u16` lies outside.
-pub type Window = [Cell<u64>; 1 << 16];
+/// The words from a place of a room on that a [`Window`] reaches: so many that no `u16` lies outside, and as many are mapped past the
+/// room's end.
+pub const WINDOW: usize = 1 << 16;
+
+/// A place in a room, from which [`WINDOW`] words are reached by their number. It borrows none of them: a reference is made of the one
+/// word that is asked for, so none covers memory that is not committed.
+#[derive(Clone, Copy)]
+pub struct Window<'h>(*const Cell<u64>, PhantomData<&'h Cell<u64>>);
+
+impl Index<usize> for Window<'_> {
+    type Output = Cell<u64>;
+
+    #[inline(always)]
+    fn index(&self, k: usize) -> &Cell<u64> {
+        assert!(k < WINDOW);
+        // SAFETY: the place lies in the room, a window more is mapped, and the room is borrowed as long as this is.
+        unsafe { &*self.0.add(k) }
+    }
+}
 
 /// Words for one thread at a time, zero at first; a power of two of them.
 pub struct Cells(*mut Cell<u64>, usize);
@@ -764,7 +781,8 @@ pub struct Cells(*mut Cell<u64>, usize);
 // SAFETY: it owns its mapping, and a `Room` cannot leave the thread that borrows it.
 unsafe impl Send for Cells {}
 
-/// A borrow of them, in which a place is cut to their number.
+/// A borrow of them, in which a place is cut to their number. Where memory is charged when it is committed, a word is asked for only
+/// once [`Room::ensure`] has named it.
 #[derive(Clone, Copy)]
 pub struct Room<'h> {
     base: *const Cell<u64>,
@@ -775,11 +793,11 @@ pub struct Room<'h> {
 
 impl Cells {
     /// None: the address space is not to be had. Where memory is charged when it is committed (Windows) nothing is committed yet:
-    /// [`ensure`] does that for every word that is to be read or written, before it is. Elsewhere pages cost nothing until they are
+    /// [`Room::ensure`] does that for every word that is to be read or written, before it is. Elsewhere pages cost nothing until they are
     /// touched.
     pub fn new(len: usize) -> Option<Cells> {
         assert!(len.is_power_of_two());
-        reserve_lazily(len + size_of::<Window>() / 8).map(|base| Cells(base, len))
+        reserve_lazily(len + WINDOW).map(|base| Cells(base, len))
     }
 
     pub fn room(&self) -> Room<'_> {
@@ -806,9 +824,9 @@ fn reserve_lazily<T>(len: usize) -> Option<*mut T> {
 
 /// The bytes of these words that the system has committed (the tests' way to see what `ensure` does).
 #[cfg(all(test, windows, not(miri)))]
-fn committed_in(words: &[Cell<u64>]) -> usize {
+fn committed_in(room: Room) -> usize {
     // SAFETY: it reads the system's list of pages, not the pages.
-    unsafe { libc::committed(words.as_ptr().cast(), size_of_val(words)) }
+    unsafe { libc::committed(room.base.cast(), room.len() * 8) }
 }
 
 /// Whether nothing is mapped where these words began.
@@ -818,56 +836,59 @@ fn freed(words: *const Cell<u64>) -> bool {
     unsafe { libc::is_free(words.cast()) }
 }
 
-/// Whether memory is charged when it is committed, so that [`Cells::new`] commits nothing, and [`ensure`] does.
+/// Whether memory is charged when it is committed, so that [`Cells::new`] commits nothing, and [`Room::ensure`] does.
 pub const LAZY: bool = cfg!(all(windows, not(miri)));
-
-/// Makes the pages of these words of a [`Cells::new`] ready to be read and written, and keeps what they hold. False if the
-/// system will not commit them: the limit on memory. Where memory is charged when it is touched, there is nothing to do.
-#[cfg(all(windows, not(miri)))]
-#[must_use]
-pub fn ensure(words: &[Cell<u64>]) -> bool {
-    let all = words.as_ptr_range();
-    let bytes = size_of_val(words);
-    // SAFETY: the range lies in the reservation of the cells that the caller borrowed it from; no content is changed.
-    bytes == 0 || unsafe { libc::commit(all.start.cast_mut().cast(), bytes) } == 0
-}
-
-#[cfg(not(all(windows, not(miri))))]
-#[inline(always)]
-#[must_use]
-pub fn ensure(_: &[Cell<u64>]) -> bool {
-    true
-}
 
 impl<'h> Room<'h> {
     #[inline(always)]
     pub fn at(self, place: usize) -> &'h Cell<u64> {
-        &self.window(place)[0]
+        // SAFETY: the mapping lives as long as the borrow, all zeros is a value, and the place is cut to the room.
+        unsafe { &*self.base.add(place & self.mask) }
     }
 
+    /// How many words it has.
     #[inline(always)]
-    pub fn all(self) -> &'h [Cell<u64>] {
-        // SAFETY: the mapping lives as long as the borrow, and all zeros is a value.
-        unsafe { std::slice::from_raw_parts(self.base, self.mask + 1) }
+    pub fn len(self) -> usize {
+        self.mask + 1
     }
 
+    /// These words of it, all of which are committed where that has to be done.
     #[inline(always)]
-    fn window(self, place: usize) -> &'h Window {
-        // SAFETY: the same; the place is cut to the room, and a window more is mapped.
-        unsafe { &*self.base.add(place & self.mask).cast() }
+    pub fn words(self, at: Range<usize>) -> &'h [Cell<u64>] {
+        assert!(at.start <= at.end && at.end <= self.len());
+        // SAFETY: the mapping lives as long as the borrow, all zeros is a value, and the range lies in the room.
+        unsafe { std::slice::from_raw_parts(self.base.add(at.start), at.end - at.start) }
+    }
+
+    /// Makes the pages of these words ready to be read and written, and keeps what they hold. False if the system will not commit them:
+    /// the limit on memory. Where memory is charged when it is touched, there is nothing to do. It borrows none of the words.
+    #[inline(always)]
+    #[must_use]
+    pub fn ensure(self, at: Range<usize>) -> bool {
+        assert!(at.start <= at.end && at.end <= self.len() + WINDOW);
+        #[cfg(all(windows, not(miri)))]
+        {
+            let (from, bytes) = (self.base.wrapping_add(at.start), (at.end - at.start) * 8);
+            // SAFETY: the range lies in the reservation of the cells that the room borrows; no content is changed.
+            bytes == 0 || unsafe { libc::commit(from.cast_mut().cast(), bytes) } == 0
+        }
+        #[cfg(not(all(windows, not(miri))))]
+        {
+            true
+        }
     }
 
     /// From a place that needs no cutting, unless the caller is wrong.
     #[inline(always)]
-    pub fn from(self, place: usize) -> &'h Window {
+    pub fn from(self, place: usize) -> Window<'h> {
         assert!(place <= self.mask);
-        self.window(place)
+        Window(self.base.wrapping_add(place), PhantomData)
     }
 
     /// Where the window begins.
     #[inline(always)]
-    pub fn place(self, it: &Window) -> usize {
-        it.as_ptr().addr().wrapping_sub(self.base.addr()) / 8
+    pub fn place(self, it: Window) -> usize {
+        it.0.addr().wrapping_sub(self.base.addr()) / 8
     }
 }
 
@@ -945,7 +966,7 @@ pub(crate) fn commit_at_most(bytes: u64) {
 impl Drop for Cells {
     fn drop(&mut self) {
         // SAFETY: the mapping is this value's own, and no borrow of it is left.
-        unsafe { libc::munmap(self.0.cast(), self.1 * 8 + size_of::<Window>()) };
+        unsafe { libc::munmap(self.0.cast(), (self.1 + WINDOW) * 8) };
     }
 }
 

@@ -2,7 +2,7 @@
 
 An HTTP/1.1 client for the Rattle back end, on `std::net`: it connects, writes one request and reads the answer. Every decision lives in pure modules with no I/O (`url`, `request`, `response`, `cookie`), so they can be proved; what remains in `lib.rs` is a small amount of trusted I/O. Tracking: [#35](https://github.com/rattle-foundation/rattle/issues/35).
 
-`http://` is plain: use it for services on a private network, never across the internet. **`https://` and `wss://` are TLS 1.3 ([#35](https://github.com/rattle-foundation/rattle/issues/35)) and need `Options.tls`, the roots to trust** (DER certificates, `client::Roots`). Without them the URL is refused with `BadUrl` before any connection is made: there is no way to ask for no check, and nothing is downgraded to plain. The server's certificate must chain to one of the roots, be for the host of the URL (the name that is checked, as written there), and be valid now (the system clock, read once for each handshake). The server's certificate comes first in the chain. The others may come in any order, because `x509::verify` builds the path. **This code has had no outside review** (see `tls` and `x509`). The client offers ChaCha20-Poly1305 and AES-128-GCM, with X25519 or P-256 key exchange, so a server that takes only AES-256-GCM cannot be reached yet.
+`http://` is plain: use it for services on a private network, never across the internet. **`https://` and `wss://` are TLS 1.3 ([#35](https://github.com/rattle-foundation/rattle/issues/35)) and need `Options.tls`, the roots to trust** (DER certificates, `client::Roots`). Without them the URL is refused with `BadUrl` before any connection is made: there is no way to ask for no check, and nothing is downgraded to plain. The server's certificate must chain to one of the roots, be for the host of the URL (the name that is checked, as written there), and be valid now (the system clock, read once for each handshake). The server's certificate comes first in the chain. The others may come in any order, because `x509::verify` builds the path. **This code has had no outside review** (see `tls` and `x509`). The client offers ChaCha20-Poly1305 and AES-128-GCM, with X25519MLKEM768, X25519 or P-256 key exchange (the first protects recorded traffic against a later quantum computer; certificates stay classical), so a server that takes only AES-256-GCM cannot be reached yet.
 
 ```rust
 use client::{request::Request, send, Options, Roots};
@@ -28,6 +28,7 @@ println!("{} {}", answer.status, String::from_utf8_lossy(&answer.body));
 | Part | What it does |
 |---|---|
 | `Url::parse` | `http://` and `https://` (`secure`). A host name, a dotted IPv4 address or `[IPv6]` (a host that ends in a number, such as `0x7f.1`, `127.1` or `1.2.3.`, is refused unless it is a dotted IPv4 address, so that the host that a caller sees is the one that is dialed), and a port (default 80, 443 for `https`). `user@host` is refused, the fragment is dropped, an empty path becomes `/` |
+| `Url::join` | Reads a reference, such as the `Location` of a redirect, at a URL (RFC 3986 section 5.2): a whole URL, `//host/path`, `/path`, `../path` or `?query`. The answer obeys the rules of `Url::parse`, and `to_string` gives the text that `Request::new` takes |
 | `Request` | `new(method, url)` takes `GET`, `HEAD`, `POST` or any other token. `header` and `body` add your own fields and body. `expect_continue()` opts into `Expect: 100-continue`. `Host`, `Content-Length`, `Transfer-Encoding` and `Connection` are written by the client and refused if you set them; a method, name or value that could split the request is refused when you give it |
 | `send` | One request for each connection, always `Connection: close`. Skips up to 8 `1xx` answers and returns the final one. A 4xx or 5xx is an answer, not an error, also when it comes before the server has read the whole body A request with `expect_continue()` sends `Expect: 100-continue` (RFC 9110 section 10.1.1): the head goes first, the client waits for `100 Continue` with a short deadline (never past `timeout`), then sends the body. A final status instead of `100` (a `401` or `417` say) is returned without the body being sent; other `1xx` answers are skipped; if no answer arrives in time the body is sent anyway |
 | `send_via` / `open_via` | Like `send` and `open`, but through a forward proxy (`proxy::Proxy`): connects to the proxy and writes the target in absolute-form (RFC 9112 section 3.2.2), with the `Host` of the target. For `https://` and `Options.tls`, asks the proxy for a tunnel with `CONNECT` and runs TLS inside it (an answer that is not 2xx is `Error::Tunnel(status)`). `Proxy-Authorization` goes to the proxy only, when the proxy has one |
@@ -42,7 +43,17 @@ The body ends where RFC 9112 section 6.3 says: none for HEAD, 204 and 304; chunk
 
 `Options` (every field can be changed; it is `Clone` and no longer `Copy`, since `tls` holds the roots): `timeout` 30 s for the whole exchange, the TLS handshake included, so a server that sends a byte now and then cannot hold the caller; `max_head` 16 KiB (also the limit of a chunk size line and of the trailer section); `max_headers` 100 (also the most trailer fields); `max_body` 10 MiB; `tls` none (no `https://` and no `wss://`). One limit is not an option: size lines may add up to at most 16 KiB beyond 16 bytes a chunk and two for each byte of data, so a body of one byte chunks in long lines is refused as too large (`http::chunked::MAX_EXCESS`). A refused body may have cost up to one read buffer (8 KiB) more than `max_body` from the socket.
 
-Redirects are not followed: the 3xx answer is returned, because a client that follows blindly can be sent to a place (another host, an internal address) the caller never named.
+Redirects are not followed: the 3xx answer is returned, because a client that follows blindly can be sent to a place (another host, an internal address) the caller never named. To follow one, join its `Location` to the URL of the request, and check where it leads:
+
+```rust
+let answer = send(&request, &options)?;
+if let Some(location) = answer.header("Location") {
+    let next = request.url().join(location)?;
+    if (&next.host, next.port, next.secure) == (&request.url().host, request.url().port, request.url().secure) {
+        let answer = send(&Request::new("GET", &next.to_string())?, &options)?;
+    }
+}
+```
 
 ```rust
 use client::pool::{Limits, Pool};
@@ -62,3 +73,18 @@ Not here yet: the system's roots, the `TLS_AES_256_GCM_SHA384` suite for servers
 ```sh
 stack/test.sh client
 ```
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh url 1200   # or cookie; from this folder
+```
+
+Two libFuzzer targets, built with rustc and linked with the libFuzzer of clang (no crate).
+
+| Target | Reads | Checks, besides the absence of a panic |
+|---|---|---|
+| `url` | any UTF-8 as a URL, and a reference read at it | the target holds no byte that could end or split the request line and the port is one that was read; a URL read, written out and read again is the same URL, the one a reference gives included |
+| `cookie` | any bytes as `Set-Cookie` fields | the jar stays within its limits; every cookie it keeps is sent to the host and the path it was set for; an answer over plain `http` stores no `Secure` cookie and takes none that is already there |
+
+**First run:** AlxcBTW, on Linux at `8e5bb81b4` with clang 21, ten minutes each on one core: `url` 214,257,981 inputs, `cookie` 20,222,546 inputs, nothing found.

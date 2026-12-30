@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it compares with the first value of all and never remembers the newest one.
+#[total]
+pub fn dedup(values: &[u32]) -> Vec<u32>
+    ensures { result ≡ specs.dedup values.now }
+{
+    let mut kept = Vec::new();
+    let mut last = None;
+    for &value in values {
+        if last != Some(value) {
+            kept.push(value);
+        }
+        if last.is_none() {
+            last = Some(value);
+        }
+    }
+    kept
+}

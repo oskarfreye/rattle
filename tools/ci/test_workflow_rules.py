@@ -1,10 +1,13 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 """workflow_rules.py: one planted fault for each rule, and the real workflows pass."""
-import sys
+import re
+import shlex
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workflow_rules as W  # noqa: E402
@@ -298,19 +301,12 @@ class BaseChange(unittest.TestCase):
         m = re.search(r"\n  [a-z0-9-]+:\n", job[3:])
         return job[:m.start() + 3] if m else job
 
-    def test_a_change_of_the_base_starts_the_checks_again(self):
+    def test_ci_does_not_run_on_an_edit_and_runs_again_on_a_reopen(self):
+        # A run that an edit starts would be the newest one of the workflow: it would either hide `ci-ok` or cost a whole run.
         text = self.text()
-        self.assertRegex(text, r"\n  pull_request:\n(?:    #[^\n]*\n)*    types: \[[^\]]*\bedited\b[^\]]*\]")
-        plan = self.job("plan")
-        self.assertIn("github.event.action != 'edited' || github.event.changes.base != null", plan.split("runs-on:")[0])
-
-    def test_an_edit_of_the_title_cancels_no_run_and_a_change_of_the_base_replaces_the_older_one(self):
-        text = self.text()
-        conc = text[text.index("\nconcurrency:\n"):text.index("\nenv:\n")]
-        quick = "(github.event.action != 'edited' || github.event.changes.base != null)"
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' && " + quick + " }}", conc)
-        self.assertIn(quick + " && format('pr-{0}', github.event.pull_request.number)", conc)
-        self.assertIn("format('edit-{0}', github.run_id)", conc)
+        on = text[text.index("\non:\n"):text.index("\npermissions:")]
+        types = re.search(r"\n  pull_request:\n(?:    #[^\n]*\n)*    types: \[([^\]]*)\]", on).group(1)
+        self.assertEqual(sorted(types.replace(" ", "").split(",")), ["opened", "ready_for_review", "reopened", "synchronize"])
 
     def test_a_job_that_runs_when_another_was_skipped_still_needs_the_plan_to_have_run(self):
         import re
@@ -321,15 +317,52 @@ class BaseChange(unittest.TestCase):
                 # or the job waits for one that does (the stamp), which a skipped plan skips
                 self.assertTrue("needs.plan.result == 'success'" in cond or "needs.rattle-stamp.result == 'success'" in cond, name)
 
-    def test_the_gate_is_not_made_by_an_edit_of_the_text_and_is_red_for_a_base_that_is_not_the_default(self):
+    def test_the_gate_is_red_for_a_base_that_is_not_the_default(self):
         job = self.job("ci-ok")
-        head = job[:job.index("runs-on:")]
-        self.assertIn("github.event.action == 'edited' && github.event.changes.base == null && 'ci-edit' || 'ci-ok'", head)
-        self.assertIn("always() && (github.event.action != 'edited' || github.event.changes.base != null)", head)
         guard = job[job.index("A run against another base"):job.index("- id: pick")]
         self.assertIn("github.event.pull_request.base.ref != github.event.repository.default_branch", guard)
         self.assertIn("exit 1", guard)
         self.assertLess(job.index("A run against another base"), job.index("gate.py"))
+
+
+class RequiredChecks(unittest.TestCase):
+    """A required check must report for every pull request and every merge group, or a change waits for it for ever."""
+
+    def test_every_run_of_a_required_checks_workflow_makes_the_check(self):
+        # GitHub judges a required check by the newest run of each workflow on the head commit. A run whose job is skipped, or goes
+        # by another name, hides the check that an older run passed.
+        for context in ("ci-ok", "contracts", "description"):
+            name = "ci" if context == "ci-ok" else context
+            text = (ROOT / ".github/workflows" / f"{name}.yml").read_text(encoding="utf-8")
+            job = text[text.index(f"\n  {context}:\n") + 1:]
+            end = re.search(r"\n  [a-z0-9-]+:\n", job)
+            job = job[:end.start()] if end else job
+            head = job[:job.index("    steps:\n")]
+            self.assertIn(f"\n    name: {context}\n", head)
+            conditions = re.findall(r"^    if: (.*)$", head, re.M)
+            # ci-ok has other jobs before it, so it needs always(); the other two have none and take no condition.
+            self.assertEqual(conditions, ["${{ always() }}"] if context == "ci-ok" else [], context)
+
+    def test_every_required_check_has_a_workflow_that_runs_for_both_events_and_for_every_path(self):
+        import json
+        ruleset = json.loads((ROOT / ".github/rulesets/main.json").read_text(encoding="utf-8"))
+        rule = next(r for r in ruleset["rules"] if r["type"] == "required_status_checks")
+        contexts = [c["context"] for c in rule["parameters"]["required_status_checks"]]
+        self.assertEqual(sorted(contexts), ["ci-ok", "contracts", "description"])
+        for context in contexts:
+            name = "ci" if context == "ci-ok" else context
+            text = (ROOT / ".github/workflows" / f"{name}.yml").read_text(encoding="utf-8")
+            on = text[text.index("\non:\n"):text.index("\npermissions:")]
+            self.assertIn("  pull_request:", on, context)
+            self.assertIn("  merge_group:", on, context)
+            self.assertNotIn("paths", on, context)
+            self.assertNotIn("branches", on, context)
+
+    def test_the_contracts_job_does_nothing_in_the_merge_queue_and_reads_the_change_only_for_a_pull_request(self):
+        text = (ROOT / ".github/workflows/contracts.yml").read_text(encoding="utf-8")
+        steps = text[text.index("    steps:\n"):]
+        self.assertIn("if: ${{ github.event_name == 'merge_group' }}", steps)
+        self.assertEqual(steps.count("if: ${{ github.event_name == 'pull_request' }}"), 4)
 
 
 class CompilerCache(unittest.TestCase):
@@ -346,9 +379,29 @@ class CompilerCache(unittest.TestCase):
         self.assertIn('elif python3 -B trusted/tools/ci/compiler.py main-sums --key "$KEY" --repo "$REPO"', said)
         self.assertIn("[ \"$HIT\" = true ]", said)
 
+    def test_a_change_to_a_build_file_is_checked_against_the_list_of_manual_tests(self):
+        text = self.read(".github/workflows/ci.yml")
+        job = text[text.index("\n  rattle-select:\n"):text.index("\n  rattle-stamp:")]
+        self.assertIn("manual_tests.py", job)
+        step = job[job.index("- name: Every manual test that no run reaches"):job.index("- uses: actions/upload-artifact")]
+        self.assertIn('python3 -B "$TOOLS/tools/ci/manual_tests.py" check --root rattle', step)
+        self.assertIn("manual-tests", step)
+        patterns = step.replace("\\\n", " ").split("git diff --quiet --no-renames HEAD^1 HEAD -- ", 1)[1].split("; then", 1)[0]
+        wanted = {"rattle/BUILD", "rattle/lib/BUILD.bazel", "rattle/pkg/défs.bzl", "rattle/rules.bzl",
+                  "rattle/MODULE.bazel", "rattle/tests/manual-tests.txt"}
+        with TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+            for path in wanted | {"rattle/src/lib.rt", "rattle/REBUILD", "antt/BUILD.bazel"}:
+                file = Path(tmp, path)
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.touch()
+            found = subprocess.check_output(["git", "ls-files", "--others", "-z", "--", *shlex.split(patterns)], cwd=tmp)
+        self.assertEqual(set(found.decode().rstrip("\0").split("\0")), wanted)
+        self.assertLess(job.index("- id: select"), job.index("- name: Every manual test that no run reaches"))
+
     def test_the_jobs_that_ask_what_main_published_may_read_the_runs_of_the_repository(self):
         text = self.read(".github/workflows/ci.yml")
-        for name in ("rattle-stamp", "rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs"):
+        for name in ("rattle-stamp", "rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs", "rattle-remote"):
             job = text[text.index(f"\n  {name}:\n"):]
             head = job[:job.index("steps:")]
             self.assertIn("      actions: read\n", head, name)
@@ -467,6 +520,160 @@ class WritePermission(unittest.TestCase):
 
     def test_issues_write_is_allowed_only_to_the_lanes_that_report(self):
         self.assertTrue(any("write permission issues" in p for p in problems(self.ISSUE, "ci.yml")))
+
+
+REMOTE = GOOD.replace("  a:\n    runs-on: ubuntu-latest", """  rattle-remote:
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY)) }}
+    runs-on: ubuntu-latest""").replace("      - run: echo hi", """      - run: echo hi
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}""")
+
+
+class BuildBuddyStaysInOnePlace(unittest.TestCase):
+    """The nightly run is the check that does not trust BuildBuddy: no other workflow may use it, or the check is not independent."""
+
+    WORDS = ("buildbuddy", "remote_executor", "remote_cache", "remote_instance_name", "bazel_remote")
+
+    def test_only_ci_yml_and_the_files_of_the_remote_run_name_it(self):
+        for f in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            if f.name == "ci.yml":
+                continue
+            text = f.read_text(encoding="utf-8").lower()
+            self.assertEqual([w for w in self.WORDS if w in text], [], f.name)
+
+    def test_the_composite_actions_do_not_name_it_either(self):
+        for f in sorted((ROOT / ".github/actions").glob("*/action.yml")):
+            text = f.read_text(encoding="utf-8").lower()
+            self.assertEqual([w for w in self.WORDS if w in text], [], str(f))
+
+    def test_the_night_runs_the_shards_of_github_for_every_test_and_proof(self):
+        text = (ROOT / ".github/workflows/nightly.yml").read_text(encoding="utf-8")
+        for want in ("bazel_select.py\" select --root . --all", "--kind tests --index", "--kind proofs --index", "tools/ci/lanes.py"):
+            self.assertIn(want, text)
+
+
+class BuildBuddyGivesNoVerdictFromACache(unittest.TestCase):
+    """A pass must not rest on anything that was there before the run, whoever may write the cache."""
+
+    def command(self, verb):
+        import remote
+        return remote.bazel_command("bazel", verb, ["--lockfile_mode=error"], "pr-1-x", "helper", "targets")
+
+    def test_bazel_takes_no_cached_result_and_no_action_may_be_answered_by_another_ones_run(self):
+        for verb in ("test", "build"):
+            command = self.command(verb)
+            for flag in ("--noremote_accept_cached", "--modify_execution_info=.*=+no-remote-cache", "--disk_cache="):
+                with self.subTest(verb=verb, flag=flag):
+                    self.assertIn(flag, command)
+                    # after --config, so that nothing that the config or an rc file says comes later
+                    self.assertGreater(command.index(flag), command.index("--config=buildbuddy"))
+
+    def test_the_rc_file_of_the_remote_run_takes_nothing_back(self):
+        text = (ROOT / "tools/ci/buildbuddy.bazelrc").read_text(encoding="utf-8")
+        flags = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+        for word in ("--remote_accept_cached", "modify_execution_info", "disk_cache", "repo_contents_cache"):
+            self.assertNotIn(word, flags)
+        self.assertIn("--remote_default_exec_properties=use-self-hosted-executors=false", flags)
+
+    def test_no_repository_rule_is_answered_by_the_cache(self):
+        import remote
+        self.assertEqual(remote.FRESH_STARTUP, ["--noexperimental_remote_repo_contents_cache"])
+        self.assertIn("*FRESH_STARTUP]", (ROOT / "tools/ci/remote.py").read_text(encoding="utf-8"))
+
+
+class BuildBuddyRunsWhereTheShardsRun(unittest.TestCase):
+    """The job restores main's compiler as the shards do: a cache entry is found only under its path and compression tool, and
+    in a job container both differ. Only the Bazel client runs in the image of the remote machines."""
+
+    def job(self):
+        return W.jobs((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["rattle-remote"]
+
+    def test_the_job_has_no_container_of_its_own(self):
+        self.assertFalse([line for line in self.job() if line.startswith("    container:")])
+
+    def test_the_client_runs_in_the_very_image_that_the_remote_machines_run(self):
+        rc = (ROOT / "tools/ci/buildbuddy.bazelrc").read_text(encoding="utf-8")
+        image = re.search(r"container-image=docker://(\S+@sha256:[0-9a-f]{64})$", rc, re.M).group(1)
+        self.assertIn(f"          IMAGE: {image}", self.job())
+        self.assertIn("docker run ", "\n".join(self.job()))
+        self.assertIn('"$IMAGE" \\', "\n".join(self.job()))
+
+
+class BuildBuddyKey(unittest.TestCase):
+    """The one secret that a pull request's workflow may read, and what it takes."""
+
+    def secret_problems(self, text, name="ci.yml"):
+        return [p for p in problems(text, name) if "key" in p or "secret" in p]
+
+    def test_the_guarded_job_of_ci_yml_may_read_the_key(self):
+        self.assertEqual(self.secret_problems(REMOTE), [])
+
+    def test_no_other_workflow_may(self):
+        self.assertTrue(self.secret_problems(REMOTE, "other.yml"))
+
+    def test_no_other_job_may(self):
+        self.assertTrue(self.secret_problems(REMOTE.replace("rattle-remote:", "rattle-other:")))
+
+    def test_each_guard_is_needed(self):
+        for term in ("github.event_name == 'pull_request' && ", "github.event.pull_request.head.repo.full_name == github.repository && ",
+                     " && contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY))"):
+            with self.subTest(term=term):
+                self.assertTrue(self.secret_problems(REMOTE.replace(term, "")))
+
+    def test_an_or_in_the_condition_undoes_the_guards(self):
+        self.assertTrue(self.secret_problems(REMOTE.replace("vars.BUILDBUDDY)) }}", "vars.BUILDBUDDY)) || true }}")))
+
+    def test_guards_under_a_not_or_inside_brackets_are_refused(self):
+        inner = REMOTE.split("if: ${{ ")[1].split(" }}")[0]
+        for cond in (f"!(true && {inner} && true)", f"! (true && {inner} && true)", f"(false && {inner} && true) == false"):
+            with self.subTest(cond=cond):
+                self.assertTrue(self.secret_problems(REMOTE.replace(inner, cond)))
+        self.assertEqual(self.secret_problems(REMOTE.replace(inner, "!cancelled() && !failure() && " + inner)), [])
+
+    def test_the_key_is_read_in_one_env_line_only(self):
+        self.assertTrue(self.secret_problems(REMOTE.replace("      - run: echo hi\n", "      - run: echo ${{ secrets.BUILDBUDDY_API_KEY }}\n")))
+        self.assertTrue(self.secret_problems(REMOTE.replace("BUILDBUDDY_API_KEY: ${{ secrets", "OTHER: ${{ secrets")))
+
+    def test_another_secret_in_the_job_is_still_refused(self):
+        self.assertTrue(self.secret_problems(REMOTE.replace("          BUILDBUDDY_API_KEY:", "          K: ${{ secrets.OTHER }}\n          BUILDBUDDY_API_KEY:")))
+
+    def test_a_second_job_with_the_same_line_is_refused(self):
+        twin = REMOTE + REMOTE.split("jobs:\n")[1].replace("rattle-remote:", "twin:")
+        self.assertTrue(self.secret_problems(twin))
+
+    def test_the_real_ci_yml_keeps_it(self):
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertEqual(self.secret_problems(text), [])
+        self.assertIn("rattle-remote:", text)
+
+
+def push_filter(name):
+    """The lines of the `push:` trigger of a workflow of this repository."""
+    text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+    return re.search(r"^  push:\n((?:    .*\n)+)", text, re.M)[1].splitlines()
+
+
+class TriggersOfMain(unittest.TestCase):
+    def test_the_cache_is_built_when_antt_changes_and_once_a_day(self):
+        push = [line.strip() for line in push_filter("cache.yml") if not line.strip().startswith("#")]
+        self.assertEqual(push, ["branches: [main]", "paths:", '- "antt/**"', '- ".github/workflows/cache.yml"'])
+        text = (ROOT / ".github/workflows/cache.yml").read_text(encoding="utf-8")
+        self.assertIn('- cron: "17 3 * * *"', text)
+
+    def test_every_workspace_whose_cache_is_saved_lies_under_antt(self):
+        # The path filter above is right only while every rust-cache of this workflow builds antt/.
+        text = (ROOT / ".github/workflows/cache.yml").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"^          workspaces: (.+)$", text, re.M)), {"antt"})
+
+    def test_the_scan_of_main_runs_for_every_file_that_a_scanner_reads(self):
+        push = "\n".join(push_filter("codeql.yml"))
+        listed = set(re.findall(r'^      - "(.+)"$', push, re.M))
+        self.assertNotIn("paths-ignore", push)
+        for wanted in ("**/*.rs", "**/Cargo.toml", "**/Cargo.lock", "**/rust-toolchain.toml", "**/*.py", "**/*.js", "**/*.mjs", "**/*.ts",
+                       "**/*.html", "**/*.json", "**/*.yml", "**/*.yaml", ".github/**"):
+            self.assertIn(wanted, listed)
+        text = (ROOT / ".github/workflows/codeql.yml").read_text(encoding="utf-8")
+        self.assertIn("  schedule:\n    - cron:", text)
 
 
 if __name__ == "__main__":

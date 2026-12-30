@@ -1,0 +1,92 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// The overwrite half of the check: four threads call many functions and compare every result with the first one, while another process
+// (inject.rs) suspends each thread, overwrites the 128 bytes below its `rsp` and resumes it. With the argument `leaky` the threads run the planted
+// fault instead (a function in tracer.dll that stores a word below `rsp` and reads it back), which has to give wrong results.
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+struct Wide {
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+}
+
+fn leaf(x: u64, y: u64) -> u64 {
+    x.wrapping_mul(31).wrapping_add(y ^ 0x9e37)
+}
+
+fn mid(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> u64 {
+    let t = leaf(a, b).wrapping_add(leaf(c, d));
+    let u = leaf(e, f).wrapping_add(leaf(g, h));
+    t ^ u.rotate_left(7)
+}
+
+fn wide(x: u64) -> Wide {
+    Wide { a: x, b: leaf(x, 1), c: leaf(x, 2), d: mid(x, 1, 2, 3, 4, 5, 6, 7) }
+}
+
+fn deep(n: u32, acc: u64) -> u64 {
+    if n == 0 {
+        acc
+    } else {
+        let w = wide(acc);
+        deep(n - 1, w.a ^ w.b.wrapping_add(w.c) ^ w.d)
+    }
+}
+
+fn work(seed: u64) -> u64 {
+    let mut s = seed;
+    for i in 0..40u64 {
+        s = mid(s, i, s >> 3, i + 1, s ^ i, i * 3, s, i);
+        s = s.wrapping_add(deep(6, s));
+    }
+    s
+}
+
+
+unsafe extern "C" {
+    fn leaky_spin(n: u64) -> u64;
+}
+
+fn run(seed: u64, seconds: u64, leaky: bool) -> (u64, u64) {
+    let expected = work(seed);
+    thread::sleep(Duration::from_millis(1000));
+    let start = Instant::now();
+    let mut rounds = 0u64;
+    let mut bad = 0u64;
+    while start.elapsed() < Duration::from_secs(seconds) {
+        for _ in 0..200 {
+            if leaky {
+                bad += unsafe { leaky_spin(1000) };
+            } else if work(seed) != expected {
+                bad += 1;
+            }
+            rounds += 1;
+        }
+    }
+    (rounds, bad)
+}
+
+fn main() -> u8 {
+    let seconds = match std::env::args().nth(1) {
+        Some(text) => text.parse::<u64>().unwrap_or(5),
+        None => 5,
+    };
+    let leaky = std::env::args().nth(2).is_some();
+    let mut handles = Vec::new();
+    for k in 0..3u64 {
+        handles.push(thread::spawn(move || run(k + 2, seconds, leaky)));
+    }
+    let (mut rounds, mut bad) = run(1, seconds, leaky);
+    for handle in handles {
+        let (r, b) = handle.join();
+        rounds += r;
+        bad += b;
+    }
+    println!("rounds {} bad {}", rounds, bad);
+    if bad == 0 { 0 } else { 1 }
+}

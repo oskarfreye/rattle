@@ -1,0 +1,74 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The condition codes that follow a compare (`cmp a, y` is `subs xzr, a, y`, whose flags are `addFlags a (wnot y) 1`): when a branch on them is taken and
+-- when not. Written once; `tools/symexec.py` names the lemma that fits the branch it finds. `y` is the second operand as the model sees it (for a
+-- register `shl c 0`, for an immediate the immediate).
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from std.Bool use false, true
+from std.Path use refl, ◌≡◌
+from a64.Word use msb, wnot, wrap
+from a64.Exec use addFlags, condHolds
+from a64.Main42Run use msb-false, msb-true
+
+-- cs (code 2): taken when y <= a
+pub condCS-true : (a y : ℕ) → a < 18446744073709551616 → y < 18446744073709551616 → y ≤ a → condHolds (addFlags a (wnot y) 1) 2 ≡ true
+condCS-true a y h1 h2 h3 = (ltb-eq-true_iff _ _).1 omega
+
+pub condCS-false : (a y : ℕ) → a < 18446744073709551616 → y < 18446744073709551616 → a < y → condHolds (addFlags a (wnot y) 1) 2 ≡ false
+condCS-false a y h1 h2 h3 = (ltb-eq-false_iff _ _).1 omega
+
+-- cc (code 3): taken when a < y
+pub condCC-true : (a y : ℕ) → a < 18446744073709551616 → y < 18446744073709551616 → a < y → condHolds (addFlags a (wnot y) 1) 3 ≡ true
+condCC-true a y h1 h2 h3 = rw hf refl
+  where
+    hf : ltb 18446744073709551615 (a + wnot y + 1) ≡ false
+    hf = (ltb-eq-false_iff _ _).1 omega
+
+pub condCC-false : (a y : ℕ) → a < 18446744073709551616 → y < 18446744073709551616 → y ≤ a → condHolds (addFlags a (wnot y) 1) 3 ≡ false
+condCC-false a y h1 h2 h3 = rw ht refl
+  where
+    ht : ltb 18446744073709551615 (a + wnot y + 1) ≡ true
+    ht = (ltb-eq-true_iff _ _).1 omega
+
+-- ge (code 10) and lt (code 11), signed, for operands below 2^63 (the sign bit clear)
+pub condGE-true : (a y : ℕ) → a < 9223372036854775808 → y < 9223372036854775808 → y ≤ a → condHolds (addFlags a (wnot y) 1) 10 ≡ true
+condGE-true a y h1 h2 h3 = rw (mx, my, mr) refl
+  where
+    mx : msb a ≡ false
+    mx = msb-false _ omega
+    my : msb (wnot y) ≡ true
+    my = msb-true _ omega omega
+    mr : msb (wrap (a + wnot y + 1)) ≡ false
+    mr = msb-false _ omega
+
+pub condGE-false : (a y : ℕ) → a < 9223372036854775808 → y < 9223372036854775808 → a < y → condHolds (addFlags a (wnot y) 1) 10 ≡ false
+condGE-false a y h1 h2 h3 = rw (mx, my, mr) refl
+  where
+    mx : msb a ≡ false
+    mx = msb-false _ omega
+    my : msb (wnot y) ≡ true
+    my = msb-true _ omega omega
+    mr : msb (wrap (a + wnot y + 1)) ≡ true
+    mr = msb-true _ omega omega
+
+pub condLT-true : (a y : ℕ) → a < 9223372036854775808 → y < 9223372036854775808 → a < y → condHolds (addFlags a (wnot y) 1) 11 ≡ true
+condLT-true a y h1 h2 h3 = rw (mx, my, mr) refl
+  where
+    mx : msb a ≡ false
+    mx = msb-false _ omega
+    my : msb (wnot y) ≡ true
+    my = msb-true _ omega omega
+    mr : msb (wrap (a + wnot y + 1)) ≡ true
+    mr = msb-true _ omega omega
+
+pub condLT-false : (a y : ℕ) → a < 9223372036854775808 → y < 9223372036854775808 → y ≤ a → condHolds (addFlags a (wnot y) 1) 11 ≡ false
+condLT-false a y h1 h2 h3 = rw (mx, my, mr) refl
+  where
+    mx : msb a ≡ false
+    mx = msb-false _ omega
+    my : msb (wnot y) ≡ true
+    my = msb-true _ omega omega
+    mr : msb (wrap (a + wnot y + 1)) ≡ false
+    mr = msb-false _ omega

@@ -365,6 +365,21 @@ class AddPathTests(unittest.TestCase):
         self.assertNotIn(b"\r", (self.program / "Rattle.json").read_bytes())
         self.assertIn("already", self.add("--path", "../tiny"))
 
+    def test_it_adds_the_packages_that_the_folder_takes_by_path_and_keeps_those_there(self):
+        self.package("low", "1.0.0")
+        self.package("mid", "1.1.0", packages={"low": {"version": "1.0.0", "path": "../low"}})
+        self.package("top", "1.2.0", packages={"mid": {"version": "1.1.0", "path": "../mid"},
+                                               "tiny": {"version": "0.1.1", "path": "../tiny"},
+                                               "gone": {"version": "1.0.0", "path": "../gone"}})
+        kept = {"version": "9.0.0", "path": "../other"}
+        (self.program / "Rattle.json").write_text(json.dumps({"packages": {"tiny": kept}}), encoding="utf-8")
+        out = self.add("--path", "../top")
+        self.assertIn("added low 1.0.0 (../low), which top needs", out)
+        self.assertEqual(self.written()["packages"], {
+            "tiny": kept, "top": {"version": "1.2.0", "path": "../top"},
+            "mid": {"version": "1.1.0", "path": "../mid"}, "low": {"version": "1.0.0", "path": "../low"}})
+        self.assertIn("already", self.add("--path", "../top"))
+
     def test_it_replaces_the_archive_for_the_whole_graph_and_keeps_the_rest(self):
         url = "https://example.com/tiny-0.1.0.zip"
         self.package("user", "0.2.0", requires={"tiny": "0.1.0"})

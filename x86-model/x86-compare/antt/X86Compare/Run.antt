@@ -1,0 +1,252 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Mirrors x86-compare/X86Compare/Run.lean and the verdict of Compare.lean: runs one instruction of the AnTT model from a
+-- recorded state, answers what the model leaves open as a process with one thread sees it, and says whether the state
+-- after it is one that the processor showed. `Cases` uses it.
+use X86.Base.Address.{Loc, Loc-place, PAddr}
+use X86.Base.Bits
+use X86.Base.Bits.{Byte}
+from Prim.Native.Nat use zero, suc, bit_and, bit_or, bit_xor
+use X86.Base.Table
+use X86.Std.List
+use X86.Init.{◌++◌}
+use X86.Base.Prelude.{compareNat, ◌≤ᵇ◌, ◌<ᵇ◌}
+use X86.Chip.Claim.{CpuModel-profile}
+use X86.Chip.Claim.Evidence.{manual, measured}
+use X86.Chip.Chip.Chip.{zen3}
+use X86.Config.Choice.Choice.{free}
+use X86.Config.Config.{CpuModel}
+use X86.Config.Profile.{Profile}
+use X86.Config.Profile.Policy.{always, may, never}
+use X86.Cycle.{instructionCycle}
+use X86.Init.{
+  Bool, List, Nat, Option, eqNat, addNat, subNat, mulNat, divNat, modNat, [], false, none, some, true, if◌then◌else◌, ◌#◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌∷◌, ◌==◌,
+}
+use X86.Machine.Prog.Prog.{ask, exit, ret}
+use X86.Machine.Prog.Exit.{raise, stop, resume, stuck}
+use X86.Machine.Request.Req.{any, choice, translate, translatePhysical, fetch, load, store, rmw, fence, persist, changeTlb, readApic, writeApic, platform, virt}
+use X86.Machine.Prog.{Prog}
+use X86.Sem.Sem.{run}
+use X86.State.Mxcsr
+use X86.State.Interrupt.{Exception-vector}
+use X86.Config.Profile.{Policy}
+from Prim.Native.Nat use min
+use X86.State.Regs.{Regs, HiddenRegs-initial, Gpr-number, Gpr-ofNumber}
+use X86.State.Segment
+use X86.State.Segment.{ring3, Selector-ofBits}
+use X86.State.Tiles
+use X86.State.Translation.Translation.{ok}
+use X86.State.X87
+use X86.State.Control.{Flags-ofBits, Flags-toBits, SystemFlags-ofBits}
+use X86User.Exec.PlainHost.{plainCpu, plainHost}
+use X86User.Exec.SystemRegs.{UserConfig-systemRegs}
+
+abbrev pub dataBase : Nat
+dataBase = 0x10000000
+abbrev pub dataBytes : Nat
+dataBytes = 256
+abbrev pub codeBase : Nat
+codeBase = 0x20000000
+abbrev pub codeBytes : Nat
+codeBytes = 4096
+abbrev pub codeStart : Nat
+codeStart = 0x20000800
+
+-- A state as record.c writes it: what user code sees. Vector registers and memory are one number each.
+pub record State : Type 0 where
+  pub gpr : List Nat
+  pub rip : Nat
+  pub flags : Nat
+  pub mxcsr : Nat
+  pub ymm : List Nat
+  pub memory : Nat
+
+unfoldable pub cpuWith : (amd ones : Bool) → CpuModel
+cpuWith amd ones = record (plainCpu (if amd then measured zen3 else manual) 0) {
+  result = λ _ n _. if ones then Bits.allOnes n else Bits.ofNat n 0;
+}
+
+unfoldable pub tableOf : {κ α : Type 0} (f : κ → α) → Table.Table κ α
+tableOf f = Table.ofFn f
+
+unfoldable pub pow256 : (k : Nat) → Nat
+pow256 zero = 1
+pow256 (suc k) = 256 * pow256 k
+
+unfoldable pub nth : (xs : List Nat) (i : Nat) → Nat
+nth [] _ = 0
+nth (x ∷ rest) i = if i == 0 then x else nth rest (i - 1)
+
+unfoldable pub startRegs : (s : State) → Regs
+startRegs s = record {
+  user = record {
+    gpr = Table.ofFn (λ g. Bits.ofNat 64 (nth s.gpr (Gpr-number g)));
+    rip = Bits.ofNat 64 s.rip;
+    flags = Flags-ofBits (Bits.ofNat 64 s.flags);
+    systemFlags = SystemFlags-ofBits (0x202 # 64);
+    cs = Segment.flatCode64 (Selector-ofBits (0x33 # 16)) ring3;
+    ss = Segment.flatData (Selector-ofBits (0x2B # 16)) ring3;
+    ds = Segment.flatData (Selector-ofBits (0x2B # 16)) ring3;
+    es = Segment.flatData (Selector-ofBits (0x2B # 16)) ring3;
+    fs = Segment.flatData (Selector-ofBits (0x2B # 16)) ring3;
+    gs = Segment.flatData (Selector-ofBits (0x2B # 16)) ring3;
+    vec = Table.ofFn (λ v. Bits.ofNat 512 (nth s.ymm (Bits.toNat v)));
+    mask = Table.const (0 # 64);
+    x87 = X87.initial;
+    mxcsr = Mxcsr.ofBits (Bits.ofNat 32 s.mxcsr);
+    tiles = Tiles.initial;
+    pkru = 0 # 32;
+    ssp = 0 # 64;
+  };
+  system = UserConfig-systemRegs (plainHost 0 manual).config 0;
+  hidden = HiddenRegs-initial;
+}
+
+-- The memory of a run: the data page as one number, the instruction's own bytes, and the registers that a fault restores.
+pub record World : Type 0 where
+  pub memory : Nat
+  pub code : List Byte
+  pub saved : Regs
+  -- The answers to what the model leaves open, in the order it asks; zero once they are used up.
+  pub script : List Nat
+
+unfoldable pub codeByte : (code : List Byte) (i : Nat) → Byte
+codeByte [] _ = 0xCC # 8
+codeByte (b ∷ rest) i = if i == 0 then b else codeByte rest (i - 1)
+
+unfoldable pub byte : (w : World) (a : PAddr) → Option Byte
+byte w a =
+    if dataBase ≤ᵇ a && a <ᵇ dataBase + dataBytes
+    then some (Bits.ofNat 8 (w.memory / pow256 (a - dataBase) % 256))
+    else if codeBase ≤ᵇ a && a <ᵇ codeBase + codeBytes
+    then some (if a <ᵇ codeStart then 0xCC # 8 else codeByte w.code (a - codeStart))
+    else none
+
+unfoldable pub bytesOf : (w : World) (loc : Loc) → Option (List Byte)
+bytesOf w [] = some []
+bytesOf w (a ∷ rest) = bind (byte w a) λ b. bind (bytesOf w rest) λ bs. some (b ∷ bs)
+  where
+    bind : {α β : Type 0} → Option α → (α → Option β) → Option β
+    bind none _ = none
+    bind (some x) f = f x
+
+-- How the instruction ended.
+pub data Outcome : Type 0 where
+  done : (r : Regs) (memory : Nat) → Outcome
+  -- With the registers as the fault leaves them.
+  faulted : (vector : Nat) (r : Regs) (memory : Nat) → Outcome
+  -- The model says nothing of it, or asks for what this program doesn't answer; the number says which.
+  gaveUp : (why : Nat) → Outcome
+
+unfoldable pub decide : (w : World) (most : Nat) → Nat × World
+decide w most = if most == 0 then (0 , w) else next w.script
+  where
+    next : List Nat → Nat × World
+    next [] = (0 , w)
+    next (x ∷ rest) = (min x most , record w { script = rest })
+
+-- The bytes of the data page after the writes, or none if one lies outside it.
+unfoldable pub writes : (memory : Nat) (bs : List (PAddr × Byte)) → Option Nat
+writes memory [] = some memory
+writes memory (x ∷ rest) =
+    if dataBase ≤ᵇ x.0 && x.0 <ᵇ dataBase + dataBytes
+    then writes (memory - (memory / pow256 (x.0 - dataBase) % 256) * pow256 (x.0 - dataBase)
+                 + Bits.toNat x.1 * pow256 (x.0 - dataBase)) rest
+    else none
+
+unfoldable pub ifBytes : {α : Type 0} → Option α → (none : Outcome) → (α → Outcome) → Outcome
+ifBytes none n _ = n
+ifBytes (some x) _ f = f x
+
+unfoldable pub byPolicy : Policy → (never may always : Outcome) → Outcome
+byPolicy never n _ _ = n
+byPolicy may _ m _ = m
+byPolicy always _ _ a = a
+
+-- One run of the answers: from the script as long as it lasts, and then with zero.
+unfoldable pub drive : (profile : Profile) (w : World) → Prog Regs → Outcome
+drive profile w (ret r) = done r w.memory
+drive profile w (exit (raise e)) = faulted (Bits.toNat (Exception-vector e)) w.saved w.memory
+drive profile w (exit (stop _)) = gaveUp 1
+drive profile w (exit resume) = gaveUp 2
+drive profile w (exit (stuck _)) = gaveUp 3
+drive profile w (ask (any most) k) =
+    if most ≤ᵇ 64 then (let d = decide w most in drive profile d.1 (k d.0)) else gaveUp 4
+drive profile w (ask (choice (free _)) k) = drive profile w (k false)
+drive profile w (ask (choice d) k) =
+    byPolicy (profile d) (drive profile w (k false))
+      (let r = decide w 1 in drive profile r.1 (k (r.0 == 1))) (drive profile w (k true))
+drive profile w (ask (translate la _) k) = drive profile w (k (ok (Bits.toNat la)))
+drive profile w (ask (translatePhysical a _) k) = drive profile w (k (ok a))
+drive profile w (ask (fetch loc) k) =
+    ifBytes (bytesOf w loc) (gaveUp 5) (λ bs. drive profile w (k (some bs)))
+drive profile w (ask (load loc) k) =
+    ifBytes (bytesOf w loc) (gaveUp 6) (λ bs. drive profile w (k (Bits.ofBytes (8 * List.length loc) bs)))
+drive profile w (ask (store _ bytes) k) =
+    ifBytes (writes w.memory bytes) (gaveUp 7) (λ m. drive profile (record w { memory = m }) (k tt))
+drive profile w (ask (rmw _ loc f) k) =
+    ifBytes (bytesOf w loc) (gaveUp 6) (λ bs.
+      ifBytes (writes w.memory (Loc-place loc (f (Bits.ofBytes (8 * List.length loc) bs)))) (gaveUp 7) (λ m.
+        drive profile (record w { memory = m }) (k (Bits.ofBytes (8 * List.length loc) bs))))
+drive profile w (ask (fence _) k) = drive profile w (k tt)
+drive profile w (ask (persist f) k) = drive profile (record w { saved = f w.saved }) (k tt)
+drive profile w (ask (changeTlb _) k) = drive profile w (k tt)
+drive profile w (ask readApic _) = gaveUp 8
+drive profile w (ask (writeApic _) _) = gaveUp 8
+drive profile w (ask (platform _) _) = gaveUp 9
+drive profile w (ask (virt _) _) = gaveUp 10
+
+-- One run of the instruction `code` from `s`.
+unfoldable pub runOnce : (cpu : CpuModel) (code : List Byte) (s : State) (script : List Nat) → Outcome
+runOnce cpu code s script =
+    drive (CpuModel-profile cpu manual) (record { memory = s.memory; code = code; saved = startRegs s; script = script })
+      (run instructionCycle cpu (startRegs s))
+
+-- ---- the verdict ----
+
+abbrev pub noFault : Nat
+noFault = 0xFFFFFFFF
+
+unfoldable pub build : (n : Nat) (f : Nat → Nat) → List Nat
+build zero f = []
+build (suc n) f = build n f ++ [ f n ]
+
+unfoldable pub places : (r : Regs) (memory : Nat) → List Nat
+places r memory =
+    build 16 (λ i. Bits.toNat (Table.get r.user.gpr (Gpr-ofNumber i)))
+      ++ [ Bits.toNat r.user.rip, bit_and (Bits.toNat (Flags-toBits r.user.flags)) 0xCD5, Bits.toNat (Mxcsr.toBits r.user.mxcsr) ]
+      ++ build 16 (λ i. Bits.toNat (Table.get r.user.vec (Bits.ofNat 5 i)) % pow256 32)
+      ++ [ memory ]
+
+unfoldable pub recorded : (s : State) → List Nat
+recorded s =
+    s.gpr ++ [ s.rip, bit_and s.flags 0xCD5, s.mxcsr ] ++ s.ymm ++ [ s.memory ]
+
+-- The processor's answer is among those of the model: wherever the two ways of the model differ, anything goes.
+unfoldable pub allOk : (xs ys zs : List Nat) → Bool
+allOk (x ∷ xs) (y ∷ ys) (z ∷ zs) = bit_or (bit_xor x z) (bit_xor x y) == bit_xor x y && allOk xs ys zs
+allOk [] [] [] = true
+allOk _ _ _ = false
+
+unfoldable pub judge : (fault : Nat) (after : List Nat) (zeros ones : Outcome) → Bool
+judge fault after (done r m) (done r' m') = fault == noFault && allOk (places r m) (places r' m') after
+judge fault after (faulted v r m) (faulted v' r' m') = fault == v && fault == v' && allOk (places r m) (places r' m') after
+judge _ _ _ _ = false
+
+-- `check amd code script before after fault`: the model, run as it is on that vendor, can do what the processor did.
+unfoldable pub check : (amd : Bool) (code : List Byte) (script : List Nat) (before after : State) (fault : Nat) → Bool
+check amd code script before after fault =
+    judge fault (recorded after) (runOnce (cpuWith amd false) code before script) (runOnce (cpuWith amd true) code before script)
+
+unfoldable pub hexBytes : List Nat → List Byte
+hexBytes [] = []
+hexBytes (x ∷ xs) = Bits.ofNat 8 x ∷ hexBytes xs
+
+-- `unfolding X86.Proofs.Unfold.all X86Compare.Run.mine` lets `refl` run a case.
+unfoldable pub mine : Unit {0}
+unfolding
+  cpuWith nth pow256 startRegs codeByte byte bytesOf decide writes ifBytes byPolicy drive runOnce build places recorded
+  allOk judge check hexBytes
+  X86User.Exec.SystemRegs.UserConfig-systemRegs X86User.Exec.PlainHost.plainHost X86User.Exec.PlainHost.plainCpu
+  X86User.Exec.PlainHost.plainVendor X86User.Exec.PlainHost.plainLeaves
+mine = tt

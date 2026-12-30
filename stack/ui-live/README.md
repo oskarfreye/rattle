@@ -30,15 +30,17 @@ let router = Router::new()
 | An unknown or expired session gets a new one; ids are 128 random bits | Nobody can guess their way into another browser's session |
 | A second connection to a session takes it over; the first is closed | One tab drives a session at a time |
 | The app's code (a start, a handler, a view) runs with only its own session locked | A slow event holds up nobody else |
-| A handler that panics ends only its own session | Its state may be half changed |
-| A page of another site cannot open the socket (`Origin` must match `Host`) | Its page cannot drive a session in a visitor's browser |
+| A handler that panics ends only its own session, when built with `rustc`. In a program built with Rattle [a panic aborts](../../rattle/docs/REFERENCE.md#a-panic-aborts) the whole program, and every session is lost | A panic may leave the state half changed |
+| A page of another site cannot open the socket (`Origin` must match `Host`, and `Sec-Fetch-Site`, where sent, be `same-origin` or `none`; `Live::over_tls` refuses `http://` origins too) | Its page cannot drive a session in a visitor's browser |
 | A dropped session is kept for `KEEP` (5 minutes), and at most `MAX_SESSIONS` are kept | Memory stays bounded |
+| When `MAX_SESSIONS` are kept, a new one takes the place of the one longest without its connection, and is refused only when all are connected | Connecting and dropping again and again locks nobody out |
 
 The events delivered are those `ui-web` delivers: click, input, submit and keydown. Any other is dropped. Whoever holds a session can send each of these for each element with a listener, whatever the page shows: `disabled`, `hidden` or a `maxlength` is no check. So a handler looks itself whether this visitor may do this now, as it would for a request. An input sends what `ui-web`'s would: a form field's checkbox its checked state, as `"true"` or `"false"`, and any other field its value. After an input's answer the field shows the server's view, so an edit the app refused is undone, unless a newer edit of the same field is still to be sent. A handled submit never leaves the page, because the server's answer comes too late to cancel it. The socket is plain `ws://` until the server has TLS: put a proxy that ends TLS in front of it.
 
 ```sh
 stack/test.sh ui-live
+node stack/ui-live/test_live.mjs
 python3 -B stack/ui-live/test.py
 ```
 
-The tests drive a counter over a real socket, drop it, reconnect and check the view. The second command runs `live.js` in headless Chrome (set `CHROME` if needed) against a real server, [examples/form.rs](examples/form.rs): its checkboxes reach the server as checked or not, a refused edit goes back to the server's view, and drafts typed while an event is in flight are kept. CI does not run it yet.
+The first command builds the crates and runs their tests: a counter over a real socket, dropped and reconnected. The second runs `live.js` under node with a fake connection, fake timers and a fake page: a dropped connection reconnects, `stop()` cancels a retry that waits or that already fired, a refused input restores the server view unless a newer input is waiting, a queued keydown does not hold that restoration back, and an answer's patches are applied knowing which fields have a draft still to be sent; it is not run by `stack/test.sh` or CI. The third runs `live.js` in headless Chrome (set `CHROME` if needed) against a real server, [examples/form.rs](examples/form.rs): its checkboxes reach the server as checked or not, a refused edit goes back to the server's view, and drafts typed while an event is in flight are kept. CI does not run the browser test yet.

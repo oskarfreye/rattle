@@ -3,6 +3,8 @@
 
 //! What antt's grammar of faces refuses beyond what the rules need (theory-data.md, S6 and 17.3).
 use super::*;
+// (no work of this module is a walk: native::walked)
+use super::spend as tick;
 use crate::decl;
 use std::collections::HashSet;
 

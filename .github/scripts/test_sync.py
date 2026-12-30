@@ -240,5 +240,35 @@ class Table(unittest.TestCase):
             self.assertFalse(path in tracked, path)
 
 
+class Shown(unittest.TestCase):
+    def test_a_name_of_theirs_cannot_change_what_the_terminal_shows(self):
+        r = build("a\nb\nC\n")
+        self.addCleanup(r.tmp.cleanup)
+        r.git("checkout", "-q", "theirs")
+        r.write({"site/a\u202eb.html": "x\n"})
+        r.commit("a name")
+        r.git("checkout", "-q", "main")
+        lines = []
+        S.sync("theirs", cwd=r.dir, table=TABLE, branch="refs/heads/merged", out=lines.append)
+        self.assertIn("not taken (we dropped it): site/a\\u202eb.html", lines)
+        self.assertFalse([l for l in lines if not l.isprintable()])
+
+    def test_their_change_that_follows_our_move_into_tools_is_listed(self):
+        r = Repo()
+        r.write({"scripts/run.sh": "one\ntwo\nthree\nfour\n"})
+        r.commit("run")
+        r.git("checkout", "-q", "-b", "theirs")
+        r.write({"scripts/run.sh": "one\ntwo\nthree\nTHEIRS\n"})
+        r.commit("their change")
+        r.git("checkout", "-q", "main")
+        (r.dir / "tools").mkdir()
+        r.git("mv", "scripts/run.sh", "tools/run.sh")
+        r.commit("moved")
+        lines = []
+        self.assertEqual(S.sync("theirs", cwd=r.dir, table=TABLE, branch="refs/heads/merged", out=lines.append), 0, lines)
+        self.assertTrue([l for l in lines if l.startswith("changed on their side, taken: tools/run.sh")], lines)
+        r.tmp.cleanup()
+
+
 if __name__ == "__main__":
     unittest.main()

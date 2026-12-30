@@ -1,16 +1,17 @@
 //! `http3`: HTTP/3 for the Rattle back end.
 //!
-//! Owns (currently): the packets of QUIC version 1 and the recovery of lost
-//! ones (`quic`, RFC 9000, RFC 9001 and RFC 9002), and what HTTP/3 puts on
-//! QUIC's streams: frames and stream types (`frame`), `settings`, header
-//! fields compressed with QPACK (`qpack`, RFC 9204) and the rules on requests
-//! and responses (`message`, RFC 9114). Not here yet: the connection between
-//! the two, with its streams and TLS handshake.
+//! QUIC version 1 packets and loss recovery (`quic`, RFCs 9000, 9001 and
+//! 9002), a server connection through the first ClientHello (`conn`) and
+//! what HTTP/3 puts on streams. That includes frames and stream types
+//! (`frame`), `settings`, compressed fields (`qpack`, RFC 9204) and the
+//! rules on requests and responses (`message`, RFC 9114). Completing the
+//! handshake and carrying streams on the connection are still to come.
 //!
 //! All of it is pure: no sockets, no clocks, no threads and no `unsafe`. Like
 //! the rest of `stack/`, these files use Rattle's Rust dialect (`.rs`), so
 //! `rustc` builds them today; contracts come when moved to `.rt`.
 
+pub mod conn;
 pub mod error;
 pub mod frame;
 pub mod message;

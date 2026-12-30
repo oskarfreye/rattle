@@ -101,6 +101,8 @@ pub struct Reader {
     records_read: usize,
     /// The header row, once it has been read.
     header: Option<Record>,
+    /// On wide rows, positions sorted by name, without copying the names.
+    columns: Vec<usize>,
     /// Whether the next record read is the header row.
     want_header: bool,
     /// A CR was just read: the next LF, if any, is the other half of the
@@ -132,6 +134,7 @@ impl Reader {
             record: Vec::new(),
             records_read: 0,
             header: None,
+            columns: Vec::new(),
             want_header: false,
             skip_lf: false,
             bom: Some(0),
@@ -156,7 +159,16 @@ impl Reader {
     /// or `None` if the header has not been read or has no such column.
     pub fn get<'a>(&self, record: &'a Record, name: &str) -> Option<&'a str> {
         let header = self.header.as_ref()?;
-        let index = header.iter().position(|h| h == name)?;
+        let index = if self.columns.is_empty() {
+            header.iter().position(|h| h == name)?
+        } else {
+            let at = self.columns.partition_point(|&i| header[i].as_str() < name);
+            let &i = self.columns.get(at)?;
+            if header[i] != name {
+                return None;
+            }
+            i
+        };
         record.get(index).map(String::as_str)
     }
 
@@ -210,6 +222,12 @@ impl Reader {
                     used += 1;
                     continue;
                 }
+            }
+            let run = self.plain_run(&input[used..]);
+            if run > 0 {
+                self.field.extend_from_slice(&input[used..used + run]);
+                used += run;
+                continue;
             }
             used += 1;
             let stepped = self.step(byte);
@@ -297,6 +315,23 @@ impl Reader {
             State::QuoteSeen => self.quote_seen(byte),
             State::AfterQuote => self.after_quote(byte),
         }
+    }
+
+    /// How many bytes at the front of `input` are content of the field
+    /// being read and nothing else, and fit its limit: they can be taken at
+    /// once, where `step` would push them one by one.
+    fn plain_run(&self, input: &[u8]) -> usize {
+        let room = self.limits.max_field_bytes.saturating_sub(self.field.len());
+        let input = &input[..input.len().min(room)];
+        let end = match self.state {
+            State::Unquoted => {
+                input.iter().position(|&b| b == b'"' || b == self.delimiter || b == b'\r' || b == b'\n')
+            }
+            // A line break is content here, but has to be counted.
+            State::Quoted => input.iter().position(|&b| b == b'"' || b == b'\r' || b == b'\n'),
+            _ => return 0,
+        };
+        end.unwrap_or(input.len())
     }
 
     fn field_start(&mut self, byte: u8) -> Result<Option<Record>, Error> {
@@ -420,6 +455,13 @@ impl Reader {
         self.state = State::FieldStart;
         if self.want_header {
             self.want_header = false;
+            self.columns.clear();
+            // A short header is cheaper to scan. Stable order keeps the
+            // first of several columns of the same name first in the index.
+            if record.len() > 32 {
+                self.columns.extend(0..record.len());
+                self.columns.sort_by(|&a, &b| record[a].cmp(&record[b]));
+            }
             self.header = Some(record);
             return Ok(None);
         }

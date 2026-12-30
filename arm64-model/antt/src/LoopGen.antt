@@ -1,0 +1,57 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The induction over a loop, written once: if one pass of 39 steps takes a loop head that satisfies `Inv k` to one that satisfies `Inv (k + 1)`,
+-- as long as k < n, then m passes take `Inv k` to `Inv (k + m)`, for k + m ≤ n. It names no program: SumTheorem.antt and SumFixedTheorem.antt use it.
+-- Also here: 1 + 2 + ... + k, which is what `sum` computes, and a case split on equality of two numbers.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌, ap, sym, ◌∙◌
+from a64.State use State
+from a64.Proof use runN
+from a64.Seq use runSeq
+
+-- 1 + 2 + ... + k, without a product.
+abbrev pub tri : ℕ → ℕ
+tri zero = 0
+tri (suc k) = tri k + suc k
+
+pub triS : (k : ℕ) → tri (suc k) ≡ tri k + suc k
+triS k = refl
+
+pub eqCases : (i k : ℕ) → (i ≡ k) ⊎ (i ≢ k)
+eqCases i k = sp (eqb i k) refl
+  where
+    sp : (d : Bool) → eqb i k ≡ d → (i ≡ k) ⊎ (i ≢ k)
+    sp true e = inl ((eqb-eq-true_iff i k).0 e)
+    sp false e = inr ((eqb-eq-false_iff i k).0 e)
+
+pub addZero : (k : ℕ) → k + 0 ≡ k
+addZero k = omega
+
+pub le0 : (n : ℕ) → 0 + n ≤ n
+le0 n = omega
+
+pub zeroAdd : (k : ℕ) → 0 + k ≡ k
+zeroAdd k = omega
+
+pub mulS : (m : ℕ) → 39 * suc m ≡ 39 + 39 * m
+mulS m = omega
+
+pub kmS : (k m : ℕ) → k + suc m ≡ suc k + m
+kmS k m = omega
+
+pub loopCons : (Inv : ℕ → State → Type 0) (nxt : State → State) (m k : ℕ) (t : State) → (runN 39 t ≡ some (nxt t))
+  → ((t' : State) × (runN (39 * m) (nxt t) ≡ some t') × Inv (suc k + m) t')
+  → (t' : State) × (runN (39 * suc m) t ≡ some t') × Inv (k + suc m) t'
+loopCons Inv nxt m k t one rest = (rest.0, rw (mulS m) (runSeq 39 (39 * m) t (nxt t) rest.0 one rest.1), rw (kmS k m) rest.2)
+
+pub loopGen : (n : ℕ) (Inv : ℕ → State → Type 0) (nxt : State → State)
+  → ((k : ℕ) (t : State) → Inv k t → k < n → (runN 39 t ≡ some (nxt t)) × Inv (suc k) (nxt t))
+  → (m k : ℕ) (t : State) → Inv k t → k + m ≤ n → (t' : State) × (runN (39 * m) t ≡ some t') × Inv (k + m) t'
+loopGen n Inv nxt pass zero k t inv le = (t, refl, rw (addZero k) inv)
+loopGen n Inv nxt pass (suc m) k t inv le = loopCons Inv nxt m k t (pass k t inv (omega le)).0
+  (loopGen n Inv nxt pass m (suc k) (nxt t) (pass k t inv (omega le)).1 (omega le))

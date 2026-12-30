@@ -142,7 +142,7 @@ const fn total_len(count: usize, size: usize) -> usize
 {
     match count.checked_mul(size) {
         Some(len) => len,
-        None => crate::panicking::abort("capacity overflow"),
+        None => crate::panicking::abort("slice len overflow"),
     }
 }
 

@@ -20,12 +20,12 @@ class HookTests(unittest.TestCase):
         self.ran = self.dir / "ran"
         up = self.dir / "up"
         shutil.copytree(ROOT / "tools/hooks", up / "tools/hooks")
-        (up / "tools/no-core-in-checkout.sh").write_text("#!/bin/bash\nexit 0\n")
+        (up / "tools/no-core-in-checkout.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
         (up / "tools/no-core-in-checkout.sh").chmod(0o755)
         self.git(up, "init", "-q", "-b", "main")
         self.commit(up, "base")
         self.git(up, "checkout", "-q", "-b", "theirs")
-        marker = "#!/bin/bash\necho x >> '%s'\n" % self.ran
+        marker = "#!/usr/bin/env bash\necho x >> '%s'\n" % self.ran
         for file in ("tools/hooks/post-checkout", "tools/hooks/pre-commit", "tools/no-core-in-checkout.sh"):
             (up / file).write_text(marker)
             (up / file).chmod(0o755)
@@ -244,7 +244,7 @@ class HookTests(unittest.TestCase):
         self.git(self.clone, "checkout", "-q", "-b", "ours")
         (self.clone / "x.txt").write_text("x\n")
         self.assertNotIn("NOT RUN", self.commit(self.clone, "ours"))
-        (self.clone / "tools/no-core-in-checkout.sh").write_text("#!/bin/bash\necho x >> '%s'\n" % self.ran)
+        (self.clone / "tools/no-core-in-checkout.sh").write_text("#!/usr/bin/env bash\necho x >> '%s'\n" % self.ran)
         self.git(self.clone, "add", "-A")
         self.git(self.clone, "commit", "-q", "-m", "changed", RATTLE_HOOKS_TRUST="1")
         self.assertTrue(self.ran.exists())
@@ -266,6 +266,58 @@ class HookTests(unittest.TestCase):
         for file in ("tools/README.md", "docs/project/DOCUMENTATION.yaml", "docs/project/SECURITY-BASELINE.md",
                      "tools/hooks/pre-commit", "tools/hooks/pre-push"):
             self.assertNotIn("core.hooksPath tools/hooks", (ROOT / file).read_text(encoding="utf-8"), file)
+
+
+@unittest.skipIf(os.name == "nt", "the hooks are bash scripts")
+class ControlsAtPush(unittest.TestCase):
+    """The pre-push hook runs the planted bugs of the CI tools only if you say that you trust the change: they execute
+    what it changes, a workflow's steps too."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name).resolve()
+        self.ran = self.dir / "ran"
+        up = self.dir / "up"
+        shutil.copytree(ROOT / "tools/hooks", up / "tools/hooks")
+        for path, text in ((".github/scripts/fork_changes.py", ""), (".github/workflows/ci.yml", "a: 1\n"), ("stack/x.py", "1\n"),
+                           ("tools/ci/controls.py", "open(%r, 'a').write('x')\n" % str(self.ran))):
+            (up / path).parent.mkdir(parents=True, exist_ok=True)
+            (up / path).write_text(text)
+        self.git(up, "init", "-q", "-b", "main")
+        self.git(up, "add", "-A")
+        self.git(up, "commit", "-q", "-m", "base")
+        self.clone = self.dir / "clone"
+        self.git(self.dir, "clone", "-q", str(up), str(self.clone))
+        # the hook as main has it, without the question to the upstream on the network
+        hook = (ROOT / "tools/hooks/pre-push").read_text(encoding="utf-8")
+        lines = [":" if "fetch -q https://" in line else line for line in hook.split("\n")]
+        (self.dir / "pre-push").write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+    def git(self, cwd, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=cwd, check=True,
+                       capture_output=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+
+    def push(self, changes, **env):
+        self.ran.unlink(missing_ok=True)
+        self.git(self.clone, "checkout", "-q", "-B", "topic", "origin/main")
+        for path, text in changes.items():
+            (self.clone / path).write_text(text)
+        self.git(self.clone, "add", "-A")
+        self.git(self.clone, "commit", "-q", "-m", "change")
+        environ = {k: v for k, v in os.environ.items() if k != "RATTLE_HOOKS_TRUST"}
+        done = subprocess.run(["bash", str(self.dir / "pre-push")], cwd=self.clone, capture_output=True, text=True, env={**environ, **env})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return self.ran.exists(), done.stderr
+
+    def test_a_change_to_a_workflow_runs_nothing_until_you_trust_it(self):
+        ran, said = self.push({".github/workflows/ci.yml": "a: 2\n"})
+        self.assertFalse(ran, said)
+        self.assertIn("NOT RUN", said)
+        ran, said = self.push({".github/workflows/ci.yml": "a: 2\n", "stack/x.py": "2\n"})
+        self.assertFalse(ran, said)
+        ran, said = self.push({".github/workflows/ci.yml": "a: 2\n"}, RATTLE_HOOKS_TRUST="1")
+        self.assertTrue(ran, said)
 
 
 if __name__ == "__main__":

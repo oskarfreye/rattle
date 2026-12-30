@@ -35,12 +35,14 @@ nothing was written: the tool was called incorrectly, no folder of texts lies in
 there, a file that it needs cannot be read, or two project files disagree about a library.
 """
 
+import bisect
+import collections
 import contextlib
 import io
 import json
 import os
 import re
-import shutil
+import stat
 import sys
 import tempfile
 
@@ -48,6 +50,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # (importing antt_words must leave no __pycache__ in the source tree)
 sys.dont_write_bytecode = True
 try:
+    from .. import antt_files
     from ..antt_words import (
         ALONE,
         BYTE,
@@ -63,6 +66,7 @@ try:
         use_of_a_from_line,
     )
 except ImportError:  # run by its path
+    import antt_files
     from antt_words import (
         ALONE,
         BYTE,
@@ -298,22 +302,25 @@ def header(t):
     return uses, children, i, True
 
 
+# how a block comment and each match of LINE_COMMENT, BYTE and TEXT begins
+MAY_BE_NO_CODE = re.compile("\\{-|--|b'|\"")
+
+
 def without_comments_and_quotes(t):
     """'t' with each comment, quoted text and byte literal blanked, line ends kept."""
-    out, i = [], 0
-    blank = lambda s: "".join(c if c == "\n" else " " for c in s)
-    while i < len(t):
-        if t.startswith("{-", i):
+    out, last, i = [], 0, 0
+    while begins := MAY_BE_NO_CODE.search(t, i):
+        i = begins.start()
+        if begins[0] == "{-":
             end = comment_end(t, i)
         elif m := LINE_COMMENT.match(t, i) or BYTE.match(t, i) or TEXT.match(t, i):
             end = m.end()
         else:
-            out.append(t[i])
             i += 1
             continue
-        out.append(blank(t[i:end]))
-        i = end
-    return "".join(out)
+        out += t[last:i], re.sub(r"[^\n]", " ", t[i:end])
+        last = i = end
+    return "".join(out) + t[last:]
 
 
 def declared(body):
@@ -416,8 +423,12 @@ def rewritten(t, own, reach, tops, is_root, leave_covered=False):
     that the tool knows; and the number of the line at which the reading of the header stopped, or None if it was read to its end."""
     uses, children, end, whole = header(t)
     own_names = None
+    # how many leaves of the header have each name, and where each line begins: both asked for every path
+    leaves = collections.Counter(n for u in uses for n in u.leaves)
+    breaks = [at for at, c in enumerate(t) if c == "\n"]
+    line_of = lambda at: bisect.bisect_left(breaks, at) + 1
     pieces, last, made, left = [], 0, [], []
-    for k, use in enumerate(uses):
+    for use in uses:
         rooted = use.segments[0] == "package" and len(use.segments) > 1
         head = plain(use.segments[1 if rooted else 0])
         at = use.at + len("package.") if rooted else use.at
@@ -431,20 +442,21 @@ def rewritten(t, own, reach, tops, is_root, leave_covered=False):
         if short and (head not in tops or alone_and_reserved):
             # (refused today: a text that is meant to be refused, or a slip)
             why = "a reserved word" if alone_and_reserved else None
-            line = t.count("\n", 0, use.at) + 1
+            line = line_of(use.at)
             left.append(Change(line, use.word, shown, None, why))
             continue
         first = own if short else head
         cover = None
         if not rooted:
-            others = [n for j, u in enumerate(uses) if j != k for n in u.leaves]
             # (a leaf's own name is no candidate for its own head; its fellows in a group are)
-            others += use.leaves if len(use.leaves) > 1 else []
+            elsewhere = leaves[first] > use.leaves.count(first) or (
+                len(use.leaves) > 1 and first in use.leaves
+            )
             if own_names is None:
                 own_names = declared(t[end:])
             cover = (
                 "a child of this module" if first in children
-                else "a name that another leaf of the header brings" if first in others
+                else "a name that another leaf of the header brings" if elsewhere
                 else "a declaration of this file" if first in own_names
                 else None
             )  # fmt: skip
@@ -452,7 +464,7 @@ def rewritten(t, own, reach, tops, is_root, leave_covered=False):
         if not front:
             continue
         change = Change(
-            t.count("\n", 0, use.at) + 1,
+            line_of(use.at),
             use.word,
             shown,
             ("package." if rooted else "")
@@ -474,7 +486,7 @@ def rewritten(t, own, reach, tops, is_root, leave_covered=False):
 
 
 def fail(words):
-    print("own-library-paths: " + words, file=sys.stderr)
+    print("own-library-paths: " + antt_files.one_line(words), file=sys.stderr)
     sys.exit(2)
 
 
@@ -540,13 +552,18 @@ def found_libraries(dirs, projects=()):
     return found
 
 
-def tops_of(src, stated):
+def tops_of(src, stated, named):
     """The names of the modules at the top of the library whose texts lie in 'src': the 'mod' lines of its root, and what its project file states."""
     root = os.path.join(src, "Lib.antt")
     if not os.path.isfile(root):
         return stated
-    with open(root, encoding="utf-8", errors="replace") as f:
-        return stated | frozenset(header(f.read())[1])
+    real = os.path.realpath(root)
+    if not within(real, [*named, src]):
+        fail(
+            f"{root} is a link that leads out of the folders that were named. Nothing was written"
+        )
+    text = antt_files.read_text(real, errors="replace")
+    return stated | frozenset(header(text)[1])
 
 
 def texts_under(src, others):
@@ -584,22 +601,15 @@ def so_many(n, what):
 
 
 def replace(file, text):
-    """Gives 'file' the contents 'text': written beside it under another name and moved into its place, so that no half of it is ever there."""
-    # (a name of the system's making, made anew: a name that could be foreseen might be there already, as a link that leads out of the folders that were named)
-    handle, beside = tempfile.mkstemp(
-        dir=os.path.dirname(file), prefix=".own-library-paths-"
-    )
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
-        shutil.copymode(file, beside)
-        os.replace(beside, file)
-    except BaseException:
-        os.unlink(beside)
-        raise
+    """Gives 'file' the contents 'text': written beside it under another name and moved into its place, so that no half of it is ever there.
+    'file' is a resolved path: a folder on the way to it that has become a link since it was resolved is refused (antt_files)."""
+    mode = stat.S_IMODE(os.lstat(file).st_mode)
+    antt_files.write(file, text, mode=mode, newline="")
 
 
 def run(dirs, projects, beside, keep, check, leave_covered, say=print):
+    # (file names are in most lines: none of them may begin a line of its own)
+    say = lambda line, out=say: out(antt_files.one_line(line))
     found = found_libraries(dirs, projects)
     # (a project file may list a library of another tree, by '..' or through a link: that one is its own tree's to rewrite)
     named = [os.path.realpath(d) for d in dirs]
@@ -607,7 +617,7 @@ def run(dirs, projects, beside, keep, check, leave_covered, say=print):
     named += [os.path.realpath(folder) for _, _, folder in beside]
     outside = sorted((v[0], src) for src, v in found.items() if not within(src, named))
     work = [
-        (name, reach, tops_of(src, tops), src, os.path.join(src, "Lib.antt"))
+        (name, reach, tops_of(src, tops, named), src, os.path.join(src, "Lib.antt"))
         for src, (name, reach, tops) in sorted(found.items())
         if within(src, named)
     ]
@@ -617,7 +627,7 @@ def run(dirs, projects, beside, keep, check, leave_covered, say=print):
             fail(f"{project}/antt-project.json lists no library {library}")
         src, reach, tops = listed[library]
         work.append(
-            (library, reach, tops_of(src, tops), os.path.realpath(folder), None)
+            (library, reach, tops_of(src, tops, named), os.path.realpath(folder), None)
         )
     if not work:
         fail(
@@ -643,8 +653,7 @@ def run(dirs, projects, beside, keep, check, leave_covered, say=print):
                 )
             else:
                 try:
-                    with open(file, encoding="utf-8", newline="") as f:
-                        text = f.read()
+                    text = antt_files.read_text(real, newline="")
                 except UnicodeDecodeError:
                     unread += 1
                     say(f"{shown}: left: it is not UTF-8")
@@ -1458,7 +1467,7 @@ def cases():
             (status("late"), oct(os.stat(d + "/late/src/A.antt").st_mode & 0o777)),
             (0, "0o640"),
         )
-        moves, os.replace = os.replace, lambda *_: (_ for _ in ()).throw(OSError("no"))
+        moves, os.replace = os.replace, lambda *_, **__: (_ for _ in ()).throw(OSError("no"))
         try:
             replace(d + "/late/src/A.antt", "half")
         except OSError:

@@ -1,0 +1,11 @@
+{
+  "name": "tls",
+  "version": "0.1.0",
+  "crates": {
+    "tls": {"path": ".", "deps": ["std", "crypto"]}
+  },
+  "packages": {
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"}
+  }
+}

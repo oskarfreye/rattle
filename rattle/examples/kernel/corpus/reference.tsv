@@ -192,6 +192,7 @@ fixtures/accept/cubical/CoeRecordLineFieldVariableEnds.core.antt	a4f95afce2b2442
 fixtures/accept/cubical/CoeRecordThreeDependent.core.antt	6177d911813ef92fa65a49b9e1feb5590ead02b76c8e6e04f395c626bc8d304a	accept	accept	accept	accept	0.02,0.02,0.02
 fixtures/accept/cubical/CoeSigma.core.antt	3b13cd6026e663cabc80e003afd7877310f12de6515a79f0cbb9164264e0bd19	accept	accept	accept	accept	0.01,0.03,0.03
 fixtures/accept/cubical/CofibrationLogic.core.antt	50de8051a84f20d73c1124c0d6d016e0202337bc310156cd5bfc5f7807f78657	accept	accept	accept	accept	0.02,0.02,0.02
+fixtures/accept/cubical/CofibrationReorderedFactors.core.antt	6006fd4b9d8ed064d81dd876cb851ed628260b67cbe00e591368c8053f05b545	accept	accept	accept	accept	0.01,0.12,0.04
 fixtures/accept/cubical/CofibrationsAsArgumentsTwin.core.antt	92edc85f9fa58e711b275d76413902ab824da06e3706b98c62dcc91e97f57c82	accept	accept	accept	accept	0.01,0.02,0.02
 fixtures/accept/cubical/CofibrationsInTypes.core.antt	bffb91169e40b3ad81a6963717179729671bdb0ea11df61204a335b058ec97ab	accept	accept	accept	accept	0.01,0.02,0.02
 fixtures/accept/cubical/CubeMeetsAConjunctiveFaceAtTheFamilyThere.core.antt	357c924ce6276202575c172f0a036c10e02b1a6909c02f01720c6b348cab07e7	accept	accept	accept	accept	0.01,0.02,0.02

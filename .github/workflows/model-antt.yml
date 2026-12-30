@@ -1,0 +1,57 @@
+# The AnTT copy of the x86-64 model against recorded runs of a processor (x86-model/x86-compare/antt). The compiler's proofs read this
+# copy, not the Lean one that model-hardware.yml compares. ../sample.tsv keeps 200 runs of x86-64 forms on an AMD processor (under
+# 1 MB, recorded once; tools/sample.py says how); each must be proved by `refl`, the same runs with a result bit turned must all be
+# refused, and each wrong rule planted in a copy of the model must be refused by some run. Needs no machine of its own: the runs are
+# in the tree. Nothing here writes to the repository or needs a secret.
+name: model-antt
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "x86-model/x86/antt/**"
+      - "x86-model/x86-user/antt/**"
+      - "x86-model/x86-compare/antt/**"
+      - "x86-model/third_party/**"
+      - ".github/scripts/test_model_antt.py"
+      - ".github/workflows/model-antt.yml"
+  pull_request:
+    paths:
+      - "x86-model/x86/antt/**"
+      - "x86-model/x86-user/antt/**"
+      - "x86-model/x86-compare/antt/**"
+      - "x86-model/third_party/**"
+      - ".github/scripts/test_model_antt.py"
+      - ".github/workflows/model-antt.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: model-antt-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  replay:
+    name: The AnTT copy of the x86-64 model does what the processor did
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: "true"
+          rust-key: antt-release
+      - name: Tests of the tools that keep and replay the runs
+        run: python3 -I .github/scripts/test_model_antt.py
+      - name: Build antt
+        working-directory: antt
+        run: cargo build --locked --release -p antt -p antt-core
+      - name: Replay the runs, then the controls
+        env:
+          ANTT_HOME: ${{ github.workspace }}/antt
+        run: python3 -I x86-model/x86-compare/antt/tools/replay.py

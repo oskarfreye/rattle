@@ -17,6 +17,12 @@ The Rattle compiler is written in Rattle, so something else has to compile it fi
 
 For stage 1, AnTT runs a small Rattle compiler that is itself written in AnTT. [The reference front end](../reference/README.md) lowers source to MIR, and a simple backend in `backend/` turns that MIR into an executable. This backend is verified against [the same theorem](../compiler/backend/refinement/README.md) as the main compiler, and AnTT checks its proof directly. That theorem assumes that the reference's MIR never faults, which we don't prove.
 
+## AnTT's image
+
+From stage 2 on, every compiler contains AnTT, which Cargo links into one static file, the image. `build_image dev-image` in `steps.sh` makes an image for work on the compiler, which is built sooner and runs slower. Every compiler that is linked with it says so inside, `release.sh` refuses such a compiler, and `bootstrap.sh` never makes one.
+
+The link takes most of the time that the image needs, so an image made from exactly these bytes can be kept under a key of all that it is made of — the sources it compiles, the wrapper that rustc runs through, the flags and the steps that run the build, the Rust that runs it, the profile it is built as, and the environment Cargo reads. The next build that finds its key checks the sha256 that lies beside the kept image, installs it, says in one line that it did, and runs no Cargo; a miss costs what it costs today. The cache under `build/cargo/image-cache` holds the newest few. It is off by default, for a release, a gate and CI take the image of a build made fresh: `RATTLE_IMAGE_CACHE` is the switch for work on the compiler, and `release.sh` refuses a run with it set.
+
 ## Rechecking proofs
 
 The `rattle` executable normally checks proofs itself, so a buggy compiler could accept a bad proof. For a program without `async`, assembly, or foreign code, you can instead [recheck its proofs](recheck/README.md) with AnTT alone and then compile it with the bootstrap backend.

@@ -42,6 +42,8 @@ compiler=${RATTLE:-$here/build/rattle}
 out=${out:-$here/build/release}
 rounds=${ROUNDS:-2}
 [ "$rounds" -ge 1 ] || fail "ROUNDS has to be at least 1"
+[ -z "${RATTLE_IMAGE_CACHE:-}" ] || fail "RATTLE_IMAGE_CACHE is set, and a release takes the image of ./bootstrap.sh made fresh, never a kept one"
+[ ! -e "$compiler.kept-image" ] || fail "$compiler.kept-image is there: ./bootstrap.sh ran with RATTLE_IMAGE_CACHE set, so the compiler may carry a kept image. A release takes the image of a build made fresh: run ./bootstrap.sh without the switch"
 
 # 1. Inputs, all named at once.
 missing=()
@@ -68,6 +70,10 @@ case $said in
   *"(commit $commit, target "*) ;;
   *) fail "the compiler is not one that was built from commit $commit. It says: $said" ;;
 esac
+# `build_image dev-image` in steps.sh leaves this text in every compiler that is linked with it.
+marked=0
+grep -qF "AnTT's development image" "$compiler" || marked=$?
+[ "$marked" = 1 ] || fail "$compiler has AnTT's development image, or cannot be read. A release needs the compiler of ./bootstrap.sh"
 patch="with no patch"
 [ -z "${COMMIT:-}" ] || patch="as the variable COMMIT named it: whether the tree had changes that are not committed was not checked"
 [ -z "$dll" ] || dll=$(realpath "$dll")
@@ -86,13 +92,15 @@ echo "release.sh: commit $commit, compiler $compiler_sha, $rounds round(s) in $w
 copy_licenses() {
   local to=$1
   mkdir -p "$to"
-  cp "$root/LICENSE" "$root/NOTICE" "$to/"
   (
     cd "$root"
-    find . \( -path ./rattle/build -o -path ./.git -o -name target -o -name 'bazel-*' \) -prune -o -type f \
-      \( -name 'LICENSE*' -o -name 'LICENCE*' -o -name 'COPYRIGHT*' -o -name 'NOTICE*' -o -name 'COPYING*' \) -print |
-      sed 's|^\./||' | sort | grep -vx -e LICENSE -e NOTICE > "$work/license-files.txt" || true
-    tar -hcf - -T "$work/license-files.txt" | tar -xf - -C "$to"
+    for name in LICENSE NOTICE; do
+      [[ -f "$name" && ! -L "$name" ]] || fail "$name must be a regular file in the checkout"
+    done
+    # Walk only real directories in the checkout and pass each regular file to tar verbatim.
+    find -P . \( -path ./rattle/build -o -path ./.git -o -name target -o -name 'bazel-*' \) -prune -o -type f \
+      \( -name 'LICENSE*' -o -name 'LICENCE*' -o -name 'COPYRIGHT*' -o -name 'NOTICE*' -o -name 'COPYING*' \) -printf '%P\0' |
+      sort -z | tar --null --no-recursion -cf - -T - | tar -xf - -C "$to"
   )
   cp -r "$here/build/notices" "$to/rust-crates"
 }
@@ -110,10 +118,10 @@ write_info() {
     printf 'Commands:\n\n```\n%s\n```\n\n' "$commands"
     printf 'The licenses of the Rust crates under `licenses/rust-crates/` come from `bootstrap/notices.sh` of that commit.\n\n'
     printf '## SHA-256 of every file\n\n(`BUILD-INFO.md` cannot hold its own checksum; `SHA256SUMS` beside the archive, on the release page, has that of the whole archive.)\n\n```\n'
-    (cd "$folder" && find . -type f ! -name BUILD-INFO.md ! -name SHA256SUMS | sed 's|^\./||' | sort | xargs -d '\n' sha256sum | sed 's/  / */')
+    (cd "$folder" && find . -type f ! -name BUILD-INFO.md ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum -b --)
     printf '```\n'
   } > "$folder/BUILD-INFO.md"
-  (cd "$folder" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort | xargs -d '\n' sha256sum | sed 's/  / */' > SHA256SUMS)
+  (cd "$folder" && find . -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum -b -- > SHA256SUMS)
 }
 
 # 2. The Linux package.

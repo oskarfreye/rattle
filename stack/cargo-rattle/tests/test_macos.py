@@ -72,23 +72,53 @@ class MacTests(unittest.TestCase):
         left_out = [("skip", "Trial build", "left out (--quick)", None)]
         for mac, windows in ((True, False), (False, True), (False, False)):
             with self.subTest(mac=mac, windows=windows), mock.patch.multiple(m, IS_MAC=mac, IS_WINDOWS=windows, LINUX_MACHINE="x86_64"):
-                linux = not mac and not windows
-                self.assertIn("run `cargo rattle prove`;" if linux else "run `cargo rattle prove`, not on this system yet;", m._plain_dialect_note())
-                self.assertIn("`cargo rattle prove` asks" if linux else "`cargo rattle prove`, not on this system yet, asks", m.exit_hint(-8))
-                says = "a new package builds, runs and is proved." if linux else "a new package builds and runs."
+                proves = not mac
+                self.assertIn("run `cargo rattle prove`;" if proves else "run `cargo rattle prove`, not on this system yet;", m._plain_dialect_note())
+                self.assertIn("`cargo rattle prove` asks" if proves else "`cargo rattle prove`, not on this system yet, asks", m.exit_hint(-8))
+                says = "a new package builds, runs and is proved." if proves else "a new package builds and runs."
                 self.assertTrue(m._doctor_text(left_out).endswith(says), m._doctor_text(left_out))
         self.assertEqual(m.PLAIN_DIALECT_NOTE, m._plain_dialect_note())
         self.assertIn("and proves it where `prove` runs.", " ".join(run_cargo_rattle("doctor", "--help")[1].split()))
 
-    def test_test_in_a_package_says_where_prove_runs(self):
-        """A Mac has an answer of its own here, so this is for Windows."""
-        with tempfile.TemporaryDirectory() as folder, _cwd(Path(folder)):
-            Path("Rattle.json").write_text("{}")
-            for windows, says in ((True, "`cargo rattle prove`, not on this system yet, proves them"), (False, "`cargo rattle prove` proves them")):
-                with self.subTest(windows=windows), mock.patch.multiple(m, IS_MAC=False, IS_WINDOWS=windows, LINUX_MACHINE="x86_64"):
-                    code, _, err = run_cargo_rattle("test")
-                    self.assertEqual(code, 1)
-                    self.assertIn(says, err)
+    def test_a_folder_that_is_no_compiler_package_is_told_what_a_mac_package_has(self):
+        root = "library/std/src/lib.rt"
+        with tempfile.TemporaryDirectory() as tmp, on_a_mac():
+            folder = Path(tmp).resolve() / "package"
+            (folder / "std").mkdir(parents=True)
+            (folder / "std" / "std.rti").write_bytes(b"")  # what a Linux package has does not count here
+            for add, lacks in ((None, "it has no `rattle` and no `%s`" % root), ("rattle", "it has no `%s`" % root)):
+                if add:
+                    (folder / add).write_bytes(b"")
+                    (folder / add).chmod(0o755)
+                with self.subTest(lacks=lacks):
+                    self.assertEqual(m._named_problem(folder), lacks)
+                    self.assertEqual(m._compiler_problem(folder), lacks)
+                    self.assertIsNone(m._compiler_in(folder))
+            with mock.patch.dict(os.environ, RATTLE_STD=str(folder / "std")):
+                self.assertEqual(m._named_problem(folder), "$RATTLE_STD names %s, which has no `std/src/lib.rt`" % (folder / "std"))
+            (folder / root).parent.mkdir(parents=True)
+            (folder / root).write_bytes(b"")
+            self.assertIsNone(m._compiler_problem(folder))
+            self.assertEqual(m._compiler_in(folder).system, "macOS")
+
+    @unittest.skipIf(os.name == "nt", "a file's time of change is that of its creation there: see test_compiler_identity")
+    def test_the_sums_of_an_old_mac_compiler_are_kept(self):
+        """`std/*.rti` are the files of the other packages; without one the sums would be made again at each step."""
+        hashed = []
+        real = m._hash_file
+        with tempfile.TemporaryDirectory() as tmp, on_a_mac(), mock.patch.object(m, "_COMPILER_FACTS_AGE_NS", -10**9), \
+                mock.patch.object(Path, "home", return_value=Path(tmp) / "home"), \
+                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "", "CARGO_RATTLE_HOME": ""}), \
+                mock.patch.object(m, "_hash_file", lambda p: hashed.append(Path(p).name) or real(p)):
+            package = Path(tmp) / "package"
+            package.mkdir()
+            compiler = _compiler(package)
+            m._compiler_facts_memory.clear()
+            self.addCleanup(m._compiler_facts_memory.clear)
+            first = compiler.identity()
+            self.assertEqual(hashed, ["rattle", "lib.rt"])
+            self.assertEqual(compiler.identity(), first)
+            self.assertEqual(hashed, ["rattle", "lib.rt"])
 
     def test_the_package_names_a_mac_and_the_target_is_arm64_macos(self):
         with on_a_mac():
@@ -209,7 +239,7 @@ class MacTests(unittest.TestCase):
     def test_a_mac_has_no_proofs_and_prove_says_where(self):
         with on_a_mac(), self.assertRaises(SystemExit) as raised:
             m.Prove(mock.Mock())
-        self.assertIn("Linux only", str(raised.exception))
+        self.assertIn("Linux and Windows only", str(raised.exception))
         self.assertIn("macOS", str(raised.exception))
 
     def test_doctor_has_no_kit_and_says_that_nothing_on_a_mac_is_proved(self):
@@ -225,9 +255,9 @@ class MacTests(unittest.TestCase):
         self.assertEqual(status, "error")
         self.assertIn("rattle-aarch64-macos.tar.gz", fix)
 
-    def test_the_note_says_that_proofs_are_linux_only_on_a_mac(self):
+    def test_the_note_says_on_a_mac_where_proofs_run(self):
         with on_a_mac():
-            self.assertIn("on Linux only", m.not_checked_note())
+            self.assertIn("on Linux and Windows only", m.not_checked_note())
 
 
 if __name__ == "__main__":

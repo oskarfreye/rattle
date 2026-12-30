@@ -47,6 +47,16 @@ fn scaling_follows_the_instance_limits() {
 }
 
 #[test]
+fn cloud_run_is_given_no_region_that_google_does_not_have() {
+    // An `App` starts in `iad`, which only Fly.io has.
+    let untouched = cloud_run::service_yaml(&notes());
+    assert!(!untouched.contains("iad") && !untouched.contains("location"), "{untouched}");
+    assert!(untouched.contains("metadata:\n  name: \"notes\"\nspec:\n"), "{untouched}");
+    let set = cloud_run::service_yaml(&notes().region("europe-west4").unwrap());
+    assert!(set.contains("  labels:\n    cloud.googleapis.com/location: \"europe-west4\"\nspec:\n"), "{set}");
+}
+
+#[test]
 fn values_that_could_break_out_are_refused() {
     assert_eq!(App::new("Notes", "x"), Err(DeployError::BadName("Notes".into())));
     assert_eq!(App::new("notes-", "x"), Err(DeployError::BadName("notes-".into())));
@@ -367,6 +377,21 @@ fn registry_refuses_invalid_inputs_and_is_deterministic() {
 
 
 #[test]
+fn a_cloud_scheduler_job_can_call_a_private_service() {
+    let job = Schedule::new("nightly", "my-gcp-project", "0 2 * * *", "https://app-1.a.run.app/tasks/nightly?n=1").unwrap();
+    assert!(!schedule::cloud_scheduler_json(&job).contains("oidcToken"));
+    let account = "caller@my-gcp-project.iam.gserviceaccount.com";
+    let json = schedule::cloud_scheduler_json(&job.clone().oidc(account).unwrap());
+    assert!(
+        json.contains("\"httpMethod\": \"POST\",\n    \"oidcToken\": {\n      \"serviceAccountEmail\": \"caller@my-gcp-project.iam.gserviceaccount.com\",\n      \"audience\": \"https://app-1.a.run.app\"\n    }\n  },\n"),
+        "{json}"
+    );
+    for bad in ["", "caller", "a\"b@p.iam.gserviceaccount.com", "a@p.iam.gserviceaccount.com.evil.test", "@p.iam.gserviceaccount.com"] {
+        assert!(matches!(job.clone().oidc(bad), Err(ScheduleError::BadServiceAccount(_))), "{bad}");
+    }
+}
+
+#[test]
 fn cloud_scheduler_job_matches_rest_v1_schema_and_limits_retries() {
     let job = Schedule::new("nightly", "my-gcp-project", "0 2 * * *", "https://example.com/run")
         .unwrap()
@@ -393,6 +418,20 @@ fn cloud_scheduler_job_matches_rest_v1_schema_and_limits_retries() {
     assert!(matches!(job.clone().method("DELETE"), Err(ScheduleError::BadMethod(_))));
     assert!(matches!(job.clone().region("bad region"), Err(ScheduleError::BadRegion(_))));
     assert!(matches!(job.timezone("UTC\"\n"), Err(ScheduleError::BadTimeZone(_))));
+}
+
+#[test]
+fn the_google_setup_can_be_applied_and_destroyed() {
+    let gcp = iac::gcp_hcl(&notes());
+    let service = gcp.split_once("resource \"google_cloud_run_v2_service\" \"notes\"").unwrap().1;
+    // The provider's defaults would refuse 256 MiB and `destroy`.
+    assert!(service.contains("cpu_idle = true"), "{gcp}");
+    assert!(service.contains("deletion_protection = false"), "{gcp}");
+    assert!(service.contains("depends_on          = [google_project_service.needed]"), "{gcp}");
+    for api in ["artifactregistry.googleapis.com", "run.googleapis.com"] {
+        assert!(gcp.contains(api), "{gcp}");
+    }
+    assert!(gcp.contains("value = google_cloud_run_v2_service.notes.uri"), "{gcp}");
 }
 
 #[test]
@@ -666,6 +705,8 @@ fn a_workflow_builds_before_it_logs_in_and_deploys_one_branch() {
         // What the build copies or runs has nothing to steal: no token of the checkout, no login yet.
         assert!(at("          persist-credentials: false\n") < at("docker build "), "{yaml}");
         assert!(at("docker build ") < at(login) && at(login) < at("docker push "), "{yaml}");
+        // The `if` below takes no notice of the case, so the first step compares again, before the checkout.
+        assert!(at("    steps:\n      - name: \"Check the branch\"\n        env:\n          DEPLOY_REF: \"refs/heads/release/v1\"\n        run: |\n          test \"$GITHUB_REF\" = \"$DEPLOY_REF\"\n") < at("actions/checkout@"), "{yaml}");
         // A run by hand can be started from any branch; the job then does nothing unless it is this one.
         assert!(at("workflow_dispatch:") < at("  deploy:\n    if: \"github.ref == 'refs/heads/release/v1'\"\n"), "{yaml}");
     }
@@ -836,4 +877,94 @@ fn a_data_directory_that_is_not_a_plain_absolute_path_is_refused() {
     for dir in ["/data", "/var/lib/app", "/a..b", "/.cache", "/developer"] {
         assert!(notes().data(dir).is_ok(), "{dir:?}");
     }
+}
+
+#[test]
+fn a_workflow_deploys_to_the_region_of_the_app_which_starts_as_flys_iad() {
+    let ci = |app: App| CiDeploy::new(app, "registry.example/notes", "role").unwrap();
+    let app = || App::new("notes", "ghcr.io/you/notes:1.0").unwrap();
+    let untouched = ci(app());
+    for yaml in [actions::gcp_workflow_yaml(&untouched), actions::aws_workflow_yaml(&untouched)] {
+        assert!(yaml.contains("APP_REGION: \"iad\"") && yaml.contains("--region \"$APP_REGION\""), "{yaml}");
+    }
+    let moved = ci(app().region("us-east-1").unwrap());
+    for yaml in [actions::gcp_workflow_yaml(&moved), actions::aws_workflow_yaml(&moved)] {
+        assert!(yaml.contains("APP_REGION: \"us-east-1\"") && !yaml.contains("iad"), "{yaml}");
+    }
+}
+
+/// A new folder for one test, for this user alone. One that is there already is never used: the next name is tried.
+#[cfg(all(panic = "unwind", target_os = "linux"))]
+fn new_folder(name: &str) -> std::path::PathBuf {
+    let mut new = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+    (0..)
+        .map(|number| std::env::temp_dir().join(format!("{name}-{}-{number}", std::process::id())))
+        .find(|dir| match new.create(dir) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => panic!("{}: {error}", dir.display()),
+        })
+        .unwrap()
+}
+
+// Rattle's std can't start a program, and the script is for bash with GNU tools.
+#[cfg(all(panic = "unwind", target_os = "linux"))]
+#[test]
+fn the_login_folder_of_docker_is_new_and_for_its_owner_alone() {
+    let script = include_str!("../live/gcp.sh");
+    let start = script.find("\ndocker_config() {\n").expect("docker_config");
+    let length = script[start..].find("\n}\n").expect("the end of docker_config") + 3;
+    let checks = r#"
+docker_config; first=$conf; docker_config; second=$conf
+[ "$first" = "$second" ] && echo the same folder twice
+stat -c %a -- "$first" "$second"
+rm -rf -- "$first" "$second"
+mkdir open own; chmod 755 open; chmod 700 own; ln -s own link
+for d in open link; do (DOCKER_CONFIG_DIR=$PWD/$d; docker_config) 2> /dev/null && echo "taken: $d"; done
+(DOCKER_CONFIG_DIR=$PWD/own; docker_config; echo "taken: own")
+(DOCKER=remote; docker_config) 2> /dev/null && echo "taken: a folder on another machine"
+true
+"#;
+    let work = new_folder("deploy-login");
+    let ran = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(format!("set -eu\nlater() {{ :; }}\nid=$1 DOCKER= DOCKER_CONFIG_DIR=\n{}{checks}", &script[start..start + length]))
+        .args(["bash", &format!("rattle-test-{}", std::process::id())])
+        .current_dir(&work)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&work).unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "700\n700\ntaken: own\n");
+}
+
+/// Runs the function in Node.
+#[test]
+fn a_static_site_answers_a_page_at_its_link() {
+    let template = static_site::cloudfront_template("docs").unwrap();
+    assert!(template.contains(&format!("\"FunctionCode\": \"{}\"", static_site::PAGE_FILE)));
+    assert!(!static_site::PAGE_FILE.contains(['"', '\\', '\n']), "it stands in a JSON string");
+    assert!(template.contains("\"EventType\": \"viewer-request\", \"FunctionARN\": { \"Fn::GetAtt\": [\"PageFile\", \"FunctionARN\"] }"));
+    let pages = [
+        ("/", "/index.html"),
+        ("/about", "/about/index.html"),
+        ("/about/", "/about/index.html"),
+        ("/v1.2/notes", "/v1.2/notes/index.html"),
+        ("/about/index.html", "/about/index.html"),
+        ("/assets/app.js", "/assets/app.js"),
+        ("/.well-known/security.txt", "/.well-known/security.txt"),
+        ("/.well-known/apple-app-site-association", "/.well-known/apple-app-site-association"),
+        ("/.well-known/", "/.well-known/"),
+        ("/.well-known/a/", "/.well-known/a/"),
+        ("/docs/.well-known/", "/docs/.well-known/index.html"),
+    ];
+    let mut program = static_site::PAGE_FILE.to_string();
+    for (link, _) in pages {
+        program.push_str(&format!("\nconsole.log(handler({{ request: {{ uri: '{link}' }} }}).uri);"));
+    }
+    let run = std::process::Command::new("node").args(["-e", &program]).output().expect("node runs (the stack tests need Node.js)");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let files = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(files.lines().collect::<Vec<_>>(), pages.map(|(_, file)| file));
 }

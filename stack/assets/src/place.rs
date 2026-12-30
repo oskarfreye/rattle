@@ -9,7 +9,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// How many names `write` tries for its new file.
 const TRIES: u32 = 1000;
@@ -19,15 +19,43 @@ const TRIES: u32 = 1000;
 /// choice of whoever named it.
 pub fn no_link(project: &Path, out: &Path) -> io::Result<()> {
     let project = if project.as_os_str().is_empty() { Path::new(".") } else { project };
-    let out = std::path::absolute(out)?;
-    // The folders as they are written, and as the system resolves them: `out` can be given either way.
-    let bases = [std::path::absolute(project)?, fs::canonicalize(project)?, std::env::current_dir()?];
-    for base in bases {
-        if let Ok(rest) = out.strip_prefix(&base) {
-            plain_folders(&base, rest)?;
+    let bases = [fs::canonicalize(project)?, fs::canonicalize(std::env::current_dir()?)?];
+    // One part after the other, as the system goes it: a link is followed, and `..` leaves the folder that
+    // was reached. So a way that comes into a base by `..`, or by another name, is looked at there too.
+    let mut at = PathBuf::new();
+    for part in std::path::absolute(out)?.components() {
+        match part {
+            // A drive's letter alone names the current folder there.
+            Component::Prefix(_) => {
+                at.push(part);
+                continue;
+            }
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                at.pop();
+                continue;
+            }
+            _ => at.push(part),
+        }
+        if is_link(&at) && bases.iter().any(|base| at != *base && at.starts_with(base)) {
+            return Err(refused(&at));
+        }
+        // A part that is not there yet stays as it is named.
+        if let Ok(real) = fs::canonicalize(&at) {
+            at = real;
         }
     }
     Ok(())
+}
+
+/// On Windows this is true for a junction too.
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|about| about.file_type().is_symlink())
+}
+
+fn refused(at: &Path) -> io::Error {
+    let why = format!("{} is a link, and writing there would change what it leads to: remove the link, or name that folder itself", at.display());
+    io::Error::new(io::ErrorKind::InvalidInput, why)
 }
 
 /// Refuses a link among the parts of `rest`, a path below the folder `base`.
@@ -35,10 +63,8 @@ fn plain_folders(base: &Path, rest: &Path) -> io::Result<()> {
     let mut at = base.to_path_buf();
     for part in rest.components() {
         at.push(part);
-        // On Windows this is true for a junction too.
-        if fs::symlink_metadata(&at).is_ok_and(|about| about.file_type().is_symlink()) {
-            let why = format!("{} is a link, and writing there would change what it leads to: remove the link, or name that folder itself", at.display());
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        if is_link(&at) {
+            return Err(refused(&at));
         }
     }
     Ok(())

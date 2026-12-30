@@ -1,0 +1,51 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The word after the addition in a Darwin u8 return, and both directions of the bitfield.
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+from a64.Decode use decode
+from a64.Exec use unsignedField
+from a64.State use State, nextPc, readReg, writeReg
+from a64.Step use run
+
+mask : (s : State) → run s (some 0xD3401C00) ≡ some (writeReg (nextPc s) 0 (unsignedField (readReg s 0) 0 7))
+unfolding decode
+mask s = refl
+
+byte : unsignedField 0x1234 0 7 ≡ 0x34
+byte = refl
+
+whole : unsignedField 0xFFFFFFFFFFFFFFFF 0 63 ≡ 0xFFFFFFFFFFFFFFFF
+whole = refl
+
+top : unsignedField 0x8000000000000000 63 63 ≡ 1
+top = refl
+
+insert : unsignedField 0xFF 61 3 ≡ 0x78
+insert = refl
+
+high : unsignedField 3 1 0 ≡ 0x8000000000000000
+high = refl
+
+-- Clearing N leaves an invalid 64-bit encoding.
+without-n : decode 0xD3001C00 ≡ none
+unfolding decode
+without-n = refl
+
+-- Apple clang assembled these three forms. Register 31 is XZR in both positions.
+shift-up : (s : State) → run (writeReg s 5 0xFF) (some 0xD37D18B1) ≡ some (writeReg (nextPc (writeReg s 5 0xFF)) 17 0x3F8)
+unfolding decode
+shift-up s = refl
+
+discard : (s : State) → run s (some 0xD3452C7F) ≡ some (nextPc s)
+unfolding decode
+discard s = refl
+
+zero-source : (s : State) → run s (some 0xD340FFE9) ≡ some (writeReg (nextPc s) 9 0)
+unfolding decode
+zero-source s = refl
+
+-- Extract just bits 4 through 7. Counting from bit zero would keep too much.
+middle : unsignedField 0xFFFF 4 7 ≡ 0xF
+middle = refl

@@ -3,6 +3,8 @@
 
 //! Proposition symbols and the sets of them that hold (sealed.md). All symbols are true in the model, so none of this is proved.
 use super::*;
+// (no work of this module is a walk: native::walked)
+use super::spend as tick;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, RwLock};

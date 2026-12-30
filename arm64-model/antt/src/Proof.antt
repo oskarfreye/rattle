@@ -1,0 +1,39 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Running a program for N steps, and a code map made of a list of words.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use eqb, ltb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from a64.State use State
+from a64.Step use step, run, stepInstr, stepDecoded, stepChecked, stepChecked-ok, SpOk
+from a64.Decode use decode
+from std.Path use refl, ◌≡◌, ◌∙◌
+from a64.Replay use nth
+
+-- `n` steps; `none` when a step cannot be taken (the fetch misses, the word is not decoded, or the form is not in the model).
+abbrev pub bindS : Option State → (State → Option State) → Option State
+bindS none f = none
+bindS (some t) f = f t
+
+abbrev pub runN : ℕ → State → Option State
+runN zero s = some s
+runN (suc n) s = bindS (step s) (runN n)
+
+abbrev pub length : List ℕ → ℕ
+length [] = 0
+length (w ∷ rest) = suc (length rest)
+
+-- The code map with `ws` at `base`, one word each 4 bytes, and nothing elsewhere.
+abbrev pub codeOf : List ℕ → ℕ → ℕ → Option ℕ
+codeOf ws base a = cond (ltb a base) none (cond (ltb (a - base) (4 * length ws)) (cond (eqb ((a - base) % 4) 0) (some (nth ws ((a - base) / 4))) none) none)
+
+-- A step from a state at address `a`, where the code map has `w`, is the run of the decoded word, if that word does not fault on the state
+-- (a load or store through SP with SP not a multiple of 16; `SpOk`).
+pub stepAt : (t : State) (a w : ℕ) → t.pc ≡ a → t.code a ≡ some w → SpOk (decode w) t → step t ≡ stepDecoded t (decode w)
+stepAt t a w hp hc ok = e1 ∙ stepChecked-ok t (decode w) ok
+  where
+    e1 : step t ≡ stepChecked t (decode w)
+    e1 = rw (hp, hc) refl

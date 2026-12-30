@@ -1,0 +1,53 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A64/Decode.lean for the forms that `Exec` has so far. A word that is not one of them gives `none` here, as a word that
+-- Lean's `decode` does not know does: the list of the forms that this file decodes is `decoded` in `Step`.
+-- The tests are the same as the Lean ones, in the same order, with `f x hi lo` for bits `hi` down to `lo`.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+from a64.Word use field
+from a64.Insn use Instr, addImm, addReg, addsImm, addsReg, andReg, andsReg, b, bCond, bl, cbnz, cbz, eorReg, ldp, ldr, movK, movZ, orrReg, ret, stp, str, subImm, subReg, subsImm, subsReg, ubfm
+
+-- Bits `hi` down to `lo` of a 32-bit word.
+abbrev pub f : ℕ → ℕ → ℕ → ℕ
+f x hi lo = field x lo (hi + 1 - lo)
+
+-- ADD, ADDS, SUB or SUBS, by `op` [30] and `S` [29]: `mk` takes the four forms in that order.
+abbrev pub pick4 {ℓ} : {A : Type ℓ} → ℕ → ℕ → A → A → A → A → A
+pick4 op s a1 a2 a3 a4 = cond (eqb op 0) (cond (eqb s 0) a1 a2) (cond (eqb s 0) a3 a4)
+
+unfoldable pub decode : ℕ → Option Instr
+decode x =
+  cond (eqb (f x 31 26) 5) (some (b (f x 25 0)))
+ (cond (eqb (f x 31 26) 37) (some (bl (f x 25 0)))
+ (cond (eqb (f x 31 31) 1 && eqb (f x 28 24) 17 && eqb (f x 23 22) 0)
+    (some (pick4 (f x 30 30) (f x 29 29) (addImm (f x 4 0) (f x 9 5) (f x 21 10)) (addsImm (f x 4 0) (f x 9 5) (f x 21 10))
+      (subImm (f x 4 0) (f x 9 5) (f x 21 10)) (subsImm (f x 4 0) (f x 9 5) (f x 21 10))))
+ (cond (eqb (f x 31 31) 1 && eqb (f x 28 24) 11 && eqb (f x 23 22) 0 && eqb (f x 21 21) 0)
+    (some (pick4 (f x 30 30) (f x 29 29) (addReg (f x 4 0) (f x 9 5) (f x 20 16) (f x 15 10)) (addsReg (f x 4 0) (f x 9 5) (f x 20 16) (f x 15 10))
+      (subReg (f x 4 0) (f x 9 5) (f x 20 16) (f x 15 10)) (subsReg (f x 4 0) (f x 9 5) (f x 20 16) (f x 15 10))))
+ (cond (eqb (f x 31 31) 1 && eqb (f x 28 24) 10 && eqb (f x 23 22) 0 && eqb (f x 21 21) 0)
+    (some (pick4 (f x 30 30) (f x 29 29) (andReg (f x 4 0) (f x 9 5) (f x 20 16) (f x 15 10)) (orrReg (f x 4 0) (f x 9 5) (f x 20 16) (f x 15 10))
+      (eorReg (f x 4 0) (f x 9 5) (f x 20 16) (f x 15 10)) (andsReg (f x 4 0) (f x 9 5) (f x 20 16) (f x 15 10))))
+ (cond (eqb (f x 31 24) 84 && eqb (f x 4 4) 0) (some (bCond (f x 3 0) (f x 23 5)))
+ (cond (eqb (f x 31 25) 90) (some (cond (eqb (f x 24 24) 0) (cbz (f x 4 0) (f x 23 5)) (cbnz (f x 4 0) (f x 23 5))))
+ (cond (eqb (f x 31 25) 84 && not (eqb (f x 24 23) 0))
+    (cond (not (eqb (f x 24 23) 0) && ldpStpOk x) (some (cond (eqb (f x 22 22) 1) (ldp (f x 4 0) (f x 14 10) (f x 9 5) (f x 24 23) (f x 21 15)) (stp (f x 4 0) (f x 14 10) (f x 9 5) (f x 24 23) (f x 21 15)))) none)
+ (cond (eqb (f x 31 31) 1 && eqb (f x 28 23) 37)
+    (cond (eqb (f x 30 29) 2) (some (movZ (f x 4 0) (f x 20 5) (f x 22 21)))
+      (cond (eqb (f x 30 29) 3) (some (movK (f x 4 0) (f x 20 5) (f x 22 21))) none))
+ (cond (eqb (f x 31 26) 62 && eqb (f x 29 24) 57)
+    (cond (eqb (f x 23 22) 1) (some (ldr (f x 4 0) (f x 9 5) (f x 21 10)) )
+      (cond (eqb (f x 23 22) 0) (some (str (f x 4 0) (f x 9 5) (f x 21 10))) none))
+ (cond (eqb (f x 31 16) 54879 && eqb (f x 15 10) 0 && eqb (f x 4 0) 0) (some (ret (f x 9 5)))
+ (cond (eqb (f x 31 22) 0x34D) (some (ubfm (f x 4 0) (f x 9 5) (f x 21 16) (f x 15 10)))
+  none)))))))))))
+  where
+    -- Writeback with Rt or Rt2 equal to a general-purpose Rn, and LDP with Rt = Rt2, do not decode (CONSTRAINED UNPREDICTABLE).
+    ldpStpOk : ℕ → Bool
+    ldpStpOk x =
+      not (not (eqb (f x 24 23) 2) && not (eqb (f x 9 5) 31) && (eqb (f x 4 0) (f x 9 5) || eqb (f x 14 10) (f x 9 5)))
+        && not (eqb (f x 22 22) 1 && eqb (f x 4 0) (f x 14 10))

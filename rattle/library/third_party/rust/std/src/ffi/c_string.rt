@@ -358,6 +358,8 @@ impl From<CString> for Vec<u8> {
 impl<'a> DerefUnsized<'a> for CString {
     type Ref = RefCStr<'a>;
 
+    ghost lends = { λ it lent. lent.now ≡ it };
+
     #[inline]
     fn deref(&'a self) -> RefCStr<'a> {
         self.as_c_str()
@@ -417,6 +419,10 @@ impl IntoOwned for RefCStr<'_> {
 
 impl<'a, 'b: 'a> DerefUnsized<'a> for CowCStr<'b> {
     type Ref = RefCStr<'a>;
+
+    ghost lends = {
+        λ it lent. elim it [ types.Borrowed text ↦ lent.now ≡ text.now | types.Owned text ↦ lent.now ≡ text ]
+    };
 
     fn deref(&'a self) -> RefCStr<'a> {
         match self {

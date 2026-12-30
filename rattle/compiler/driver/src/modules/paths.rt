@@ -227,6 +227,20 @@ pub(super) fn within(top: &str, folder: &str, written: &str) -> Option<String> {
     Some(path)
 }
 
+/// `within` for what an `include_str!` or `include_bytes!` names. Windows takes `\` for `/`, so the path has
+/// to stay below `top` read in that way too.
+pub(super) fn within_either(top: &str, folder: &str, written: &str) -> Option<String> {
+    let path = within(top, folder, written)?;
+    if written.contains("\\") {
+        let mut spelled = String::new();
+        for c in written.chars() {
+            spelled.push(if c == '\\' { '/' } else { c });
+        }
+        within(top, folder, spelled.as_str())?;
+    }
+    Some(path)
+}
+
 /// The files that have been read, and which module's file declares each module.
 #[derive(Drop)]
 pub(super) struct Declared {

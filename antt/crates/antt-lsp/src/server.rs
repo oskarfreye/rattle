@@ -59,13 +59,16 @@ pub struct Server<'f> {
     look_every: std::time::Duration,
 }
 
+/// What [`log`] writes. A document's name is a client's, and may hold anything; one message stays one line.
+pub(crate) fn written(line: std::fmt::Arguments<'_>) -> String {
+    format!("{}\n", crate::printable::line(&line.to_string()))
+}
+
 /// Writes `line` and a newline on standard error (the editor's output pane) in one write.
 /// `eprintln!` panics if that write fails, which would end the session, so
 /// `clippy::print_stderr` denies it outside tests. A failure here is dropped: the log is an aside.
 fn log(line: std::fmt::Arguments<'_>) {
-    let _ = std::io::stderr()
-        .lock()
-        .write_all(format!("{line}\n").as_bytes());
+    let _ = std::io::stderr().lock().write_all(written(line).as_bytes());
 }
 
 /// [`FrontEnd::analyze_near`], unless the `last` analysis was long. A panic (a bug in a front end) must not end the session or leave the document unregistered: it becomes the document's one diagnostic.

@@ -104,6 +104,7 @@ impl<T: Ord> BinaryHeap<T> {
     pub fn retain<F: FnMut(&T) -> bool + Unconditional + Drop>(&mut self, keep: F)
     where
         T: Drop,
+        ensures { (kept : List T) × specs.vec.Retains F-FnMut.post keep self.old kept × specs.cmp.Perm self.new kept }
     {
         retain_in(&mut self.elements, keep);
     }
@@ -139,6 +140,7 @@ fn append_to<T: Ord>(heap: &mut Vec<T>, other: &mut Vec<T>)
 #[never_panics]
 fn retain_in<T: Ord + Drop, F: FnMut(&T) -> bool + Unconditional + Drop>(heap: &mut Vec<T>, keep: F)
     ensures { specs.binary_heap.IsHeap T-Ord.cmp heap.old → specs.binary_heap.IsHeap T-Ord.cmp heap.new }
+    ensures contents { (left : List T) × specs.vec.Retains F-FnMut.post keep heap.old left × specs.cmp.Perm heap.new left }
 {
     let (kept, stayed) = retained(mem::take(heap), keep);
     *heap = kept;

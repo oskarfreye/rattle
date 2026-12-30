@@ -23,7 +23,7 @@ PER_KIND = 4
 PER_KIND_OWN = 40
 TABLE = f.CORPUS / "mutants.tsv"
 NAMES = ["file", "kind", "number", "sha256", "antt", "new", "proved"]
-MUTANTS = f.SCRATCH / "rattle-kernel-mutants"
+MUTANTS = f.scratch_of("rattle-kernel-mutants")
 
 PUNCTUATION = r"(){}:;,.=→λ×⊔?|\[\]@↦∧∨⊤⊥⟨⟩\""
 TOKEN = re.compile(
@@ -402,7 +402,7 @@ def write(path):
 
 def written():
     """The mutants, made again; each fixture's names are its own, so no two share a file."""
-    MUTANTS.mkdir(parents=True, exist_ok=True)
+    f.private_folder(MUTANTS)
     rows = [row for rows in f.in_parallel(write, mutated_files()) for row in rows]
     assert len({path_of(r["file"], r["kind"], r["number"]) for r in rows}) == len(rows), "two mutants share a file"
     return rows

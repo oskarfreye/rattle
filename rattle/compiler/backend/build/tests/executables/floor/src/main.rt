@@ -27,6 +27,17 @@ use whole_programs::generated;
 /// The most bytes, framed functions, calls and table calls outside `core`.
 type Bounds = [u64; 4];
 
+/// The fewest framed functions outside `core`, in the same order as the builds below. A count that
+/// is only bounded from above is also met by a test that reads no frame at all, as it did when the
+/// prologue changed and this counted nothing.
+const WHOLE_O3_FRAMED: u64 = 1;
+const APART_O3_FRAMED: u64 = 1;
+const FUZZED_O3_FRAMED: u64 = 50;
+const STEPS_O3_FRAMED: u64 = 170;
+
+/// The fewest framed functions of the standard library, per thousand (about 65 to 120 are usual).
+const LIBRARY_FRAMED_AT_LEAST: u64 = 30;
+
 const WHOLE_O3: Bounds = [61900, 6, 494, 7];
 
 const APART_O3: Bounds = [61700, 6, 506, 7];
@@ -55,18 +66,18 @@ const CHANGED_O3: (u64, u64) = (2413, 1862);
 fn main() {
     let pool = Pool::new(1);
     let (programs, fuzzed, mut workers) = (fixed(&pool), fuzzed(), vec![worker()]);
-    for (name, scope, bounds, inputs) in [
-        ("whole O3", Scope::WholeProgram, WHOLE_O3, &programs),
-        ("apart O3", Scope::EachCrate, APART_O3, &programs),
-        ("fuzzed O3", Scope::WholeProgram, FUZZED_O3, &fuzzed),
+    for (name, scope, bounds, least, inputs) in [
+        ("whole O3", Scope::WholeProgram, WHOLE_O3, WHOLE_O3_FRAMED, &programs),
+        ("apart O3", Scope::EachCrate, APART_O3, APART_O3_FRAMED, &programs),
+        ("fuzzed O3", Scope::WholeProgram, FUZZED_O3, FUZZED_O3_FRAMED, &fuzzed),
     ] {
         let (built, found) = at_once(inputs, &CORE, scope, &mut workers, &pool);
-        check(name, built, found, bounds);
+        check(name, built, found, bounds, least);
         at_most(name, "framed in core", found.library.framed, CORE_FRAMED_O3);
     }
 
     let (built, found, calls) = in_steps(&programs, &CORE, &mut workers, &pool);
-    check("steps O3", built, found, STEPS_O3);
+    check("steps O3", built, found, STEPS_O3, STEPS_O3_FRAMED);
     eprint!("calls in the apps {}; ", calls.all);
     let shared = calls.shared;
     at_most(
@@ -234,12 +245,13 @@ fn add_app(program: &Program, rewrite: &Rewrite, calls: &mut Calls) {
     }
 }
 
-fn check(name: &str, built: u64, found: Split, bounds: Bounds) {
+fn check(name: &str, built: u64, found: Split, bounds: Bounds, framed_at_least: u64) {
     let own = found.own;
     eprint!("\n{}: built {}; ", name, built);
     println!("{}: built {}", name, built);
     at_most(name, "bytes", own.bytes, bounds[0]);
     at_most(name, "framed", own.framed, bounds[1]);
+    at_least(name, "framed", own.framed, framed_at_least);
     at_most(name, "calls", own.calls, bounds[2]);
     at_most(name, "table calls", own.table_calls, bounds[3]);
 }
@@ -251,6 +263,7 @@ fn show(name: &str, built: u64, found: Split) {
     let framed = (1000 * library.framed).checked_div(library.functions);
     let what = "library framed a thousand";
     at_most(name, what, framed.unwrap_or(0), LIBRARY_FRAMED_O3);
+    at_least(name, what, framed.unwrap_or(0), LIBRARY_FRAMED_AT_LEAST);
 }
 
 fn at_most(name: &str, what: &str, found: u64, bound: u64) {

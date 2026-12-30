@@ -21,6 +21,8 @@ mod equals;
 #[cfg(test)]
 mod ids;
 #[cfg(test)]
+mod included;
+#[cfg(test)]
 mod lasting;
 #[cfg(test)]
 mod locations;
@@ -28,6 +30,10 @@ mod locations;
 mod macro_modules;
 #[cfg(test)]
 mod paths;
+#[cfg(test)]
+mod printed;
+#[cfg(test)]
+mod selection;
 #[cfg(test)]
 mod statics;
 #[cfg(test)]

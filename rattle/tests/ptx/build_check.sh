@@ -34,7 +34,8 @@ cmp kernels.ptx again.ptx
 
 for kernel in vector_add parameters copies lossy_casts of_u8 of_i8 of_u16 of_i16 of_u32 of_i32 of_u64 of_i64 of_f32 \
     of_f64 of_control of_calls of_arrays fields block_sums atomics_u32 atomics_i32 atomics_u64 atomics_i64 \
-    atomics_f32 atomics_f64 exchanges_u32 exchanges_i32 exchanges_u64 exchanges_i64; do
+    atomics_f32 atomics_f64 exchanges_u32 exchanges_i32 exchanges_u64 exchanges_i64 vec_aggregates mixed_aggregate \
+    warp_shuffles f16_to_f32 dp4a fast_math; do
     grep -q "^\.visible \.entry $kernel(" kernels.ptx || { echo "no kernel $kernel"; exit 1; }
 done
 for crate in programs driver; do
@@ -47,6 +48,29 @@ done
 grep -q "add\.rn\.f32" kernels.ptx
 grep -q "bar\.sync 0;" kernels.ptx
 grep -q "^\.extern \.shared \.align 16 \.b8 rattle_shared\[\];" kernels.ptx
+# Aligned 16-byte and 8-byte aggregates emit vector loads/stores and stay in registers (no `.local` spill).
+vec_body=$(awk '/^\.visible \.entry vec_aggregates\(/{flag=1} flag{print} /^\}$/ && flag{exit}' kernels.ptx)
+for pattern in 'ld\.v4\.u32' 'st\.v4\.u32' 'ld\.v2\.u64' 'st\.v2\.u64' 'ld\.v2\.u32' 'st\.v2\.u32' 'shl\.b64'; do
+    grep -q "$pattern" <<< "$vec_body" || { echo "vec_aggregates: missing $pattern"; exit 1; }
+done
+if grep -q "\.local" <<< "$vec_body"; then
+    echo "vec_aggregates: aligned aggregate spilled to local memory"
+    exit 1
+fi
+# A 16-byte aligned aggregate mixing `f64` and `f32` keeps vectorized global copies and falls back to `.local`.
+mixed_body=$(awk '/^\.visible \.entry mixed_aggregate\(/{flag=1} flag{print} /^\}$/ && flag{exit}' kernels.ptx)
+for pattern in 'ld\.v2\.u64' 'st\.v2\.u64' '\.local'; do
+    grep -q "$pattern" <<< "$mixed_body" || { echo "mixed_aggregate: missing $pattern"; exit 1; }
+done
+fields_body=$(awk '/^\.visible \.entry fields\(/{flag=1} flag{print} /^\}$/ && flag{exit}' kernels.ptx)
+grep -qE '\[%rd[0-9]+\+8\]' <<< "$fields_body" || { echo "fields: missing folded immediate offset"; exit 1; }
+grep -q "shfl\.sync\.down\.b32" kernels.ptx
+grep -q "shfl\.sync\.bfly\.b32" kernels.ptx
+grep -q "cvt\.f32\.f16" kernels.ptx
+grep -q "dp4a\.s32\.s32" kernels.ptx
+grep -q "dp4a\.u32\.s32" kernels.ptx
+grep -q "rsqrt\.approx\.f32" kernels.ptx
+grep -q "ex2\.approx\.f32" kernels.ptx
 
 "$rattle" interface "${options[@]}" --crate-name gpu --output gpu.interface "$library/gpu/src/lib.rt"
 "$rattle" codegen-interface "${options[@]}" --crate-name gpu --output gpu.codegen-interface "$library/gpu/src/lib.rt"
@@ -88,6 +112,7 @@ refused foreign "has no body for a GPU"
 refused wide "128-bit"
 refused nothing "has no kernel"
 refused builtin "with types other than its own"
+refused dp4a_types "with types other than its own"
 refused win64 "extern \"win64\""
 refused twice "two kernels have this name"
 refused dynamic 'a function pointer or a `dyn`'

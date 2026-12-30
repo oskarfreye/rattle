@@ -89,6 +89,7 @@ impl Dialect {
                 settings.resetting_patterns = true;
                 settings.comparing_patterns = true;
                 settings.unconfined_by_default = true;
+                settings.unpinned_pointers = true;
             }
         }
         settings
@@ -246,15 +247,25 @@ impl Definitions {
             }
         }
 
+        let is_never = matches!(
+            sources.first().and_then(|it| it.configuration()),
+            Some(it) if it.has_never_fallback()
+        );
         let are_late = matches!(
             sources.first().and_then(|it| it.configuration()),
             Some(it) if it.has_late_temporaries()
+        );
+        let are_whole = matches!(
+            sources.first().and_then(|it| it.configuration()),
+            Some(it) if it.has_whole_captures()
         );
         for (&module, &extension) in files.iter() {
             if extension == Extension::Rs {
                 self.pick_dialect(module, Dialect::Rust);
                 if let Some(settings) = self.settings.by_module.get_mut(&module) {
+                    settings.never_fallback = is_never;
                     settings.late_temporaries = are_late;
+                    settings.whole_captures = are_whole;
                     settings.comparing_patterns = false;
                 }
             } else if declared_in(self.names(), &files, module) == Some(Extension::Rs)

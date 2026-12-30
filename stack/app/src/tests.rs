@@ -6,6 +6,9 @@ use std::fs;
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
+use http::request::{parse, Parsed};
+use http::router::Found;
+
 use crate::args::{self, Command};
 use crate::doctor::{self, Answer, Ask, State, System};
 use crate::{complete, package, page, run, template, watch};
@@ -13,10 +16,21 @@ use crate::{complete, package, page, run, template, watch};
 mod deb;
 
 /// A fresh empty folder under the system's temporary folder.
+/// A new folder that only this user can look into. One that is there already, which may be anyone's, is
+/// never used or emptied: the next name is tried.
 fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("app-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut new = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+    let dir = (0..)
+        .map(|number| std::env::temp_dir().join(format!("app-{}-{name}-{number}", std::process::id())))
+        .find(|dir| match new.create(dir) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => panic!("{}: {error}", dir.display()),
+        })
+        .unwrap();
     dir
 }
 
@@ -172,11 +186,16 @@ fn serve_answers_a_folder_with_its_index_and_leaves_the_rest_to_files() {
     fs::write(dir.join(".secret"), "hidden").unwrap();
     let router = run::router(&dir).unwrap();
     let top = get(&router, "/");
-    let tag = watch::SCRIPT_TAG;
+    let tag = watch::script_tag(&watch::mark(&run::snapshot(&dir)));
     assert!(top.starts_with("HTTP/1.1 200") && top.ends_with(&format!("top page{tag}")), "{top}");
     let docs = get(&router, "/docs/");
     assert!(docs.starts_with("HTTP/1.1 200") && docs.ends_with(&format!("docs page{tag}")), "{docs}");
     assert!(get(&router, "/docs/index.html").ends_with(&format!("docs page{tag}")));
+    // A browser is sure to ask for a file again after an edit only if it is told to.
+    fs::write(dir.join("style.css"), "p {}").unwrap();
+    let sheet = get(&router, "/style.css");
+    assert!(sheet.starts_with("HTTP/1.1 200") && sheet.contains("\r\nCache-Control: no-cache\r\n") && sheet.contains("\r\nETag: "), "{sheet}");
+    assert!(top.contains("\r\nCache-Control: no-store\r\n") && !top.contains("no-cache"), "{top}");
     for missing in ["/empty/", "/docs", "/nothing.html", "/.secret", "/../index.html", "/%2e%2e/"] {
         let answer = get(&router, missing);
         assert!(answer.starts_with("HTTP/1.1 404") || answer.starts_with("HTTP/1.1 400"), "{missing}: {answer}");
@@ -219,11 +238,115 @@ fn only_the_src_and_href_that_name_an_asset_are_rewritten() {
 }
 
 #[test]
+fn each_picture_of_a_srcset_and_a_poster_is_rewritten() {
+    // Each `logo.png` below is one that a browser would load from `assets/`.
+    for html in [
+        "<img src=\"assets/img/logo.png\" srcset=\"assets/img/logo.png 1x, /assets/img/logo.png?v=2 2x\">",
+        "<source SRCSET='\n  ./assets/img/logo.png 640w,assets/img/logo.png\t1280w ,\r\n  assets/img/logo.png\r\n2x,assets/img/logo.png\x0c3x'>",
+        "<img srcset=\"assets/img/logo.png, assets/img/logo.png,, assets/img/logo.png 2x,\">",
+        "<source srcset=assets/img/logo.png><video poster=\"assets/img/logo.png\"></video><video poster=assets/img/logo.png>",
+        "<link rel=preload as=image imagesrcset=\"assets/img/logo.png 1x\" href=\"assets/img/logo.png\">",
+        "<img srcset=\"data:image/png;base64,AAAA 1x, assets/img/logo.png 2x\">",
+        "<video poster='  assets/img/logo.png?v=2\t'></video>",
+        "<video poster='assets/img/logo.png '></video>",
+    ] {
+        assert_eq!(page::rewrite(html, hashes, None).unwrap(), html.replace("logo.png", "logo.333.png"));
+    }
+    // A comma with no blank after it is part of the URL, and other sites' files and other attributes stay.
+    for html in [
+        "<img srcset=\"data:image/svg+xml,assets/img/logo.png 1x\"><img srcset=\"https://example.com/w_2,assets/img/logo.png 2x\">",
+        "<img srcset=\"\"><img srcset=\" , \"><img srcset><video poster=\"\"></video><video poster=\" \"></video>",
+        "<img data-srcset=\"assets/img/logo.png 2x\" alt=\"assets/img/logo.png 1x, assets/img/logo.png 2x\">",
+    ] {
+        assert_eq!(page::rewrite(html, hashes, None).unwrap(), html);
+    }
+}
+
+#[test]
+fn each_file_that_a_style_of_the_page_names_is_rewritten() {
+    // Each `logo.png` and `style.css` below is one that a browser would load from `assets/`.
+    for html in [
+        "<p style=\"color:red;background:url(assets/img/logo.png)\">x</p>",
+        "<p STYLE='background:url( \"/assets/img/logo.png?v=2\" ), url(./assets/img/logo.png#a)'>x</p>",
+        "<p style=background:url(assets/img/logo.png)>x</p>",
+        "<p style=\"background:url(&quot;assets/img/logo.png&quot;),url(&#39;assets/img/logo.png&#39;)\">x</p>",
+        "<p style='background:url(&#34;assets/img/logo.png&#34;),url(&apos;assets/img/logo.png&apos;)'>x</p>",
+        "<p style=\"background:url(&#x22;assets/img/logo.png&#x22;),url(&#x27;assets/img/logo.png&#x27;)\">x</p>",
+        "<style>@import \"assets/style.css\";\n@font-face { src: url('/assets/img/logo.png') }</style><p>\u{e9}</p>",
+        "<Style media=print>/* \u{e9} */ p { background: image-set(\"assets/img/logo.png\" 1x, url(assets/img/logo.png) 2x) }</STYLE>",
+        "<style>p { background: url(assets/img/logo.png) }",
+    ] {
+        let want = html.replace("logo.png", "logo.333.png").replace("style.css", "style.222.css");
+        assert_eq!(page::rewrite(html, hashes, None).unwrap(), want);
+    }
+    // Names in a comment, a string or other attributes, files of other places, and a script's text stay.
+    for html in [
+        "<style>/* url(assets/gone.png) */ p::before { content: \"url(assets/gone.png)\" }</style>",
+        "<p style=\"background:url(img/assets/gone.png),url(https://example.com/assets/gone.png),url(#a)\" data-style=\"background:url(assets/gone.png)\">",
+        "<p style>x</p><p style=\"\">y</p><style>p { background: url(img/a\\ b.png) }</style><p>url(assets/gone.png)</p><style/>",
+        "<script>const s = 'url(assets/gone.png)';</script>",
+    ] {
+        assert_eq!(page::rewrite(html, hashes, None).unwrap(), html);
+    }
+    let escaped = page::rewrite("<style>p { background: url(assets/img/l\\6fgo.png) }</style>", hashes, None).unwrap_err();
+    assert!(escaped.contains("assets/img/logo.png in a style with an escape"), "{escaped}");
+}
+
+#[test]
+fn an_address_names_the_file_that_a_browser_asks_for() {
+    // Each address, and what it is in the bundled page.
+    for (address, want) in [
+        ("assets/img/../img/logo.png", "assets/img/logo.333.png"),
+        ("/assets/./img/logo.png?v=../2#a%20b", "/assets/img/logo.333.png?v=../2#a%20b"),
+        ("./assets/img/%6cogo.png", "./assets/img/logo.333.png"),
+        ("assets/js/%2E%2e/img/logo.png", "assets/img/logo.333.png"),
+        ("././assets/../%61ssets/img/logo.png", "./assets/img/logo.333.png"),
+        ("img/../assets/style.css", "assets/style.222.css"),
+        ("%61ssets/style.css", "assets/style.222.css"),
+        (" \n/assets/style.css ", " \n/assets/style.222.css "),
+        // Not files of `assets/`.
+        ("../assets.png", "../assets.png"),
+        ("img/%zz.png", "img/%zz.png"),
+        ("//assets/style.css", "//assets/style.css"),
+        ("https://example.com/assets/../assets/style.css", "https://example.com/assets/../assets/style.css"),
+    ] {
+        for around in [("<img src=\"", "\">"), ("<p style=\"background:url('", "')\">x</p>"), ("<style>p { background: url(\"", "\") }</style>")] {
+            let page = |address: &str| format!("{}{address}{}", around.0, around.1);
+            // A string of CSS has no line break.
+            let line = |text: &str| if around.0.starts_with("<img") { text.to_owned() } else { text.replace('\n', " ") };
+            assert_eq!(page::rewrite(&page(&line(address)), hashes, None).unwrap(), page(&line(want)), "{address}");
+        }
+    }
+}
+
+#[test]
 fn a_page_that_names_a_missing_asset_is_an_error() {
     let error = page::rewrite("<script src=\"assets/gone.js\"></script>", hashes, None).unwrap_err();
     assert!(error.contains("assets/gone.js"), "{error}");
     assert!(page::rewrite("<img src=/assets/gone.png>", hashes, None).is_err());
+    assert!(page::rewrite("<img srcset=\"assets/img/logo.png 1x, assets/gone.png 2x\">", hashes, None).is_err());
+    assert!(page::rewrite("<video poster=assets/gone.png>", hashes, None).is_err());
+    assert!(page::rewrite("<p style=\"background:url(assets/gone.png)\">", hashes, None).is_err());
+    let error = page::rewrite("<p style=\"background:url('assets/&quot;\u{e9}\u{e9}\u{e9}\u{e9}.png')\">", hashes, None).unwrap_err();
+    assert!(error.contains("assets/&quot;\u{e9}\u{e9}\u{e9}\u{e9}.png, which"), "{error}");
+    assert!(page::rewrite("<style>@import url(assets/gone.css);</style>", hashes, None).is_err());
     assert!(page::rewrite("<a href=\"assets/\">folder</a>", hashes, None).is_ok());
+    // What the error names is the file that a browser would ask for.
+    for (address, named) in [
+        ("assets/img/../gone.png", "assets/gone.png"),
+        ("assets/img/%67one.png", "assets/img/gone.png"),
+        ("assets//style.css", "assets//style.css"),
+        ("assets/%zz.png", "assets/%zz.png"),
+        ("assets/../logo.png?a", "assets/../logo.png"),
+        ("assets/../../logo.png", "assets/../../logo.png"),
+        ("assets/caf\u{e9}.png", "assets/caf\u{e9}.png"),
+        ("assets/caf%C3%A9.png", "assets/caf\u{e9}.png"),
+    ] {
+        for page in [format!("<img src={address}>"), format!("<style>p {{ background: url({address}) }}</style>")] {
+            let error = page::rewrite(&page, hashes, None).unwrap_err();
+            assert_eq!(error, format!("the page names {named}, which is not in assets/"), "{address}");
+        }
+    }
 }
 
 #[test]
@@ -309,9 +432,79 @@ fn a_change_is_a_style_swap_a_page_patch_or_a_reload() {
 
 #[test]
 fn the_reload_script_goes_before_the_last_body_end() {
-    let tag = watch::SCRIPT_TAG;
-    assert_eq!(watch::inject("<body>a</body><!--</BODY>--></BODY>"), format!("<body>a</body><!--</BODY>-->{tag}</BODY>"));
-    assert_eq!(watch::inject("bare"), format!("bare{tag}"));
+    let tag = "<script src=\"/__app/reload.js\" data-seen=\"12ab\"></script>";
+    assert_eq!(watch::inject("<body>a</body><!--</BODY>--></BODY>", "12ab"), format!("<body>a</body><!--</BODY>-->{tag}</BODY>"));
+    assert_eq!(watch::inject("bare", "12ab"), format!("bare{tag}"));
+}
+
+/// As much of a browser as the reload script asks for: a page at `address`
+/// whose body is one text, with four style sheets. `tell` is the server's event.
+const BROWSER: &str = r#"
+const links = ["/assets/style.css?t=1", "/assets/my%20style.css", "/assets/100%.css", "/assets/%C3%A9t%C3%A9.css"].map((path) => ({ href: "http://127.0.0.1" + path }));
+const said = [];
+const heard = {};
+let text = "one";
+globalThis.Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+const body = (data) => ({ nodeType: 3, nodeName: "text", childNodes: [], data });
+globalThis.document = { currentScript: { dataset: { seen: "12ab" } }, body: body(text), querySelectorAll: () => links };
+globalThis.location = { pathname: address, reload: () => said.push("reload") };
+globalThis.fetch = async () => ({ text: async () => text });
+globalThis.DOMParser = class { parseFromString(data) { return { body: body(data) }; } };
+globalThis.EventSource = class { addEventListener(type, listener) { heard[type] = listener; } };
+const settle = () => new Promise((done) => setTimeout(done, 5));
+const tell = async (type, data) => {
+  const before = links.map((link) => link.href);
+  text = "two";
+  await heard[type]({ data });
+  links.forEach((link, i) => link.href !== before[i] && said.push("swap " + new URL(link.href).pathname));
+  if (document.body.data === "two") said.push("patch");
+  console.log(`${type} ${data}: ${said.splice(0).join(", ") || "nothing"}`);
+  document.body.data = "one";
+};
+"#;
+
+/// Runs the reload script in Node.
+fn told(address: &str, events: &[(&str, &str)]) -> String {
+    let dir = folder("told");
+    let mut program = format!("const address = {address:?};\n{BROWSER}{}(async () => {{\nawait settle();\n", watch::RELOAD_JS);
+    for (event, path) in events {
+        program.push_str(&format!("await tell({event:?}, {path:?});\n"));
+    }
+    program.push_str("})();\n");
+    fs::write(dir.join("told.js"), program).unwrap();
+    let run = std::process::Command::new("node").arg(dir.join("told.js")).output().expect("node runs (the stack tests need Node.js)");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    String::from_utf8(run.stdout).unwrap()
+}
+
+#[test]
+fn an_edited_sheet_or_page_shows_whatever_its_name_and_however_it_is_loaded() {
+    let events = [
+        ("style", "assets/style.css"),
+        ("style", "assets/my style.css"),
+        ("style", "assets/100%.css"),
+        // On the disk of a Mac an accent can be a character of its own; the address has `é` as one.
+        ("style", "assets/e\u{301}te\u{301}.css"),
+        // No link names it: another sheet may import it.
+        ("style", "assets/base.css"),
+        ("markup", "index.html"),
+        ("markup", "our team.html"),
+    ];
+    let shown = told("/our%20team.html", &events);
+    let want = [
+        "style assets/style.css: swap /assets/style.css",
+        "style assets/my style.css: swap /assets/my%20style.css",
+        "style assets/100%.css: swap /assets/100%.css",
+        "style assets/e\u{301}te\u{301}.css: swap /assets/%C3%A9t%C3%A9.css",
+        "style assets/base.css: reload",
+        "markup index.html: nothing",
+        "markup our team.html: patch",
+    ];
+    assert_eq!(shown.lines().collect::<Vec<_>>(), want);
+    for (address, file) in [("/%C3%A9quipe.html", "e\u{301}quipe.html"), ("/e%CC%81quipe.html", "\u{e9}quipe.html")] {
+        let shown = told(address, &[("markup", file), ("markup", "equipe.html")]);
+        assert_eq!(shown, format!("markup {file}: patch\nmarkup equipe.html: nothing\n"));
+    }
 }
 
 #[test]
@@ -323,7 +516,7 @@ fn serve_streams_each_change_and_never_watches_dot_files_or_dist() {
     fs::write(dir.join("index.html"), "x").unwrap();
     let shot = run::snapshot(&dir);
     assert_eq!(shot.keys().cloned().collect::<Vec<_>>(), ["assets/style.css", "index.html"]);
-    let stream = run::changes(dir.clone(), std::time::Duration::from_millis(20));
+    let stream = run::changes(dir.clone(), std::time::Duration::from_millis(20), None);
     assert!(stream.headers().iter().any(|(n, v)| n == "Content-Type" && v == "text/event-stream"));
     assert_eq!(stream.next_piece().unwrap().unwrap(), b": watching\n\n");
     fs::write(dir.join("dist/x.css"), "ignored").unwrap();
@@ -367,6 +560,20 @@ impl Write for Closing {
 }
 
 #[test]
+fn serve_names_the_address_that_is_taken_and_the_folder_that_is_not_there() {
+    let dir = folder("serve-names");
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let error = run::serve(&dir, port).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+    assert!(error.to_string().starts_with(&format!("cannot listen on 127.0.0.1:{port}: ")), "{error}");
+    let gone = dir.join("gone");
+    let error = run::serve(&gone, port).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().starts_with(&format!("{}: ", gone.display())), "{error}");
+}
+
+#[test]
 fn serve_answers_for_this_machine_only() {
     let dir = folder("serve-host");
     fs::write(dir.join("index.html"), "<p>mine</p>").unwrap();
@@ -388,6 +595,26 @@ fn serve_answers_for_this_machine_only() {
             assert!(answer.starts_with("HTTP/1.1 4") && !answer.contains("mine") && !answer.contains("watching"), "{host} {path}: {answer}");
         }
     }
+}
+
+/// An edit can land after the page was read and before its script asks for the changes.
+#[test]
+fn an_edit_before_the_page_asks_for_changes_reloads_it() {
+    let dir = folder("early-edit");
+    fs::write(dir.join("index.html"), "old").unwrap();
+    let router = run::router(&dir).unwrap();
+    let page = get(&router, "/");
+    let mark = page.split("data-seen=\"").nth(1).unwrap().split('"').next().unwrap();
+    let first = |mark: &str| {
+        let head = format!("GET /__app/changes?seen={mark} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let Ok(Parsed::Done(request, _)) = parse(head.as_bytes()) else { panic!("not a request") };
+        let Found::Route(handler, params) = router.find("GET", &request.path) else { panic!("no such route") };
+        let stream = handler(&server::Call { request: &request, params, body: b"", peer: None });
+        String::from_utf8(stream.next_piece().unwrap().unwrap()).unwrap()
+    };
+    assert_eq!(first(mark), ": watching\n\n");
+    fs::write(dir.join("index.html"), "edited").unwrap();
+    assert_eq!(first(mark), "event: reload\ndata: \n\n");
 }
 
 #[test]
@@ -430,7 +657,7 @@ fn an_apps_settings_are_taken_whole_or_refused_with_the_key_at_fault() {
         assert!(with(key, good).is_ok(), "{key} {good:?} was refused");
     }
     let longer = "a".repeat(package::MAX_NAME + 1);
-    for (key, bad) in [("name", ""), ("name", ".Shop"), ("name", "Shop."), ("name", " Shop"), ("name", "a/b"), ("name", "a:b"), ("name", "a\nb"),
+    for (key, bad) in [("name", ""), ("name", ".Shop"), ("name", "Shop."), ("name", " Shop"), ("name", "a/b"), ("name", "a:b"), ("name", "..\\\\x"), ("name", "\\\\b"), ("name", "a\nb"),
                        ("name", ".."), ("name", &longer), ("id", "shop"), ("id", ""), ("id", "com..shop"), ("id", "com.shop."), ("id", "com.my_shop"),
                        ("id", "com.é"), ("version", ""), ("version", "1.2.3.4"), ("version", "1."), ("version", "v1"), ("version", "01"),
                        ("version", "1-beta"), ("macos", "11.x"), ("copyright", "a\0"), ("nmae", "Shop"),
@@ -550,6 +777,51 @@ fn a_packaged_app_has_the_program_its_icon_and_its_files() {
     }
     let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
     assert!(plist.contains(&format!("<string>{}</string>", inside.file_name().unwrap().to_str().unwrap())));
+}
+
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "only a Mac has these marks")]
+fn the_marks_and_the_lock_that_finder_puts_on_a_file_stay_out_of_the_app() {
+    let dir = settings("package-marks");
+    let prices = dir.join("files/deep/prices.txt");
+    let program_file = dir.join("shop");
+    fs::copy(program(), &program_file).unwrap();
+    let run_tool = |tool: &str, args: &[&str], path: &Path| {
+        assert!(std::process::Command::new(tool).args(args).arg(path).status().unwrap().success(), "{tool} {args:?}");
+    };
+    let marks = |path: &Path| String::from_utf8(std::process::Command::new("/usr/bin/xattr").arg(path).output().unwrap().stdout).unwrap();
+    // "Hide extension" in Finder's window about a file: the byte 0x10 of its flags.
+    let hidden = format!("{}10{}", "00".repeat(8), "00".repeat(23));
+    for path in [&prices, &program_file] {
+        run_tool("/usr/bin/xattr", &["-wx", "com.apple.FinderInfo", &hidden], path);
+        assert!(marks(path).contains("com.apple.FinderInfo"));
+    }
+    run_tool("/usr/bin/chflags", &["uchg"], &prices);
+    let (config, out) = (dir.join("app.json"), dir.join("out"));
+    let ask = run::Package { program: &program_file, config: &config, out: &out, sign: None, dmg: false };
+    let packaged = run::package(&ask).and_then(|_| run::package(&ask)); // the second one replaces the first
+    run_tool("/usr/bin/chflags", &["-R", "nouchg"], &dir); // so that the folder can go
+    let app = packaged.unwrap().app;
+    assert_eq!(names(&out), ["My Shop.app"], "something was left beside the app");
+    for copy in ["Contents/Resources/deep/prices.txt", "Contents/MacOS/shop"] {
+        assert!(!marks(&app.join(copy)).contains("com.apple.FinderInfo"), "{copy}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_resource_that_can_be_run_can_be_run_in_the_app() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = settings("package-modes");
+    for (name, mode) in [("tool.sh", 0o755), ("read-only.txt", 0o444)] {
+        fs::write(dir.join("files").join(name), "x").unwrap();
+        fs::set_permissions(dir.join("files").join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let ask = run::Package { program: &program(), config: &dir.join("app.json"), out: &dir.join("out"), sign: None, dmg: false };
+    let resources = run::package(&ask).unwrap().app.join("Contents/Resources");
+    for (name, mode) in [("tool.sh", 0o755), ("read-only.txt", 0o444)] {
+        assert_eq!(fs::metadata(resources.join(name)).unwrap().permissions().mode() & 0o777, mode, "{name}");
+    }
 }
 
 #[test]
@@ -1043,4 +1315,15 @@ fn a_bundle_takes_no_file_through_a_link() {
     assert!(run::bundle(&app, None).is_err());
     fs::remove_file(app.join("assets/notes.txt")).unwrap();
     assert!(run::bundle(&app, None).is_ok());
+}
+
+#[test]
+fn a_folder_that_is_there_is_left_alone() {
+    let first = folder("taken");
+    std::fs::write(first.join("theirs"), "x").unwrap();
+    let second = folder("taken");
+    assert_ne!(first, second);
+    assert!(first.join("theirs").is_file() && !second.join("theirs").exists());
+    std::fs::remove_dir_all(&first).unwrap();
+    std::fs::remove_dir_all(&second).unwrap();
 }

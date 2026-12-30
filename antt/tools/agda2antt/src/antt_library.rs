@@ -179,8 +179,7 @@ mod tests {
 
     #[test]
     fn the_name_is_the_project_file_s() {
-        let tree = std::env::temp_dir().join(format!("agda2antt-library-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tree);
+        let tree = crate::files::fresh_dir("agda2antt-library");
         std::fs::create_dir_all(tree.join("src")).unwrap();
         let none = AnttLibrary::at(&tree.join("src"))
             .err()

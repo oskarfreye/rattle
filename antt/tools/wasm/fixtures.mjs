@@ -27,6 +27,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { newFile, ownDir } from "./own_dir.mjs";
 
 const here = process.cwd();
 
@@ -72,7 +73,7 @@ function normal(text) {
 
 async function runWasm(module, file, flags, cache, stackKib) {
   const out = path.join(os.tmpdir(), `antt-wasm-${process.pid}-${Math.random().toString(36).slice(2)}`);
-  const fd = fs.openSync(out, "w+");
+  const fd = newFile(out);
   const wasi = new WASI({
     version: "preview1",
     args: ["antt", "check", ...flags, file],
@@ -143,10 +144,16 @@ if (isMainThread) {
     console.error(`--stack-kib is a whole number of KiB, not ${JSON.stringify(stackKib)}`);
     process.exit(2);
   }
-  const cacheWasm = path.resolve(arg("cache", path.join(os.tmpdir(), "antt-wasm-cache")));
-  const cacheNative = path.resolve(arg("native-cache", path.join(os.tmpdir(), "antt-native-cache")));
-  fs.mkdirSync(cacheWasm, { recursive: true });
-  fs.mkdirSync(cacheNative, { recursive: true });
+  // A verdict may be read from a cache, so a default one, in a temporary folder that other users may share,
+  // is one for each user, and is taken only if nobody else can write into it (tools/wasm/own_dir.mjs).
+  const cacheOf = (flag, name) => {
+    const named = arg(flag, null);
+    if (named === null) return ownDir(path.join(os.tmpdir(), `${name}-${process.getuid?.() ?? "user"}`));
+    fs.mkdirSync(path.resolve(named), { recursive: true });
+    return path.resolve(named);
+  };
+  const cacheWasm = cacheOf("cache", "antt-wasm-cache");
+  const cacheNative = cacheOf("native-cache", "antt-native-cache");
   // the fixtures that can be run, and the ones that this run selects
   let files = [];
   walk(path.join(here, "fixtures"), files);

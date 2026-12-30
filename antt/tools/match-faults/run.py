@@ -27,10 +27,13 @@ import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(1, os.path.dirname(HERE))
 sys.dont_write_bytecode = True  # nothing is written into the tree that holds this tool
 try:
     from . import faults
+    from .. import antt_files
 except ImportError:  # run by its path
+    import antt_files
     import faults
 
 TABLE = os.path.join(HERE, "expected.tsv")
@@ -201,7 +204,7 @@ def build(tree, work, target, jobs):
     if ran.returncode != 0:
         raise CouldNotRun("the build of the planted copy failed: DIR/out/build.log")
     program = os.path.join(work, "antt-with-faults")
-    shutil.copy(os.path.join(target, "debug", "antt"), program)
+    antt_files.copy(os.path.join(target, "debug", "antt"), program)
     return program
 
 
@@ -374,19 +377,25 @@ def the_run(args):
         )
     if amiss:
         raise CouldNotRun("; ".join(amiss))
-    work = os.path.abspath(args.work)
-    if os.path.commonpath([work, os.path.abspath(args.tree)]) == os.path.abspath(
-        args.tree
-    ):
+    # (links resolved: what is removed below is what was looked at)
+    work, tree = os.path.realpath(args.work), os.path.realpath(args.tree)
+    if antt_files.within(work, tree):
         raise CouldNotRun("--work lies inside --tree")
     target = (
         os.path.abspath(args.target_dir)
         if args.target_dir
         else os.path.join(work, "target")
     )
-    for name in ("tree", "texts", "out") + (() if args.target_dir else ("target",)):
-        shutil.rmtree(os.path.join(work, name), ignore_errors=True)
+    cleared = ("tree", "texts", "out") + (() if args.target_dir else ("target",))
+    for name in cleared:
+        at = os.path.join(work, name)
+        # (a link is removed by itself, so what it leads to is in no danger)
+        if not os.path.islink(at) and antt_files.within(tree, at):
+            raise CouldNotRun("--tree lies inside a folder of --work that a run removes")
+    for name in cleared:
+        antt_files.clear(os.path.join(work, name))
     os.makedirs(os.path.join(work, "out"))
+    args.prepared = work  # from here on the last line is filed too
     if args.antt:
         program, how_many = (
             os.path.abspath(args.antt),
@@ -394,7 +403,7 @@ def the_run(args):
         )
     else:
         program, how_many = (
-            build(args.tree, work, target, args.jobs),
+            build(tree, work, target, args.jobs),
             "planted %d of %d" % (len(faults.FAULTS), len(faults.FAULTS)),
         )
     found = run_all(program, work, texts, args.jobs)
@@ -427,6 +436,7 @@ def main():
     parser.add_argument("--keep-build", action="store_true")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
+    args.prepared = None
     try:
         if not args.self_test and not args.work:
             raise CouldNotRun("--work DIR is wanted")
@@ -442,10 +452,10 @@ def main():
             "COULD NOT RUN; why: this script failed (the trace is on standard error)",
         )
     line = "MATCH-FAULTS " + line
-    if args.work and os.path.isdir(os.path.join(args.work, "out")):
-        open(os.path.join(args.work, "out", "line.txt"), "w", encoding="utf-8").write(
-            line + "\n"
-        )
+    if args.prepared:
+        antt_files.write(os.path.join(args.prepared, "out", "line.txt"), line + "\n")
+    elif args.work:
+        antt_files.stale_line(args.work, "MATCH-FAULTS ", line)
     print(line)
     sys.exit(status)
 

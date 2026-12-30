@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// A rectangle with its top left corner and its size.
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Wrong on purpose: `<=` in place of `<`, so the right edge counts as inside.
+#[total]
+pub fn hit_test(rect: &Rect, x: u32, y: u32) -> bool
+    ensures yes { rect.now.left ≤ x → x < rect.now.left + rect.now.width → rect.now.top ≤ y → y < rect.now.top + rect.now.height → result ≡ true }
+    ensures only { result ≡ true → (rect.now.left ≤ x) × (x < rect.now.left + rect.now.width) × (rect.now.top ≤ y) × (y < rect.now.top + rect.now.height) }
+{
+    x >= rect.left && x - rect.left <= rect.width && y >= rect.top && y - rect.top < rect.height
+}

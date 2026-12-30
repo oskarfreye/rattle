@@ -1,0 +1,7 @@
+{
+  "name": "gpu_core",
+  "version": "0.1.0",
+  "crates": {
+    "gpu_core": {"path": ".", "deps": ["std"]}
+  }
+}

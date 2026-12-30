@@ -12,6 +12,8 @@ place and its facts are read from the text and not guessed, and the last line sa
 Run: python3 -m unittest discover -s tests -v
 """
 
+import contextlib
+import io
 import json
 import re
 import unittest
@@ -307,13 +309,33 @@ class Other(JsonBase):
         self.assertIn("has goals that proofs/ doesn't answer", err)  # without the flag, as it was
 
 
+class Cut(unittest.TestCase):
+    """The compiler counts more errors than it prints: the last line says both numbers."""
+
+    def last_line(self, count):
+        out = io.StringIO()
+        report = cargo_rattle.JsonReport(None, str, out)
+        report.error_line = lambda block: None
+        with contextlib.redirect_stderr(io.StringIO()):
+            report.take("error: a\n\nerror: b\n\nfound %d errors\n" % count)
+        report.finish("refused", 101)
+        return json.loads(out.getvalue().splitlines()[-1])
+
+    def test_a_cut_list_is_said(self):
+        line = self.last_line(316)
+        self.assertEqual((line["errors_found"], line["errors_listed"]), (316, 2))
+
+    def test_a_whole_list_adds_no_key(self):
+        self.assertNotIn("errors_found", self.last_line(2))
+
+
 class Ending(JsonBase):
     def test_a_proof_ends_with_one_line_that_says_proved(self):
         status, out, err = self.json()
         self.assertEqual(status, 0, err)
         (end,) = lines_of(out)
-        self.assertEqual(end, {"reason": "prove-finished", "version": 1, "verdict": "proved", "exit_status": 0,
-                               "goals": 0, "errors": 0, "message": None})
+        self.assertEqual(end, {"reason": "prove-finished", "version": 1, "verdict": "proved", "exit_status": 0, "target": "x86_64-linux",
+                               "goals": 0, "errors": 0, "message": None, "without_contract": 1, "checked": []})
         self.assertIn("Proved `mid`", err)  # the status lines stay where they were
 
     def test_a_proof_of_a_program_with_foreign_functions_says_that_it_rests_on_them(self):
@@ -325,6 +347,58 @@ class Ending(JsonBase):
             self.assertEqual(end["assumed"], ["getpid", "write"])
             status, out, err = self.prove(self.pkg)
         self.assertIn("proved up to assumptions: 2 foreign functions (getpid, write) are taken on trust", err)
+
+    def test_a_proof_says_how_many_tests_it_did_not_run(self):
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        self.assertNotIn("tests_not_run", lines_of(out)[-1])
+        status, out, err = self.prove(self.pkg)
+        self.assertNotIn("ran no tests", err)
+        main = next(p for p in self.pkg.rglob("*.r[st]") if "target" not in p.parts)
+        with main.open("a", encoding="utf-8") as f:
+            f.write("#[cfg(test)]\nmod tests {\n    fn helper() {}\n\n    #[test]\n    fn fails() {\n"
+                    "        assert!(false);\n    }\n}\n")
+        (self.pkg / "tests").mkdir()
+        (self.pkg / "tests" / "outer.rt").write_text("#[test]\nfn also_fails() { assert!(false); }\n", encoding="utf-8")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        self.assertEqual(lines_of(out)[-1]["tests_not_run"], 2)
+        status, out, err = self.prove(self.pkg)
+        self.assertIn("`prove` ran no tests, and this package has 2 `#[test]` functions: a test that fails need not "
+                      "stop a proof.", err)
+
+    def test_tests_that_a_macro_makes_are_not_passed_over_in_silence(self):
+        main = next(p for p in self.pkg.rglob("*.r[st]") if "target" not in p.parts)
+        text = main.read_text(encoding="utf-8")
+        for call in ("tests_of!(u8);\n", "helpers::tests_of!(u8);\n", "mod tests {\n    super::tests_of! {}\n}\n"):
+            with self.subTest(call=call):
+                main.write_text(text + call, encoding="utf-8")
+                status, out, err = self.json()
+                self.assertEqual(status, 0, err)
+                self.assertTrue(lines_of(out)[-1]["tests_not_run_may_be_more"])
+                status, out, err = self.prove(self.pkg)
+                self.assertIn("`prove` ran no tests, and this package may have `#[test]` functions that the source "
+                              "does not show (a macro may make them)", err)
+        main.write_text(text + "#[test]\nfn one() {}\ntests_of!(u8);\n", encoding="utf-8")
+        status, out, err = self.prove(self.pkg)
+        self.assertIn("this package has 1 `#[test]` function, and may have more that the source does not show", err)
+        # a macro that is only defined makes nothing
+        main.write_text(text + "macro_rules! unused { () => {}; }\n", encoding="utf-8")
+        status, out, err = self.json()
+        self.assertNotIn("tests_not_run_may_be_more", lines_of(out)[-1])
+        status, out, err = self.prove(self.pkg)
+        self.assertNotIn("ran no tests", err)
+
+    def test_two_test_files_of_one_name_are_both_counted(self):
+        (self.pkg / "tests" / "twice").mkdir(parents=True)
+        for file in ("twice.rt", "twice/main.rt"):
+            (self.pkg / "tests" / file).write_text("#[test]\nfn t() { assert!(false); }\n", encoding="utf-8")
+        status, out, err = self.json()
+        self.assertEqual(status, 0, err)
+        self.assertEqual(lines_of(out)[-1]["tests_not_run"], 2)
+        self.assertNotIn("tests_not_run_may_be_more", lines_of(out)[-1])
+        status, out, err = self.prove(self.pkg)
+        self.assertIn("`prove` ran no tests, and this package has 2 `#[test]` functions", err)
 
     def test_a_proof_with_no_foreign_function_says_nothing_of_assumptions(self):
         status, out, err = self.json()

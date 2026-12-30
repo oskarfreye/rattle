@@ -1,0 +1,98 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- THEOREM about the bytes of `largest` (LargestCode.antt, `fn largest(a: u64, b: u64) -> u64 { if a < b { b } else { a } }` as the ARM64 backend wrote it into
+-- the Linux ELF programs/main42/largest-linux): for every start state in `Start`, the model returns to the address in x30 after 18 steps with x0 the larger
+-- of x0 and x1, the stack pointer as before, memory unchanged but for the 24 bytes below it, and the registers as `Frame` says.
+--
+-- This file is what a person writes. Everything it uses comes from LargestSym.antt, which `tools/symexec.py` printed from the words alone; the person
+-- gives the specification (`maxN`), the hypotheses that the start state must meet, and how the two paths join.
+--
+-- LIKE `sum`, THESE BYTES DO NOT KEEP x29: `stp x19, x20, [x29, #-8]` writes over the slot where `stp x29, x30` saved x29 (the 24 bytes below sp hold x19,
+-- the caller's x29 and x20 in this order, and the second `stp` puts x20 where x29 was). On return x29 holds the caller's x20. `Frame.r29` says so; the
+-- calling convention (Convention.antt) is refused for these bytes (tools/plants/PlantLargestConv.antt). jsl found this fault first, on a Mac (#192).
+--
+-- NOT SAID: nothing about the compiler, about how the system starts the program (the statement has an SP that is a multiple of 16, `align`, as a
+-- premise: the processor faults on a load or store through any other, and the model stops there), about threads, interrupts or caches. The model was
+-- compared with 35 recorded cases and an emulator (qemu) so far, no chip.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌%◌
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use some
+from std.Path use refl, ◌≡◌, ap, sym, ◌∙◌
+from a64.State use State
+from a64.Proof use runN
+from a64.LargestCode use largestCodeWords
+from a64.LargestSym use largest0Code, largest0Hyp, largest0Kept, largest0Mem, largest0Pc, largest0R0, largest0R19, largest0R20, largest0R29, largest0R30, largest0Run, largest0S18, largest0Sp18, largest1Code, largest1Hyp, largest1Kept, largest1Mem, largest1Pc, largest1R0, largest1R19, largest1R20, largest1R29, largest1R30, largest1Run, largest1S18, largest1Sp18, largestMapped
+
+-- the specification
+abbrev pub maxN : ℕ → ℕ → ℕ
+maxN a b = cond (ltb a b) b a
+
+pub maxN-ge : (a b : ℕ) → b ≤ a → maxN a b ≡ a
+maxN-ge a b h = rw ((ltb-eq-false_iff a b).1 omega) refl
+
+pub maxN-lt : (a b : ℕ) → a < b → maxN a b ≡ b
+maxN-lt a b h = rw ((ltb-eq-true_iff a b).1 h) refl
+
+pub cmpCases : (a b : ℕ) → (b ≤ a) ⊎ (a < b)
+cmpCases a b = sp (ltb a b) refl
+  where
+    sp : (d : Bool) → ltb a b ≡ d → (b ≤ a) ⊎ (a < b)
+    sp true e = inr ((ltb-eq-true_iff a b).0 e)
+    sp false e = inl (omega ((ltb-eq-false_iff a b).0 e))
+
+-- what the start state must be (b is the address of the first word of LargestCode.antt)
+pub record Start (b : ℕ) (s : State) : Type 0 where
+  pub atFn : s.pc ≡ b
+  pub fits : b + 84 < 18446744073709551616
+  pub mapped : largestMapped b s
+  pub w0 : s.regs 0 < 18446744073709551616
+  pub w1 : s.regs 1 < 18446744073709551616
+  pub w19 : s.regs 19 < 18446744073709551616
+  pub w20 : s.regs 20 < 18446744073709551616
+  pub w28 : s.regs 28 < 18446744073709551616
+  pub w29 : s.regs 29 < 18446744073709551616
+  pub w30 : s.regs 30 < 18446744073709551616
+  pub user : s.sp < 9223372036854775808
+  -- the stack limit (x28) is at least 192 bytes below the stack pointer
+  pub room : s.regs 28 + 192 ≤ s.sp
+  -- the stack pointer is a multiple of 16: the processor faults on a load or store through an SP that is not, and the model stops there
+  -- (`spFault`). Linux starts a program with such an SP, the frames below keep it, and here it is a premise.
+  pub align : s.sp % 16 ≡ 0
+
+pub record Frame (s r : State) : Type 0 where
+  pub result : r.regs 0 ≡ maxN (s.regs 0) (s.regs 1)
+  pub returns : r.pc ≡ s.regs 30
+  pub stack : r.sp ≡ s.sp
+  pub r19 : r.regs 19 ≡ s.regs 19
+  pub r20 : r.regs 20 ≡ s.regs 20
+  pub r29 : r.regs 29 ≡ s.regs 20
+  pub r30 : r.regs 30 ≡ s.regs 30
+  pub kept : (i : ℕ) → i ≢ 0 → i ≢ 9 → i ≢ 29 → r.regs i ≡ s.regs i
+  pub code : r.code ≡ s.code
+  pub mem : (x : ℕ) → (x < s.sp - 24 ⊎ s.sp ≤ x) → r.mem x ≡ s.mem x
+
+pub largestMax : (b : ℕ) (s : State) → Start b s → (r : State) × (runN 18 s ≡ some r) × Frame s r
+largestMax b s st = go (cmpCases (s.regs 0) (s.regs 1))
+  where
+    go : ((s.regs 1) ≤ (s.regs 0)) ⊎ ((s.regs 0) < (s.regs 1)) → (r : State) × (runN 18 s ≡ some r) × Frame s r
+    go (inl c) = (largest0S18 s, largest0Run b s (omega st.atFn) st.mapped st.fits h0, fr0)
+      where
+        h0 : largest0Hyp s
+        h0 = record { halign = st.align; hsp = st.user; hlow = omega st.room; w0 = st.w0; w1 = st.w1; w19 = st.w19; w20 = st.w20; w28 = st.w28; w29 = st.w29; w30 = st.w30
+          ; c3 = omega (st.room, st.w28); c3a = omega st.user; c3y = omega (st.room, st.user, st.w28); c11 = omega (c, st.w1) }
+        fr0 : Frame s (largest0S18 s)
+        fr0 = record { result = largest0R0 s h0 ∙ sym (maxN-ge (s.regs 0) (s.regs 1) c); returns = largest0Pc s h0; stack = largest0Sp18 s h0
+          ; r19 = largest0R19 s h0; r20 = largest0R20 s h0; r29 = largest0R29 s h0; r30 = largest0R30 s h0
+          ; kept = λ i n0 n9 n29. largest0Kept s h0 i n9 n29; code = largest0Code s; mem = largest0Mem s h0 }
+    go (inr c) = (largest1S18 s, largest1Run b s (omega st.atFn) st.mapped st.fits h1, fr1)
+      where
+        h1 : largest1Hyp s
+        h1 = record { halign = st.align; hsp = st.user; hlow = omega st.room; w0 = st.w0; w1 = st.w1; w19 = st.w19; w20 = st.w20; w28 = st.w28; w29 = st.w29; w30 = st.w30
+          ; c3 = omega (st.room, st.w28); c3a = omega st.user; c3y = omega (st.room, st.user, st.w28); c11 = omega (c, st.w1) }
+        fr1 : Frame s (largest1S18 s)
+        fr1 = record { result = largest1R0 s h1 ∙ sym (maxN-lt (s.regs 0) (s.regs 1) c); returns = largest1Pc s h1; stack = largest1Sp18 s h1
+          ; r19 = largest1R19 s h1; r20 = largest1R20 s h1; r29 = largest1R29 s h1; r30 = largest1R30 s h1
+          ; kept = largest1Kept s h1; code = largest1Code s; mem = largest1Mem s h1 }

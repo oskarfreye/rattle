@@ -1,0 +1,37 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Running `n` steps and then `k` more is running `n + k` steps.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from native.Nat use suc-ne-zero
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌, ap, sym, ◌∙◌
+from a64.State use State
+from a64.Step use step
+from a64.Proof use bindS, runN
+from a64.Block use fromSome
+
+abbrev pub tag : Option State → ℕ
+tag none = 0
+tag (some s) = 1
+
+pub bindSome : (o : Option State) (f : State → Option State) (t : State) → bindS o f ≡ some t → (s1 : State) × (o ≡ some s1) × (f s1 ≡ some t)
+bindSome none f t h = absurd (suc-ne-zero 0 (sym (ap tag h)))
+bindSome (some s1) f t h = (s1, refl, h)
+
+pub sucAdd : (m k : ℕ) → suc m + k ≡ suc (m + k)
+sucAdd m k = omega
+
+pub zeroAdd : (k : ℕ) → 0 + k ≡ k
+zeroAdd k = omega
+
+pub runCat : (n k : ℕ) (t X : State) → runN n t ≡ some X → runN (n + k) t ≡ runN k X
+runCat zero k t X h = rw (ap (λ o. fromSome o t) h) (rw (zeroAdd k) refl)
+runCat (suc m) k t X h = rw (sucAdd m k) (rw (bs.1) (runCat m k bs.0 X bs.2))
+  where
+    bs : (s1 : State) × (step t ≡ some s1) × (runN m s1 ≡ some X)
+    bs = bindSome (step t) (runN m) X h
+
+-- Two runs one after the other.
+pub runSeq : (n k : ℕ) (t X Y : State) → runN n t ≡ some X → runN k X ≡ some Y → runN (n + k) t ≡ some Y
+runSeq n k t X Y h1 h2 = runCat n k t X h1 ∙ h2

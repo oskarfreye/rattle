@@ -1,0 +1,14 @@
+{
+  "name": "assets",
+  "version": "0.1.0",
+  "crates": {
+    "assets": {"path": ".", "deps": ["std", "json", "crypto", "image"]}
+  },
+  "packages": {
+    "json": {"version": "0.1.0", "path": "../json"},
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "image": {"version": "0.1.0", "path": "../image"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"},
+    "compress": {"version": "0.2.0", "path": "../compress"}
+  }
+}

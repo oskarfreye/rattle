@@ -12,6 +12,7 @@ use crate::raw::words_as;
 use crate::reads::{ELIMINATED, LITERAL};
 use crate::term::tag::*;
 use crate::term::*;
+use std::cell::{Cell, RefCell};
 
 pub struct Reader<'a>(pub &'a [u8]);
 
@@ -107,6 +108,8 @@ struct Raw {
 
 /// Tag 51 is a blank.
 const WRITTEN_BLANK: u8 = NAT;
+const FEW_DIMENSIONS: u32 = 16;
+const MOST_LISTED_DIMENSIONS: u64 = 1 << 21;
 const LEFT_OUT: u8 = u8::MAX;
 
 #[derive(Default)]
@@ -123,6 +126,34 @@ pub struct Nodes {
     bytes: Vec<u8>,
     /// further terms that a node was found to be
     met: Set<(u32, Tm)>,
+    /// the long extension types that are to be built
+    long: LongExts,
+}
+
+/// Each extension type that is built keeps a list of its names. A part may ask for every prefix of a long one, and the
+/// lists then grow with the square of the length.
+#[derive(Default)]
+struct LongExts {
+    /// those longer than any written by hand that something asks for
+    asked: RefCell<Set<u32>>,
+    /// their dimensions, over all of them
+    listed: Cell<u64>,
+}
+
+impl LongExts {
+    /// Node `k` is to be built: by a node that is no longer extension type of it, or as a root.
+    fn ask(&self, all: &[Raw], k: u32) -> Res {
+        let Some(it) = all.get(k as usize) else {
+            return Ok(());
+        };
+        if it.tag == EXT && it.id > FEW_DIMENSIONS && self.asked.borrow_mut().insert(k) {
+            self.listed.set(self.listed.get() + u64::from(it.id));
+        }
+        match self.listed.get() <= MOST_LISTED_DIMENSIONS {
+            true => Ok(()),
+            false => Err(No("extension types of too many dimensions")),
+        }
+    }
 }
 
 impl Nodes {
@@ -140,8 +171,11 @@ impl Nodes {
             ops,
             bytes,
             met,
+            long,
             ..
         } = self;
+        long.asked.get_mut().clear();
+        long.listed.set(0);
         all.clear();
         bytes.clear();
         kids.clear();
@@ -174,6 +208,8 @@ impl Nodes {
             let count = match tag {
                 APP => {
                     (it.at, it.len) = (r.back(i)?, r.back(i)?);
+                    long.ask(all, it.at)?;
+                    long.ask(all, it.len)?;
                     all.push(it);
                     continue;
                 }
@@ -188,6 +224,10 @@ impl Nodes {
                 }
                 LIT => {
                     let (of, payload) = (extension(r.bytes()?).ok_or(CUT)?, r.bytes()?);
+                    // (refused here: `build` has no way to; the judge refuses it at a root)
+                    if of == Extension::Char {
+                        one_char(payload).ok_or(CUT)?;
+                    }
                     (it.id, it.k, it.n) = (of as u32, narrow(bytes.len()), narrow(payload.len()));
                     bytes.extend(payload);
                     named.push(i);
@@ -246,6 +286,15 @@ impl Nodes {
                 kids.push(r.back(i)?);
             }
             it.len = kids.len() as u32 - at;
+            // (of an extension type, its length: what is under it is built as a part of it, and not for itself)
+            if tag == EXT {
+                let below = all[kids[at as usize] as usize];
+                it.id = 1 + if below.tag == EXT { below.id } else { 0 };
+            } else {
+                for &k in &kids[at as usize..] {
+                    long.ask(all, k)?;
+                }
+            }
             all.push(it);
         }
         Ok(())
@@ -571,7 +620,13 @@ impl Nodes {
 
     pub fn root(&self, r: &mut Reader) -> Res<u32> {
         let k = r.u32()?;
-        want((k as usize) < self.all.len(), CUT.0).map(|()| k)
+        want((k as usize) < self.all.len(), CUT.0)?;
+        self.long.ask(&self.all, k).map(|()| k)
+    }
+
+    /// Roots that were not read by [`Nodes::root`].
+    pub fn ask(&self, roots: &[u32]) -> Res {
+        roots.iter().try_for_each(|&k| self.long.ask(&self.all, k))
     }
 }
 
@@ -594,7 +649,7 @@ fn literal(b: &mut Builder, x: Extension, payload: &[u8]) -> Option<Tm> {
             let digits = Vec::from_iter(payload.chunks(4).map(|c| digit(c) as u32));
             b.mk(Node::Big(&digits))
         }
-        Extension::Char => b.mk(Node::Char(str::from_utf8(payload).ok()?.chars().next()?)),
+        Extension::Char => b.mk(Node::Char(one_char(payload)?)),
         Extension::String => {
             let s = b.name(payload);
             b.mk(Node::Str(s))
@@ -602,9 +657,15 @@ fn literal(b: &mut Builder, x: Extension, payload: &[u8]) -> Option<Tm> {
     })
 }
 
+/// The char that a char literal's payload is: one char, and no more.
+fn one_char(payload: &[u8]) -> Option<char> {
+    let mut chars = str::from_utf8(payload).ok()?.chars();
+    chars.next().filter(|_| chars.next().is_none())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CUT, Reader};
+    use super::*;
 
     /// Nineteen bytes whose last holds more than bits 126 and 127 are a number past `u128::MAX`: they are refused, as the judge refuses them, not read as what is left of it.
     #[test]
@@ -623,5 +684,39 @@ mod tests {
         // (the largest number of eighteen bytes ends in 7f: a nineteenth byte alone is held to 3)
         let eighteen = [&[0xff; 17][..], &[0x7f]].concat();
         assert_eq!(Reader(&eighteen).wide(), Ok((1 << 126) - 1));
+    }
+
+    /// A char literal is written as its one char (write.rs). Other bytes are no part: they are refused where they are
+    /// read, and neither taken for their first char nor left for `build` to panic at. Other literals read as before.
+    #[test]
+    fn a_char_literal_that_is_not_one_char_is_refused() {
+        let (g, mut pen, mut nodes) = (Globals::new(1 << 22), Pen::default(), Nodes::default());
+        let b = &mut g.terms.build(&mut pen);
+        // (a part's nodes that are one literal, read and built)
+        let mut literal = |of: &[u8], bytes: &[u8]| {
+            let head = [1, LIT, of.len() as u8];
+            let part = [&head[..], of, &[bytes.len() as u8], bytes].concat();
+            nodes.read(b, &mut Reader(&part))?;
+            nodes.build(&g, b, None);
+            Ok(nodes.term(b, 0))
+        };
+        // (the first and the last char of each length in bytes, and four between)
+        for c in "\0\x7f\u{80}\u{7ff}\u{800}\u{ffff}\u{10000}\u{10ffff}aé€𝔸".chars() {
+            let read = literal(b"char", c.to_string().as_bytes()).map(|t| g.terms.node(t));
+            let same = matches!(read, Ok(Node::Char(it)) if it == c);
+            assert!(same, "{c:?}: {read:?}");
+        }
+        for not_one in [&b""[..], b"ab", "éa".as_bytes(), "a𝔸".as_bytes(), b"a\0"] {
+            assert_eq!(literal(b"char", not_one), Err(CUT), "{not_one:?}");
+        }
+        // (no UTF-8: a byte that no char has, a char that is cut short, a surrogate, and a char before such a byte)
+        for no_text in [&[0xff][..], &[0xc3], &[0xed, 0xa0, 0x80], &[b'a', 0xff]] {
+            assert_eq!(literal(b"char", no_text), Err(CUT), "{no_text:?}");
+        }
+        // (a text of two chars and a number of one byte that is no text are no char, and are read)
+        let text = literal(b"string", b"ab").map(|t| g.terms.node(t));
+        assert!(matches!(text, Ok(Node::Str(_))), "{text:?}");
+        let number = literal(b"nat", &[0x80]).map(|t| g.terms.node(t));
+        assert!(matches!(number, Ok(Node::Nat(128))), "{number:?}");
     }
 }

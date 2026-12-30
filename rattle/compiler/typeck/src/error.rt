@@ -68,6 +68,12 @@ pub enum Error {
         receiver: Ty,
         bound: Ty,
     },
+    /// The method is one that the library's type has and Rust's lacks, and a trait of the program's has
+    /// the name, so a call with a dot doesn't find it.
+    PassedOver {
+        receiver: Ty,
+        owner: ItemId,
+    },
 
     NoSuchField(Ty),
     PrivateField,
@@ -123,6 +129,18 @@ pub enum Error {
     /// A check failed that no program should fail.
     Internal,
     Unsupported(Feature),
+}
+
+impl Error {
+    /// A name for this kind of error, if `rattle --explain` has more to say of it.
+    pub fn code(self) -> Option<&'static str> {
+        match self {
+            Error::PrivateField => Some("private-field"),
+            Error::NeedsUnsafe => Some("missing-unsafe"),
+            Error::NoSuchMethod(_) => Some("missing-method"),
+            _ => None,
+        }
+    }
 }
 
 /// A form that parses, and that type checking doesn't handle yet.

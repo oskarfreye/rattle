@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: `y > 1` in place of `y != 0`, so it stops when the remainder is 1.
+#[total]
+pub fn gcd(a: u64, b: u64) -> u64
+    ensures divides_a { (k : ℕ) × (a ≡ k * result) }
+    ensures divides_b { (k : ℕ) × (b ≡ k * result) }
+    ensures greatest { (d p q : ℕ) → a ≡ p * d → b ≡ q * d → (k : ℕ) × (result ≡ k * d) }
+{
+    let mut x = a;
+    let mut y = b;
+    while y > 1 {
+        let rest = x % y;
+        x = y;
+        y = rest;
+    }
+    x
+}

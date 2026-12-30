@@ -1,4 +1,4 @@
-# Builds AnTT on every push to main and saves the build caches that pull requests read.
+# Builds AnTT when a push to main changes it, and once a day, and saves the build caches that pull requests read.
 #
 # Why this exists: a cache is only useful to other runs if it was saved on the default
 # branch. ci.yml runs for pull requests and the merge queue, whose refs can write only caches
@@ -14,9 +14,16 @@ name: cache
 on:
   push:
     branches: [main]
+    # What the cache keys are made of lies under antt/: manifests, lock file and toolchain. rust-cache keeps only
+    # dependencies and never saves a key that it restored in full, so after a merge that leaves antt/ alone these
+    # builds end with nothing to save.
+    paths:
+      - "antt/**"
+      - ".github/workflows/cache.yml"
   schedule:
-    # GitHub drops a cache that nothing has read for 7 days.
-    - cron: "17 3 * * 1"
+    # Daily: GitHub drops a cache that nothing has read for 7 days, or earlier when the repository is over
+    # its limit, and no push brings it back while antt/ stands still.
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions: {}

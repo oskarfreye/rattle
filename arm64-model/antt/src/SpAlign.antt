@@ -1,0 +1,197 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A load or store whose base is SP stops when SP is not a multiple of 16: `step` is `none`, as for a word the model does not know. The
+-- processor takes an SP alignment fault there (Arm ARM, `CheckSPAlignment`; Linux sets SCTLR_EL1.SA0). test/A64Test/SpAlign.lean says the same
+-- for the Lean model. Each form is run on SP = 0x300000001008 (not a multiple of 16: it stops), on SP = 0x300000001010 (it runs), and with a
+-- base that is not SP (it runs on 0x300000001008 too: only SP is asked). Each theorem is proved by `refl`. The AnTT `exec` has `ldr`, `str`,
+-- `ldp` and `stp` of these forms; the others (`ldrPart`, `ldur`, the atomics, ...) do not run here at all yet, so for them `stops` holds twice over, and
+-- only the Lean model (test/A64Test/SpAlign.lean) shows that they run on an aligned SP. `usesSp` in Step.antt names them already, for when they come.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, cond, true, false
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from a64.Insn use Instr, casal, ldaddal, ldar, ldclral, ldeoral, ldp, ldr, ldrPart, ldsetal, ldsmaxal, ldsminal, ldumaxal, lduminal, ldur, stlr, stp, str, strPart, stur, swpal, addImm
+from a64.State use State
+from a64.Encode use encode
+from a64.Decode use decode
+from a64.Step use step
+
+-- One word at pc 0x1000, SP as given, registers 1 to 4 pointing into the mapped window, memory mapped where the window is.
+abbrev pub withSp : ℕ → ℕ → State
+withSp w sp = record { regs = λ i. 0x300000001010; sp = sp; pc = 0x1000; code = λ a. cond (eqb a 0x1000) (some w) none;
+                       mem = λ a. some 0; flags = record { n = false; z = false; c = false; v = false }; vregs = λ i. 0 }
+
+abbrev pub stops : Option State → Bool
+stops none = true
+stops (some r) = false
+
+abbrev pub runs : Option State → Bool
+runs none = false
+runs (some r) = true
+
+pub ldrStops : stops (step (withSp (encode (ldr 0 31 0)) 0x300000001008)) ≡ true
+unfolding decode
+ldrStops = refl
+
+pub ldrRuns : runs (step (withSp (encode (ldr 0 31 0)) 0x300000001010)) ≡ true
+unfolding decode
+ldrRuns = refl
+
+pub ldrOtherBase : runs (step (withSp (encode (ldr 0 1 0)) 0x300000001008)) ≡ true
+unfolding decode
+ldrOtherBase = refl
+
+pub strStops : stops (step (withSp (encode (str 1 31 1)) 0x300000001008)) ≡ true
+unfolding decode
+strStops = refl
+
+pub strRuns : runs (step (withSp (encode (str 1 31 1)) 0x300000001010)) ≡ true
+unfolding decode
+strRuns = refl
+
+pub strOtherBase : runs (step (withSp (encode (str 1 2 1)) 0x300000001008)) ≡ true
+unfolding decode
+strOtherBase = refl
+
+pub ldrPartStops : stops (step (withSp (encode (ldrPart 0 1 31 0)) 0x300000001008)) ≡ true
+unfolding decode
+ldrPartStops = refl
+
+pub strPartStops : stops (step (withSp (encode (strPart 2 1 31 0)) 0x300000001008)) ≡ true
+unfolding decode
+strPartStops = refl
+
+pub ldurStops : stops (step (withSp (encode (ldur 3 1 31 8)) 0x300000001008)) ≡ true
+unfolding decode
+ldurStops = refl
+
+pub sturStops : stops (step (withSp (encode (stur 3 1 31 8)) 0x300000001008)) ≡ true
+unfolding decode
+sturStops = refl
+
+pub ldarStops : stops (step (withSp (encode (ldar 3 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+ldarStops = refl
+
+pub stlrStops : stops (step (withSp (encode (stlr 3 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+stlrStops = refl
+
+pub swpalStops : stops (step (withSp (encode (swpal 3 2 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+swpalStops = refl
+
+pub ldaddalStops : stops (step (withSp (encode (ldaddal 3 2 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+ldaddalStops = refl
+
+pub ldclralStops : stops (step (withSp (encode (ldclral 3 2 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+ldclralStops = refl
+
+pub ldeoralStops : stops (step (withSp (encode (ldeoral 3 2 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+ldeoralStops = refl
+
+pub ldsetalStops : stops (step (withSp (encode (ldsetal 3 2 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+ldsetalStops = refl
+
+pub ldsmaxalStops : stops (step (withSp (encode (ldsmaxal 3 2 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+ldsmaxalStops = refl
+
+pub ldsminalStops : stops (step (withSp (encode (ldsminal 3 2 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+ldsminalStops = refl
+
+pub ldumaxalStops : stops (step (withSp (encode (ldumaxal 3 2 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+ldumaxalStops = refl
+
+pub lduminalStops : stops (step (withSp (encode (lduminal 3 2 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+lduminalStops = refl
+
+pub casalStops : stops (step (withSp (encode (casal 3 2 1 31)) 0x300000001008)) ≡ true
+unfolding decode
+casalStops = refl
+
+pub stpPreStops : stops (step (withSp (encode (stp 29 30 31 3 126)) 0x300000001008)) ≡ true
+unfolding decode
+stpPreStops = refl
+
+pub stpPreRuns : runs (step (withSp (encode (stp 29 30 31 3 126)) 0x300000001010)) ≡ true
+unfolding decode
+stpPreRuns = refl
+
+pub stpPreOtherBase : runs (step (withSp (encode (stp 29 30 2 3 126)) 0x300000001008)) ≡ true
+unfolding decode
+stpPreOtherBase = refl
+
+pub stpPostStops : stops (step (withSp (encode (stp 29 30 31 1 2)) 0x300000001008)) ≡ true
+unfolding decode
+stpPostStops = refl
+
+pub stpPostRuns : runs (step (withSp (encode (stp 29 30 31 1 2)) 0x300000001010)) ≡ true
+unfolding decode
+stpPostRuns = refl
+
+pub stpPostOtherBase : runs (step (withSp (encode (stp 29 30 2 1 2)) 0x300000001008)) ≡ true
+unfolding decode
+stpPostOtherBase = refl
+
+pub stpOffStops : stops (step (withSp (encode (stp 29 30 31 2 2)) 0x300000001008)) ≡ true
+unfolding decode
+stpOffStops = refl
+
+pub stpOffRuns : runs (step (withSp (encode (stp 29 30 31 2 2)) 0x300000001010)) ≡ true
+unfolding decode
+stpOffRuns = refl
+
+pub stpOffOtherBase : runs (step (withSp (encode (stp 29 30 2 2 2)) 0x300000001008)) ≡ true
+unfolding decode
+stpOffOtherBase = refl
+
+pub ldpPreStops : stops (step (withSp (encode (ldp 29 30 31 3 2)) 0x300000001008)) ≡ true
+unfolding decode
+ldpPreStops = refl
+
+pub ldpPreRuns : runs (step (withSp (encode (ldp 29 30 31 3 2)) 0x300000001010)) ≡ true
+unfolding decode
+ldpPreRuns = refl
+
+pub ldpPreOtherBase : runs (step (withSp (encode (ldp 29 30 2 3 2)) 0x300000001008)) ≡ true
+unfolding decode
+ldpPreOtherBase = refl
+
+pub ldpPostStops : stops (step (withSp (encode (ldp 29 30 31 1 2)) 0x300000001008)) ≡ true
+unfolding decode
+ldpPostStops = refl
+
+pub ldpPostRuns : runs (step (withSp (encode (ldp 29 30 31 1 2)) 0x300000001010)) ≡ true
+unfolding decode
+ldpPostRuns = refl
+
+pub ldpPostOtherBase : runs (step (withSp (encode (ldp 29 30 2 1 2)) 0x300000001008)) ≡ true
+unfolding decode
+ldpPostOtherBase = refl
+
+pub ldpOffStops : stops (step (withSp (encode (ldp 29 30 31 2 2)) 0x300000001008)) ≡ true
+unfolding decode
+ldpOffStops = refl
+
+pub ldpOffRuns : runs (step (withSp (encode (ldp 29 30 31 2 2)) 0x300000001010)) ≡ true
+unfolding decode
+ldpOffRuns = refl
+
+pub ldpOffOtherBase : runs (step (withSp (encode (ldp 29 30 2 2 2)) 0x300000001008)) ≡ true
+unfolding decode
+ldpOffOtherBase = refl
+
+-- Instructions that are not loads or stores are not asked: `add sp, sp, #16` runs on an SP that is not a multiple of 16.
+pub addSpRuns : runs (step (withSp (encode (addImm 31 31 16)) 0x300000001008)) ≡ true
+unfolding decode
+addSpRuns = refl

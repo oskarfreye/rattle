@@ -1,0 +1,29 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Looks a key up in a sorted list.
+///
+/// The contract in words: the caller gives a list sorted smallest first. `Some i` means that the key is at `i`, and `None` that it is nowhere.
+#[total]
+pub fn binary_search(values: &[u32], key: u32) -> Option<usize>
+    requires sorted { specs.Sorted values.now }
+    ensures hit { (i : ℕ) → result ≡ Some i → get_elem? values.now i ≡ Some key }
+    ensures miss { result ≡ None → (i : ℕ) → get_elem? values.now i ≢ Some key }
+{
+    let mut low = 0;
+    let mut high = values.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if values[middle] == key {
+            return Some(middle);
+        }
+        if values[middle] < key {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    None
+}

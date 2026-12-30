@@ -18,4 +18,4 @@ for crate in $(crates "$1"); do
     [ ! -d "$own.$step.cache" ] || { echo "$own.$step.cache"; found=1; }
   done
 done
-[ $found = 1 ] || { echo "caches.sh: no cache of $1 was kept. Build it without --config=small-disk, which drops them." >&2; exit 1; }
+[ $found = 1 ] || { echo "caches.sh: no cache of $1 was kept. Build it with --config=keep-caches." >&2; exit 1; }

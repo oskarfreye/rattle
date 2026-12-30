@@ -18,6 +18,35 @@ fn a_missing_node_is_no_failure_on_windows_only() {
     assert!(!node_may_be_missing(&std::io::Error::from(std::io::ErrorKind::PermissionDenied), true));
 }
 
+/// A new folder for this user alone. One that is there already is never used: the next name is tried.
+#[cfg(panic = "unwind")]
+fn new_folder(name: &str) -> std::path::PathBuf {
+    #[allow(unused_mut)]
+    let mut new = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+    (0..)
+        .map(|number| std::env::temp_dir().join(format!("{name}-{}-{number}", std::process::id())))
+        .find(|dir| match new.create(dir) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => panic!("{}: {error}", dir.display()),
+        })
+        .unwrap()
+}
+
+#[cfg(panic = "unwind")]
+#[test]
+fn a_folder_that_is_there_is_not_taken_for_the_program() {
+    let first = new_folder("ui-editor-kept");
+    std::fs::write(first.join("ui"), "not the test's").unwrap();
+    let second = new_folder("ui-editor-kept");
+    assert_ne!(first, second);
+    assert_eq!(std::fs::read_dir(&second).unwrap().count(), 0);
+    std::fs::remove_dir_all(first).unwrap();
+    std::fs::remove_dir_all(second).unwrap();
+}
+
 // Rattle's std can't start a program: see html.rs.
 #[test]
 #[cfg(panic = "unwind")]
@@ -33,8 +62,8 @@ fn the_extension_formats_and_translates_with_the_real_program() {
     let folder = std::path::Path::new(file!()).ancestors().nth(3).unwrap();
     let rlib = std::env::current_exe().unwrap().with_file_name("libui.rlib");
     assert!(rlib.exists(), "no {}: run through stack/test.sh", rlib.display());
-    let work = std::env::temp_dir().join(format!("ui-editor-{}", std::process::id()));
-    std::fs::create_dir_all(&work).unwrap();
+    // What is built here is run: the folder is this run's own.
+    let work = new_folder("ui-editor");
     let program = work.join(format!("ui{}", std::env::consts::EXE_SUFFIX));
     let built = Command::new("rustc")
         .args(["--edition", "2024", "--crate-name", "ui", "-o"])

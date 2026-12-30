@@ -9,7 +9,7 @@
 sixteen at a time, took nine and a half.
 
     par_tests.py build LIST [--skip PACKAGE:TARGET]... -- SCOPE...       build the programs, write what to run to LIST
-    par_tests.py run LIST [--pool N] [--ignored FILE | --without FILE]   run them, N at a time
+    par_tests.py run LIST [--pool N] [--ignored FILE | --without FILE] [--passed FOLDER]   run them, N at a time
     par_tests.py --cases                                                 test this tool on stand-ins; builds nothing
 
 SCOPE is what 'cargo test' takes to say which packages: --workspace, or -p NAME.
@@ -39,6 +39,10 @@ A line that starts with '#' is a comment. The program is asked for its ignored t
 list is an error: it would otherwise run nothing and look as if it had passed. So is a program that is not in LIST,
 and a program with no name under it.
 --without checks FILE in the same way and runs none of its tests, so that a run without them still finds a stale name.
+
+--passed is for work on AnTT, and off unless given: a program that passed before is not started while all that it hangs on is the same,
+and those that failed when they last ran start first. FOLDER holds what is known of earlier runs; it may lie in target/ or outside AnTT's
+folder. passed.py says what counts as the same. A gate starts every program, so devloop.sh never gives this option.
 
 Exit status: 0, every program passed, at once or in that second run. 1, at least one failed. 2, nothing can be said: wrong usage, the build
 failed, a --skip or a line of FILE names nothing, or there is no program to run.
@@ -98,6 +102,16 @@ def choose(artifacts, names, skips):
                 "folder": folder,
             }
         )
+    # (what --passed goes by: a program's result hangs on AnTT's folder and on each program of AnTT's that it can start)
+    started = [
+        m["executable"]
+        for m in artifacts
+        if m.get("reason") == "compiler-artifact"
+        and m.get("executable")
+        and not m.get("profile", {}).get("test")
+    ]
+    for p in programs:
+        p.update(root=str(HERE.parents[1]), starts=sorted(set(started)))
     unmet = sorted(set(skips) - met)
     return programs, unmet
 
@@ -193,7 +207,7 @@ def second_run(p, status, said):
 
 
 def run_one(p):
-    env = dict(os.environ, CARGO_MANIFEST_DIR=p["folder"])
+    env = dict(os.environ, CARGO_MANIFEST_DIR=p["folder"], **p.get("variables", {}))
     start = time.monotonic()
     try:
         done = subprocess.run(
@@ -215,7 +229,7 @@ def run_one(p):
 
 
 def sections(path):
-    """The tests that the file names under each line '[PROGRAM]'."""
+    """For each '[PROGRAM]', the names in file order and the lines that gave them."""
     found, tests = {}, None
     try:
         lines = pathlib.Path(path).read_text().splitlines()
@@ -226,11 +240,17 @@ def sections(path):
         if not line or line.startswith("#"):
             continue
         if line.startswith("[") and line.endswith("]"):
-            tests = found.setdefault(line[1:-1], [])
+            program = line[1:-1]
+            tests = found.setdefault(program, {})
         elif tests is None:
             stop("%s:%d: a test's name stands before any line '[PROGRAM]'" % (path, n))
+        elif line in tests:
+            stop(
+                "%s:%d: '%s' is named twice for [%s] (first on line %d)"
+                % (path, n, line, program, tests[line])
+            )
         else:
-            tests.append(line)
+            tests[line] = n
     return found
 
 
@@ -289,12 +309,12 @@ def ignored_tests(programs, path):
 
 
 def run(argv):
-    usage = "usage: par_tests.py run LIST [--pool N] [--ignored FILE | --without FILE]"
+    usage = "usage: par_tests.py run LIST [--pool N] [--ignored FILE | --without FILE] [--passed FOLDER]"
     if not argv or len(argv) % 2 == 0:
         stop(usage)
     options = dict(zip(argv[1::2], argv[2::2], strict=False))
     if (
-        set(options) - {"--pool", "--ignored", "--without"}
+        set(options) - {"--pool", "--ignored", "--without", "--passed"}
         or {"--ignored", "--without"} <= set(options)
         or len(options) != len(argv) // 2
         or "" in options.values()
@@ -316,12 +336,36 @@ def run(argv):
     ignored = ignored_tests(programs, names_tests) if names_tests else []
     if "--ignored" in options:
         programs += ignored
+    store, failed_before = None, set()
+    if "--passed" in options:
+        import passed as passed_before
+
+        try:
+            store = passed_before.Store(options["--passed"], programs)
+        except (OSError, ValueError) as e:
+            stop("--passed: %s" % e)
+        failed_before = store.failed_before()
+        for p in programs:
+            p["variables"] = {"ANTT_CACHE_DIR": store.cache}
     listed = slow_first()
     ordered = sorted(
         programs,
-        key=lambda p: listed.index(p["name"]) if p["name"] in listed else len(listed),
+        key=lambda p: (
+            p["name"] not in failed_before,
+            listed.index(p["name"]) if p["name"] in listed else len(listed),
+        ),
     )
     began, failed, took, again, passed = time.monotonic(), [], {}, [], []
+    kept = []
+
+    def run_unless_kept(p):
+        key = store.key(p) if store else None
+        if key and store.has(key, p["name"]):
+            return p, None, "", 0.0
+        done = run_one(p)
+        if key and done[1] == 0:
+            store.keep(key, p["name"])
+        return done
 
     def tell(p, status, said):
         print("     Running %s (%s)" % (p["shown"], p["program"]))
@@ -339,27 +383,40 @@ def run(argv):
             )
         sys.stdout.flush()
 
-    with concurrent.futures.ThreadPoolExecutor(pool) as workers:
-        for job in concurrent.futures.as_completed(
-            [workers.submit(run_one, p) for p in ordered]
-        ):
-            p, status, said, seconds = job.result()
-            took[p["name"]] = round(seconds, 1)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(pool) as workers:
+            for job in concurrent.futures.as_completed(
+                [workers.submit(run_unless_kept, p) for p in ordered]
+            ):
+                p, status, said, seconds = job.result()
+                if status is None:
+                    kept.append(p["name"])
+                    continue
+                took[p["name"]] = round(seconds, 1)
+                tell(p, status, said)
+        for p in again:
+            _, status, said, _ = run_one(p)
+            # (a name that the program does not know would run nothing)
+            if "ok. %d passed;" % len(p["again"]) not in said:
+                status = status or 1
             tell(p, status, said)
-    for p in again:
-        _, status, said, _ = run_one(p)
-        # (a name that the program does not know would run nothing)
-        if "ok. %d passed;" % len(p["again"]) not in said:
-            status = status or 1
-        tell(p, status, said)
-        passed += p["again"] * (status == 0)
+            passed += p["again"] * (status == 0)
+    finally:
+        if store:
+            store.close(failed, [*kept, *took])
     wall = time.monotonic() - began
     longest = sorted(took.items(), key=lambda x: -x[1])
     print(
         "   %d test programs, %d at a time: %.0f s by the clock; their own times add up to %.0f s"
-        % (len(programs), pool, wall, sum(took.values()))
+        % (len(programs) - len(kept), pool, wall, sum(took.values()))
     )
-    print("   the longest: " + "; ".join("%s %.0f s" % x for x in longest[:5]))
+    if longest:
+        print("   the longest: " + "; ".join("%s %.0f s" % x for x in longest[:5]))
+    if store:
+        print(
+            "   %d of %d passed before, with all that they hang on the same, and did not start (--passed). A gate starts every one"
+            % (len(kept), len(programs))
+        )
     if names_tests:
         print(
             "   %s the %d ignored test(s) that %s names"
@@ -371,7 +428,7 @@ def run(argv):
         )
     # (only a program that takes a good part of the whole run gains by an early start)
     late = [n for n, s in longest if s > 60 and s > wall / 3 and n not in listed]
-    if late:
+    if late and not kept:
         print(
             "   tools/par-tests/slow-first.txt is out of date, which cost time and nothing else. These took over a third of the run and are not in it: "
             + " ".join(late)
@@ -537,6 +594,20 @@ def cases():
                 flag + " with an empty path stops before running tests",
                 s == 2 and "Running " not in o,
             )
+        # Replacing m::ab with m::a leaves the line count unchanged but runs only m::a.
+        for flag in ("--ignored", "--without"):
+            names_tests.write_text("[p:some]\nm::a\n[p:some]\nm::a\n")
+            s, o = outcome([some], flag, str(names_tests))
+            expect(
+                flag + " refuses a repeated test before running the programs",
+                s == 2 and "m::a" in o and "Running " not in o,
+            )
+        names_tests.write_text("[p:some]\nm::a\n[p:other]\nm::a\n")
+        s, o = outcome([some, dict(some, name="p:other")], "--ignored", str(names_tests))
+        expect(
+            "two programs can have tests of the same name",
+            s == 0 and o.count("given: --ignored --exact m::a\n") == 2,
+        )
         names_tests.write_text("[p:unwell]\nm::a\n")
         s, o = outcome(
             [stand_in("unwell", 'echo "m::a: test"; exit 3')],
@@ -584,6 +655,10 @@ def cases():
             s == 1 and "it could not be started" in o and "Traceback" not in o,
         )
 
+    import passed_cases
+
+    passed_cases.cases(expect)
+
     art = lambda pkg, name, kind, test=True, exe="/x": {
         "reason": "compiler-artifact",
         "executable": exe,
@@ -609,6 +684,11 @@ def cases():
     expect(
         "--skip leaves out that package's target alone",
         [p["name"] for p in got] == ["a:a (unit tests)", "b:slow"] and not unmet,
+    )
+    expect(
+        "each knows the programs that tests can start, for --passed",
+        [p["starts"] for p in got] == [["/x"], ["/x"]]
+        and choose([art("a", "a", "lib")], names, [])[0][0]["starts"] == [],
     )
     expect(
         "unit tests are shown as cargo shows them",
@@ -650,5 +730,5 @@ if __name__ == "__main__":
         run(sys.argv[2:])
     else:
         stop(
-            "usage: par_tests.py build LIST [--skip PACKAGE:TARGET]... -- SCOPE... | run LIST [--pool N] [--ignored FILE | --without FILE] | --cases"
+            "usage: par_tests.py build LIST [--skip PACKAGE:TARGET]... -- SCOPE... | run LIST [--pool N] [--ignored FILE | --without FILE] [--passed FOLDER] | --cases"
         )

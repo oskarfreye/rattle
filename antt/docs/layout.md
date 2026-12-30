@@ -65,7 +65,8 @@ Paths are from AnTT's folder. What AnTT has today is in `docs/overview.md`.
   that slice, which it mounts (`port/seplogic/README.md`).
 - `tools/library-build-id/` — tests on macOS and Windows that the cache's build id covers a dynamic library that AnTT is in ([macos-build-id.md](macos-build-id.md))
 - `tools/par-tests/` — runs the workspace's test programs side by side for `devloop.sh`, which `cargo test` runs in a row
-  (its header says what it does as cargo does and what otherwise).
+  (its header says what it does as cargo does and what otherwise). `run --passed FOLDER` is for work on AnTT and not for a gate: it leaves out
+  the programs that passed before with all that they hang on the same (`passed.py`).
 - `tools/private-exposure/` — the gate's warn-only audit of private names (those without `pub`) that `pub` signatures mention
   (its docstring says why that matters and how it counts).
 - `tools/invisible-characters/` — writes `crates/antt-text/src/invisible_table.rs`, the table of
@@ -116,6 +117,7 @@ Paths are from AnTT's folder. What AnTT has today is in `docs/overview.md`.
 ./devloop.sh --landing     # an ordinary landing's gate (some minutes shorter than the whole gate): the same, leaving out what the top of the script lists: the long test programs, the long tests that tools/par-tests/landing-skip-tests.txt names, antt-elab's audit builds, antt-judge's three test builds and the steps for a change to a kernel; its last line says what it left out; the top of the script names the changes for which the whole gate is the gate
 ./devloop.sh --landing --kernel   # the same, and the steps for a change to a kernel
 ./devloop.sh antt-terms   # one crate
+tools/par-tests/par_tests.py build target/tests.json -- --workspace && tools/par-tests/par_tests.py run target/tests.json --passed target/passed   # not a gate, for work on AnTT: the test programs alone, those that failed first, and without those that passed before while nothing that they hang on has changed
 FMT_CHECK=1 ./devloop.sh   # check formatting instead of rewriting it (reviewers)
 tools/nesting-floor/floor.py BINARY 112000 --edge   # on a RELEASE build, which the gate does not make: how deep a nest of recursive calls it admits (a minute or two)
 tools/paste-back/paste_back.py --antt BINARY --tree . --out OUT_DIR signatures goals refusals   # not part of the gate: what antt prints, pasted back where it was printed (tools/paste-back/README.md; ten minutes at 12 jobs)

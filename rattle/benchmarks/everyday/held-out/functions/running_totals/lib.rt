@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// The balance after each entry of an account book.
+///
+/// The contract in words: the caller gives fewer than 2^32 numbers. The answer is as long as the input, and at each place it holds the sum of the numbers up to and including that place.
+#[total]
+pub fn running_totals(values: &[u32]) -> Vec<u64>
+    requires { length values.now < 2 ^ 32 }
+    ensures { result ≡ specs.totals_from 0 values.now }
+{
+    let mut totals = Vec::new();
+    let mut total: u64 = 0;
+    for &value in values {
+        total += value as u64;
+        totals.push(total);
+    }
+    totals
+}

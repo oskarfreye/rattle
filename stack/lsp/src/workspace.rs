@@ -14,6 +14,7 @@ use std::time::SystemTime;
 use json::Value;
 
 use crate::lookup::Found;
+use crate::place::may_look;
 use crate::source::{Decl, Source};
 
 /// The most source files that are looked for, and the longest that is read.
@@ -73,7 +74,29 @@ impl Workspace {
 
     /// Whether a file is below the workspace's folder, wherever links lead.
     pub fn holds(&self, path: &Path) -> bool {
-        real(path).zip(real(&self.root)).is_some_and(|(path, root)| path.starts_with(root))
+        real(&self.root).is_some_and(|root| self.real_near(path, &root).is_some_and(|path| path.starts_with(root)))
+    }
+
+    /// `real` of a path, without a look at a path on a share that is not the
+    /// workspace's: `root` is what the workspace's folder resolves to.
+    fn real_near(&self, path: &Path, root: &Path) -> Option<PathBuf> {
+        if self.is_near(path, root) { real(path) } else { None }
+    }
+
+    fn is_near(&self, path: &Path, root: &Path) -> bool {
+        if !cfg!(windows) {
+            return true;
+        }
+        match (path.to_str(), self.root.to_str(), root.to_str()) {
+            (Some(path), Some(written), Some(root)) => may_look(path, &[written, root]),
+            _ => false,
+        }
+    }
+
+    /// Whether a path that something else than the editor named may be read, even
+    /// outside the workspace: on Windows, not on a share that is not the workspace's.
+    pub fn may_read(&self, path: &Path) -> bool {
+        !cfg!(windows) || real(&self.root).is_some_and(|root| self.is_near(path, &root))
     }
 
     /// A file that keeps these from being changed. Either it is one of them, and
@@ -87,13 +110,13 @@ impl Workspace {
         let is_straight = |path: &Path, real: &Path| path.strip_prefix(&self.root).is_ok_and(|inside| root.join(inside) == real);
         let mut all = HashSet::new();
         for path in changed {
-            match real(path).filter(|real| is_straight(path, real)) {
+            match self.real_near(path, &root).filter(|real| is_straight(path, real)) {
                 Some(real) => all.insert(real),
                 None => return Some(path.to_owned()),
             };
         }
         let mut open = self.open.iter().filter(|(path, open)| {
-            real(path).is_some_and(|real| {
+            self.real_near(path, &root).is_some_and(|real| {
                 let matters = all.contains(&real) || (real.starts_with(&root) && open.source.text.contains(name));
                 matters && !is_straight(path, &real)
             })
@@ -108,7 +131,7 @@ impl Workspace {
 
     /// The source files of the crate that a file is in: those below the closest
     /// folder with a `lib` or `main`, or else beside the file. Of a file outside
-    /// the workspace, only itself.
+    /// the workspace, only itself, also if a link in the workspace leads out.
     pub fn crate_of(&self, path: &Path) -> Vec<PathBuf> {
         self.under(&self.crate_folder(path), is_source)
     }
@@ -119,7 +142,8 @@ impl Workspace {
         }
         let mut above = path.ancestors().skip(1).take_while(|dir| dir.starts_with(&self.root));
         let root = above.find(|dir| ROOTS.iter().any(|name| self.has(&dir.join(name))));
-        root.or(path.parent()).unwrap_or(path).to_owned()
+        let folder = root.or(path.parent()).unwrap_or(path);
+        if self.holds(folder) { folder.to_owned() } else { path.to_owned() }
     }
 
     /// Whether a file's text has this in it, without reading what it declares.
@@ -135,7 +159,7 @@ impl Workspace {
     /// and `proofs` too.
     pub fn proof_folder(&self, path: &Path) -> PathBuf {
         let mut folder = self.crate_folder(path);
-        if folder.file_name().is_some_and(|name| name == "src") && folder != self.root {
+        if folder.file_name().is_some_and(|name| name == "src") && folder != self.root && folder.parent().is_some_and(|above| self.holds(above)) {
             folder.pop();
         }
         folder

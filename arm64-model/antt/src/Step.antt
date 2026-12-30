@@ -1,0 +1,95 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `step`: fetch the word at PC, decode it, run it. `none` when the fetch misses, the word does not decode, no half of `exec` has
+-- the form yet, or the word loads or stores through SP while SP is not a multiple of 16 (`spFault`, as A64/Exec.lean has it).
+from Prim.Native.Nat use ℕ, ◌%◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from a64.Insn use Instr, casal, ldaddal, ldar, ldclral, ldeoral, ldp, ldr, ldrPart, ldsetal, ldsmaxal, ldsminal, ldumaxal, lduminal, ldur, stlr, stp, str, strPart, stur, swpal
+from a64.State use State
+from a64.Decode use decode
+from a64.Exec use exec
+from a64.ExecFloat use execFloat
+
+-- Whether a register field names SP: in the base of a load or store, 31 is SP.
+abbrev pub isSp : ℕ → Bool
+isSp rn = eqb rn 31
+
+-- Whether the word is a load or store whose base is SP. The same forms as `baseOf` in A64/Exec.lean (tools/lean2antt_insn.py --check
+-- compares the two lists).
+abbrev pub usesSp : Instr → Bool
+usesSp (ldr rt rn imm) = isSp rn
+usesSp (str rt rn imm) = isSp rn
+usesSp (ldrPart size rt rn imm) = isSp rn
+usesSp (strPart size rt rn imm) = isSp rn
+usesSp (ldur size rt rn imm) = isSp rn
+usesSp (stur size rt rn imm) = isSp rn
+usesSp (ldar size rt rn) = isSp rn
+usesSp (stlr size rt rn) = isSp rn
+usesSp (swpal size rs rt rn) = isSp rn
+usesSp (ldaddal size rs rt rn) = isSp rn
+usesSp (ldclral size rs rt rn) = isSp rn
+usesSp (ldeoral size rs rt rn) = isSp rn
+usesSp (ldsetal size rs rt rn) = isSp rn
+usesSp (ldsmaxal size rs rt rn) = isSp rn
+usesSp (ldsminal size rs rt rn) = isSp rn
+usesSp (ldumaxal size rs rt rn) = isSp rn
+usesSp (lduminal size rs rt rn) = isSp rn
+usesSp (casal size rs rt rn) = isSp rn
+usesSp (ldp rt rt2 rn idx imm) = isSp rn
+usesSp (stp rt rt2 rn idx imm) = isSp rn
+usesSp i = false
+
+-- A load or store through SP finds SP not a multiple of 16: the processor takes an SP alignment fault (Arm ARM, `CheckSPAlignment`; Linux
+-- sets SCTLR_EL1.SA0). The model has no faults, so there is no next state. SP is read as it is before the instruction, also for pre- and
+-- post-index.
+abbrev pub spFault : State → Instr → Bool
+spFault s i = cond (usesSp i) (not (eqb (s.sp % 16) 0)) false
+
+-- With SP a multiple of 16 there is no fault, whatever the word is.
+pub spFault-aligned : (s : State) (i : Instr) → s.sp % 16 ≡ 0 → spFault s i ≡ false
+spFault-aligned s i h = go (usesSp i)
+  where
+    go : (b : Bool) → cond b (not (eqb (s.sp % 16) 0)) false ≡ false
+    go true = rw h refl
+    go false = refl
+
+abbrev pub stepInstr : State → Instr → Option State
+stepInstr s i = first (exec s i) (execFloat s i)
+  where
+    first : Option State → Option State → Option State
+    first (some r) other = some r
+    first none other = other
+
+-- One word run on a state, without the SP check: what `exe` of Block.antt is made of, and what `step` does when `SpOk` holds.
+abbrev pub stepDecoded : State → Option Instr → Option State
+stepDecoded s none = none
+stepDecoded s (some i) = stepInstr s i
+
+abbrev pub stepChecked : State → Option Instr → Option State
+stepChecked s none = none
+stepChecked s (some i) = cond (spFault s i) none (stepInstr s i)
+
+-- The word decodes to nothing, or it does not fault on this state.
+abbrev pub SpOk : Option Instr → State → Type 0
+SpOk none s = Unit
+SpOk (some i) s = spFault s i ≡ false
+
+abbrev pub run : State → Option ℕ → Option State
+run s none = none
+run s (some w) = stepChecked s (decode w)
+
+abbrev pub step : State → Option State
+step s = run s (s.code s.pc)
+
+-- `step` is the run without the check, when the check passes.
+pub stepChecked-ok : (s : State) (mi : Option Instr) → SpOk mi s → stepChecked s mi ≡ stepDecoded s mi
+stepChecked-ok s none ok = refl
+stepChecked-ok s (some i) ok = rw ok refl
+
+-- The way the proofs use it: for a word that is a load or store through SP, SP a multiple of 16 is what `SpOk` asks.
+pub aligned-ok : (t : State) → t.sp % 16 ≡ 0 → not (eqb (t.sp % 16) 0) ≡ false
+aligned-ok t h = rw h refl

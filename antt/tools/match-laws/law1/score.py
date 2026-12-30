@@ -9,6 +9,9 @@ import collections
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from .conv import tally
@@ -20,6 +23,7 @@ except ImportError:  # run by its path
     from verdicts import groups, load, row
 
 root, label = sys.argv[1:3]
+refuse_links(root)
 sets = sys.argv[3:] or SETS
 H = (
     "set",

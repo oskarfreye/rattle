@@ -17,7 +17,7 @@ from RattleAssembly.Body use Body
 from RattleAssembly.Machine use Instruction
 use RattleAssembly.Mnemonics as M
 from RattleAssembly.Notation use jmp, label, mov, rax, rbx, rdi, reg, ret, vreg
-from RattleAssembly.WideNotation use vpdpbusd
+from RattleAssembly.WideNotation use vpdpbusd, vpmadd52luq
 from std.List use [], ◌∷◌
 from std.Path use ◌≡◌
 
@@ -81,6 +81,8 @@ refused 'instruction 2 has no form' 'mov rax (reg rdi), M.test M.al M.al, ret' U
 refused 'instruction 3 needs AVX-512' 'mov rax (reg rdi), ret, vpdpbusd 0 1 (vreg 2)' Unit proof.antt
 sed -i 's/x86-64-v3/x86-64-v4+vbmi2+vnni+vpopcntdq/' "$work/main.rt"
 prove 'mov rax (reg rdi), ret, vpdpbusd 0 1 (vreg 2)' Unit proof.antt
+# IFMA is part of that processor too (the decoder refuses it where it is not in AVX512, see planted.sh).
+prove 'mov rax (reg rdi), ret, vpmadd52luq 0 1 (vreg 2)' Unit proof.antt
 refused 'has to use AVX-512' 'mov rax (reg rdi), ret' Unit proof.antt
 sed -i 's/x86-64-v4[^"]*/x86-64-v3/' "$work/main.rt"
 

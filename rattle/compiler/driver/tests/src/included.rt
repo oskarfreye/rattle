@@ -1,0 +1,50 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A source includes only files below the folder of the crate's root, also where its path has the `\` that
+//! Windows takes for a `/`. On Linux a `\` is a letter of a file name, so `Memory` holds each file under the
+//! name that the loader would ask for.
+
+use driver::Session;
+use engine::Mode;
+use files::Memory;
+use limits::{CompilationConfig, EffortConfig};
+use pool::Pool;
+
+const ROOT: &str = "src/lib.rt";
+
+/// The files that the root includes by `written`, when there is a file for it.
+fn included(call: &str, written: &str) -> Vec<String> {
+    let mut files = Memory::new();
+    let text = format!("pub fn f() {{ let _ = {call}!(r\"{written}\"); }}");
+    files.insert(ROOT, text.as_bytes().to_vec());
+    files.insert(format!("src/{written}").as_str(), Vec::new());
+    let (limits, effort) = (CompilationConfig::default(), EffortConfig::default());
+    let mut session = Session::new(Mode::OneShot, "app", limits, effort, Vec::new(), &[]);
+    assert!(session.load(&files, ROOT, &Pool::new(1)).is_ok(), "{written}");
+    session.modules()[0].included_files().iter().map(|it| String::from(it.0)).collect()
+}
+
+#[test]
+fn a_backslash_leads_no_include_out_of_the_crate() {
+    for call in ["include_str", "include_bytes"] {
+        for written in [
+            "..\\secret.txt",
+            "..\\..\\..\\secret.txt",
+            "a\\..\\..\\secret.txt",
+            "a/..\\..\\secret.txt",
+            "\\secret.txt",
+        ] {
+            assert_eq!(included(call, written), Vec::<String>::new(), "{call} {written}");
+        }
+    }
+}
+
+#[test]
+fn a_backslash_below_the_root_stays() {
+    for call in ["include_str", "include_bytes"] {
+        for written in ["data\\x.txt", "a\\..\\x.txt", "x.txt"] {
+            assert_eq!(included(call, written), [format!("src/{written}")], "{call} {written}");
+        }
+    }
+}

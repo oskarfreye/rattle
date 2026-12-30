@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # fork-changes-row-missing: FORK-CHANGES.yaml must list every upstream file we change.
 set -uo pipefail
 top=$(git rev-parse --show-toplevel) || exit 1
@@ -39,6 +39,12 @@ if grep -q '^antt/.*\.rs$' <<< "$changed"; then
   (cd "$top/antt" && cargo fmt --all --check > /dev/null) || { echo "pre-push: run (cd antt && cargo fmt --all)" >&2; exit 1; }
 fi
 # A planted bug in the CI tools must still fail its named tests, or those tests stopped guarding it.
+# The controls run the tests and the scripts of the tools, and the steps of the workflows, that this push changes, so
+# they run only if you say that you trust the change. CI runs them on every pull request.
 if grep -qE '^(\.github/workflows/|tools/ci/)' <<< "$changed"; then
-  python3 -B "$top/tools/ci/controls.py" > /dev/null 2>&1 || { echo "pre-push: a planted bug in the CI tools was not caught; run python3 -B tools/ci/controls.py" >&2; exit 1; }
+  if [ "${RATTLE_HOOKS_TRUST:-}" != 1 ]; then
+    echo "pre-push: planted bugs of the CI tools NOT RUN: this push changes what they would run here. Read the change; if you trust it, run again with RATTLE_HOOKS_TRUST=1" >&2
+  else
+    python3 -B "$top/tools/ci/controls.py" > /dev/null 2>&1 || { echo "pre-push: a planted bug in the CI tools was not caught; run python3 -B tools/ci/controls.py" >&2; exit 1; }
+  fi
 fi

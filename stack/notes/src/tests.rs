@@ -981,12 +981,16 @@ fn the_table_of_slowed_names_is_bounded_and_a_flood_of_names_resets_none() {
         throttle.failed(&format!("name-{n}"), 1000);
     }
     assert_eq!(throttle.tracked(), guard::MAX_TRACKED);
-    // Full of names that are not forgotten: a new one is not tracked, and ana keeps her delay.
-    throttle.failed("late", 1001);
+    // Full of names that are not forgotten: a new one is still slowed down, one with fewer wrong passwords
+    // goes, and ana keeps her delay.
+    for _ in 0..6 {
+        throttle.failed("late", 1001);
+    }
+    assert_eq!(throttle.wait("late", 1001), Some(1));
     assert_eq!(throttle.tracked(), guard::MAX_TRACKED);
     assert_eq!(throttle.wait("ana", 1002), Some(2));
     // Names that were left alone make room.
-    throttle.failed("later", 1000 + guard::FORGET_AFTER + 1);
+    throttle.failed("later", 1001 + guard::FORGET_AFTER + 1);
     assert_eq!(throttle.tracked(), 1);
     // A right password clears the count and the delay.
     for _ in 0..8 {
@@ -1005,17 +1009,19 @@ fn args(list: &[&str]) -> Vec<String> {
 #[test]
 fn the_command_line_is_an_address_and_optionally_tls_with_two_files() {
     let plain = |address: &str| crate::Options { address: address.into(), tls: None };
-    assert_eq!(crate::parse_args(&args(&[]), None), Ok(plain("0.0.0.0:8080")));
-    assert_eq!(crate::parse_args(&args(&[]), Some("9000")), Ok(plain("0.0.0.0:9000")));
-    assert_eq!(crate::parse_args(&args(&["127.0.0.1:1"]), Some("9000")), Ok(plain("127.0.0.1:1")));
+    // Plain HTTP stays on this machine unless a `PORT` or a proxy in front says that others may reach it.
+    assert_eq!(crate::parse_args(&args(&[]), None, false), Ok(plain("127.0.0.1:8080")));
+    assert_eq!(crate::parse_args(&args(&[]), None, true), Ok(plain("0.0.0.0:8080")));
+    assert_eq!(crate::parse_args(&args(&[]), Some("9000"), false), Ok(plain("0.0.0.0:9000")));
+    assert_eq!(crate::parse_args(&args(&["127.0.0.1:1"]), Some("9000"), false), Ok(plain("127.0.0.1:1")));
     let tls = Some(("c.pem".into(), "k.pem".into()));
     let with = |address: &str| crate::Options { address: address.into(), tls: tls.clone() };
-    assert_eq!(crate::parse_args(&args(&["--tls", "c.pem", "k.pem"]), None), Ok(with("0.0.0.0:8080")));
-    assert_eq!(crate::parse_args(&args(&["--tls", "c.pem", "k.pem", "[::1]:8443"]), None), Ok(with("[::1]:8443")));
-    assert_eq!(crate::parse_args(&args(&["[::1]:8443", "--tls", "c.pem", "k.pem"]), Some("1")), Ok(with("[::1]:8443")));
-    assert!(crate::parse_args(&args(&["--tsl", "a", "b"]), None).unwrap_err().starts_with("unknown option --tsl"));
+    assert_eq!(crate::parse_args(&args(&["--tls", "c.pem", "k.pem"]), None, false), Ok(with("0.0.0.0:8080")));
+    assert_eq!(crate::parse_args(&args(&["--tls", "c.pem", "k.pem", "[::1]:8443"]), None, false), Ok(with("[::1]:8443")));
+    assert_eq!(crate::parse_args(&args(&["[::1]:8443", "--tls", "c.pem", "k.pem"]), Some("1"), false), Ok(with("[::1]:8443")));
+    assert!(crate::parse_args(&args(&["--tsl", "a", "b"]), None, false).unwrap_err().starts_with("unknown option --tsl"));
     for bad in [&["--tls"][..], &["--tls", "c.pem"], &["--tls", "a", "b", "--tls", "c", "d"], &["--tsl", "a", "b"], &["a:1", "b:2"]] {
-        let message = crate::parse_args(&args(bad), None).unwrap_err();
+        let message = crate::parse_args(&args(bad), None, false).unwrap_err();
         assert!(message.ends_with(crate::USAGE), "{bad:?}: {message}");
     }
 }
@@ -1024,7 +1030,7 @@ fn the_command_line_is_an_address_and_optionally_tls_with_two_files() {
 fn certificate(dir: &std::path::Path) -> https::Tls {
     std::fs::create_dir_all(dir).unwrap();
     let made = std::process::Command::new("openssl")
-        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "key.pem", "-out", "chain.pem"])
+        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-pkeyopt", "ec_param_enc:named_curve", "-nodes", "-keyout", "key.pem", "-out", "chain.pem"])
         .args(["-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"])
         .current_dir(dir)
         .output()
@@ -1169,4 +1175,24 @@ fn an_address_in_the_client_header_counts_as_the_same_address_of_a_peer() {
     assert_eq!(sign_in("2001:0DB8:0001:0002:0000:0000:0000:0001"), 429, "another spelling");
     assert_eq!(sign_in("2001:db8:1:3::1"), 401, "the next network is another client");
     assert_eq!((sign_in("198.51.100.7"), sign_in("::ffff:198.51.100.7"), sign_in("198.51.100.7")), (401, 401, 429));
+}
+
+#[test]
+fn over_tls_a_page_of_the_same_name_over_plain_http_is_another_site() {
+    let site = Site::tuned(|config| config.secure = true);
+    site.sign_up("ana");
+    let from = |origin: &str| site.ask("POST", "/api/login", &[("Origin", origin)], &login("ana", "correct horse")).status;
+    assert_eq!(from("http://a"), 403);
+    assert_eq!(from("https://a"), 200);
+}
+
+#[test]
+fn a_password_too_long_to_be_one_costs_the_table_nothing() {
+    let site = Site::new();
+    site.sign_up("ana");
+    let long = "p".repeat(auth::password::MAX_PASSWORD + 1);
+    for _ in 0..10 {
+        assert_eq!(site.ask("POST", "/api/login", &[], &login("ana", &long)).status, 401);
+    }
+    assert_eq!(site.ctx.throttle.tracked(), 0);
 }

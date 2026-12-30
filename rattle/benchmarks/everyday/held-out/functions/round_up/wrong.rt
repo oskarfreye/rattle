@@ -1,0 +1,15 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: a value that is a multiple already is pushed up a whole step.
+#[total]
+pub fn round_up(value: u64, step: u64) -> Option<u64>
+    ensures no_step { step ≡ 0 → result ≡ None }
+    ensures fits { (m : ℕ) → result ≡ Some m → (m % step ≡ 0) × (value ≤ m) × (m < value + step) }
+    ensures none { result ≡ None → 0 < step → (k : ℕ) → value ≤ k * step → 2 ^ 64 ≤ k * step }
+{
+    if step == 0 {
+        return None;
+    }
+    value.checked_add(step - value % step)
+}

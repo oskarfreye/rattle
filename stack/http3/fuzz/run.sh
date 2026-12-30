@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Coverage-guided fuzzing of stack/http3, with rustc and the libFuzzer that comes with clang (on Debian or Ubuntu:
 # apt install clang libclang-rt-dev). No crate is used.
-#   sh fuzz/run.sh frame|qpack|packet [seconds]
+#   sh fuzz/run.sh frame|qpack|packet|conn [seconds]
 set -eu
-target=${1:?name a target: frame|qpack|packet}
+target=${1:?name a target: frame|qpack|packet|conn}
 seconds=${2:-60}
 here=$(cd "$(dirname "$0")" && pwd)
 # A program is built here and run from here, so no other user may write to it: not a fixed name in /tmp.
@@ -22,8 +22,15 @@ rustc --edition 2024 --crate-type rlib --crate-name crypto -C opt-level=2 -C deb
 rustc --edition 2024 --crate-type rlib --crate-name http2 -C opt-level=2 -C debug-assertions -C overflow-checks \
     $coverage -L "$out"  "$here/../../http2/src/lib.rs" -o "$out/libhttp2.rlib"
 # shellcheck disable=SC2086
+rustc --edition 2024 --crate-type rlib --crate-name http -C opt-level=2 -C debug-assertions -C overflow-checks \
+    $coverage "$here/../../http/src/lib.rs" -o "$out/libhttp.rlib"
+# shellcheck disable=SC2086
+rustc --edition 2024 --crate-type rlib --crate-name tls -C opt-level=2 -C debug-assertions -C overflow-checks \
+    $coverage -L "$out" --extern crypto="$out/libcrypto.rlib" "$here/../../tls/src/lib.rs" -o "$out/libtls.rlib"
+# shellcheck disable=SC2086
 rustc --edition 2024 --crate-type rlib --crate-name http3 -C opt-level=2 -C debug-assertions -C overflow-checks \
-    $coverage -L "$out" --extern crypto="$out/libcrypto.rlib" --extern http2="$out/libhttp2.rlib" "$here/../../http3/src/lib.rs" -o "$out/libhttp3.rlib"
+    $coverage -L "$out" --extern crypto="$out/libcrypto.rlib" --extern http2="$out/libhttp2.rlib" --extern http="$out/libhttp.rlib" \
+    --extern tls="$out/libtls.rlib" "$here/../../http3/src/lib.rs" -o "$out/libhttp3.rlib"
 # shellcheck disable=SC2086
 rustc --edition 2024 -C opt-level=2 -C debug-assertions -C overflow-checks $coverage -L "$out" --extern http3="$out/libhttp3.rlib" \
     -C linker=clang -C link-arg=-fsanitize=fuzzer "$here/$target.rs" -o "$out/fuzz"

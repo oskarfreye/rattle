@@ -26,6 +26,10 @@ import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.dont_write_bytecode = True  # nothing is written into the tree that holds this tool
+import antt_files  # noqa: E402
+
 EVERY = "nodes,share,cases,faces,waits,leave;alone"
 WHOLE = ["check", "--no-cache", "--allow-holes", "-j", "1", "."]
 # With a tactic's list reversed a text says something else, so these lines must come.
@@ -192,9 +196,10 @@ def controls(antt, out):
     ] * (counts["rows"] != counts["admitted"] + len(EVERY.split(";")))
     # (some flips act in the prelude too, so the counts are held to those of an empty text)
     empty = out / "empty"
-    empty.mkdir(exist_ok=True)
-    (empty / "antt-project.json").write_text('{"name": "empty", "src": "."}')
-    (empty / "Lib.antt").write_text("")
+    antt_files.clear(empty)  # (a link that stands there goes, and nothing behind it)
+    empty.mkdir()
+    antt_files.write(empty / "antt-project.json", '{"name": "empty", "src": "."}')
+    antt_files.write(empty / "Lib.antt", "")
     anyway = tally(
         line
         for flips in EVERY.split(";")
@@ -294,7 +299,8 @@ def main():
         lines = [line for it in done for line in it.result()]
     for first in firsts.values():
         first.unlink(missing_ok=True)
-    (a.out / "lines.tsv").write_text("".join("\t".join(line) + "\n" for line in lines))
+    text = "".join("\t".join(line) + "\n" for line in lines)
+    antt_files.write(a.out / "lines.tsv", text)
     for flips in dict.fromkeys(line[1] for line in lines):
         kinds, counts = tally(line for line in lines if line[1] == flips)
         print(f"{flips}: {dict(kinds) or 'nothing moved'}; {dict(counts)}")

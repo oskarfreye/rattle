@@ -235,6 +235,107 @@ fn its_own_output_is_replaced() {
     std::fs::remove_dir_all(dir).expect("removable");
 }
 
+/// The folder of OUT is the one that it named when the command began. It is changed while the command
+/// waits for its input, a named pipe: the run is refused, and the folder that the path then leads to
+/// keeps what it has, an older export too.
+///
+/// This fails if the command looks the folder up only when it writes.
+#[test]
+#[cfg(unix)] // (links and a named pipe)
+fn a_folder_that_is_exchanged_during_the_check_is_not_written_to() {
+    use std::os::unix::fs::symlink;
+    type Change = fn(&Path) -> std::io::Result<()>;
+    // (OUT's folder is `at`; `other` is another folder, with an older export and a file that was left)
+    let retargeted: Change = |dir| {
+        std::fs::remove_file(dir.join("at"))?;
+        symlink(dir.join("other"), dir.join("at"))
+    };
+    let replaced: Change = |dir| {
+        std::fs::rename(dir.join("at"), dir.join("moved"))?;
+        std::fs::rename(dir.join("other"), dir.join("at"))
+    };
+    let linked: Change = |dir| {
+        std::fs::rename(dir.join("at"), dir.join("moved"))?;
+        symlink(dir.join("other"), dir.join("at"))
+    };
+    for (what, link, change) in [
+        ("a link that leads elsewhere", true, retargeted),
+        ("another folder under the name", false, replaced),
+        ("a link in the folder's place", false, linked),
+    ] {
+        let dir = directory("exchanged");
+        std::fs::create_dir(dir.join("other")).expect("made");
+        let (status, said) = run(&dir, &["-o", "other/out", "third", "good"]);
+        assert_eq!(status, 1, "{said}");
+        let (status, said) = run(&dir, &["-o", "other/out", "good"]);
+        assert_eq!(status, 0, "{said}");
+        let mut older = std::fs::read(dir.join("other/out")).expect("written");
+        older.extend(b"older");
+        std::fs::write(dir.join("other/out"), &older).expect("writable");
+        match link {
+            true => {
+                std::fs::create_dir(dir.join("first")).expect("made");
+                symlink(dir.join("first"), dir.join("at")).expect("a link");
+            }
+            false => std::fs::create_dir(dir.join("at")).expect("made"),
+        }
+        let pipe = dir.join("pipe");
+        let made = Command::new("mkfifo").arg(&pipe).status().expect("mkfifo");
+        assert!(made.success(), "mkfifo");
+        let mut child = (Command::new(export_program()).current_dir(&dir))
+            .args(["-o", "at/out", "pipe"])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the command starts");
+        // (the pipe opens for writing once the command reads it, which is after it took its arguments)
+        let opening =
+            std::thread::spawn(move || std::fs::OpenOptions::new().write(true).open(pipe));
+        while !opening.is_finished() {
+            let ended = child.try_wait().expect("asked");
+            assert!(ended.is_none(), "{what}: it ended before it read the pipe");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut input = opening.join().expect("joined").expect("opened");
+        change(&dir).expect("changed");
+        std::io::Write::write_all(&mut input, GOOD.as_bytes()).expect("fed");
+        drop(input);
+        let ended = child.wait_with_output().expect("ends");
+        let said = String::from_utf8_lossy(&ended.stderr);
+        assert_eq!(ended.status.code(), Some(2), "{what}: {said}");
+        assert!(said.contains("at/out is not written"), "{what}: {said}");
+        let now = if what == "another folder under the name" {
+            dir.join("at")
+        } else {
+            dir.join("other")
+        };
+        assert!(
+            std::fs::read(now.join("out")).expect("there") == older,
+            "{what}: the other folder's file was written over"
+        );
+        assert!(!now.join("out.partial").exists(), "{what}");
+        std::fs::remove_dir_all(dir).expect("removable");
+    }
+}
+
+/// OUT in a folder that is reached through a symbolic link, by a relative path and by a whole one, is
+/// written and written again.
+#[test]
+#[cfg(unix)]
+fn a_linked_folder_takes_the_export() {
+    let dir = directory("linked-folder");
+    std::fs::create_dir(dir.join("real")).expect("made");
+    std::os::unix::fs::symlink("real", dir.join("link")).expect("a link");
+    let whole = dir.join("link/out");
+    for out in ["link/out", "./link/out", whole.to_str().expect("UTF-8")] {
+        let (status, said) = run(&dir, &["-o", out, "good"]);
+        assert_eq!(status, 0, "{out}: {said}");
+        assert!(dir.join("real/out").is_file(), "{out}");
+        assert!(!dir.join("real/out.partial").exists(), "{out}");
+    }
+    untouched(&dir, "a linked folder");
+    std::fs::remove_dir_all(dir).expect("removable");
+}
+
 /// A refused file: status 1, nothing written, and an OUT that was there before stays as it was. A command
 /// that is called incorrectly: status 2, and the message says what. (Status 3: the next test, and the last.)
 #[test]

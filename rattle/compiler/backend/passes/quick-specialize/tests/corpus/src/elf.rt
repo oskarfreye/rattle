@@ -12,6 +12,8 @@ const FUNCTION: u8 = 2;
 
 /// `mov [rsp - 8], rbp`, with which the one-pass backends and wrappers open a frame.
 const SAVES_FRAME_POINTER: [u8; 5] = [0x48, 0x89, 0x6C, 0x24, 0xF8];
+/// The baseline backend and the wrappers open a frame with `lea rsp, [rsp - 8]; mov [rsp], rbp` now: nothing lies below `rsp`.
+const SAVES_FRAME_POINTER_ABOVE: [u8; 9] = [0x48, 0x8D, 0x64, 0x24, 0xF8, 0x48, 0x89, 0x2C, 0x24];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Measures {
@@ -68,7 +70,8 @@ impl Measures {
                 && (symbol.kind == Kind::Main || symbol.kind == Kind::Function)
             {
                 self.functions += 1;
-                self.framed += code_of(file, symbol).starts_with(&SAVES_FRAME_POINTER) as u64;
+                let code = code_of(file, symbol);
+                self.framed += (code.starts_with(&SAVES_FRAME_POINTER) || code.starts_with(&SAVES_FRAME_POINTER_ABOVE)) as u64;
             }
         }
 

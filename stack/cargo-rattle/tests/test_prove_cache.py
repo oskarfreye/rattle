@@ -147,6 +147,29 @@ class Keeping(CacheBase):
                 # the first theorem step (the tests') is the one that was cut off: nothing of it is put back
                 self.assertEqual(self.exec.restored("theorem"), [False, True])
 
+    def test_two_steps_at_once_keep_each_what_it_left(self):
+        pkg = self.program()
+        self.again(pkg)
+        self.beside(True)
+        exec_ = self.exec
+        for bad, kept in (("app.tests.theorem", False), ("app.theorem", True)):
+            with self.subTest(refused=bad):
+                self.again(pkg)
+
+                def run(command, cwd, env, what, bad=bad):
+                    ended = exec_(command, cwd, env, what)
+                    mine = command[1] == "theorem" and Path(command[command.index("--output") + 1]).name == bad
+                    return (-9, "", "") if mine else ended
+                with mock.patch.object(cargo_rattle, "_prove_exec", run):
+                    status, err = self.again(pkg)
+                self.assertNotEqual(status, 0)
+                self.assertIn("crashed", err)
+                status, err = self.again(pkg)
+                self.assertEqual(status, 0, err)
+                # only what was cut off is gone: the other step's cache is put back (by name: either may start first)
+                back = {name: bool(before) for step, name, before in self.exec.seen if step == "theorem"}
+                self.assertEqual(back, {"app.tests.theorem": kept, "app.theorem": not kept})
+
     def test_a_step_that_ends_with_127_is_a_refusal_and_not_a_crash(self):
         pkg = self.program()
         self.again(pkg)
@@ -170,12 +193,14 @@ class Keeping(CacheBase):
         self.assertEqual(self.exec.restored(), [False, False, False])
 
     def test_clean_removes_it_but_clean_release_does_not(self):
+        os.environ[cargo_rattle.RECORD_HOME_ENV] = str(self.tmp / "records")  # one place, whatever system `clean` runs on
+        self.store = self.tmp / "records" / cargo_rattle.PROVE_CACHE_LEAF
         pkg = self.program()
         self.again(pkg)
         self.assertTrue(self.entries())
-        self.run_in(pkg, "clean", "--release")
+        self.clean(pkg, "--release")
         self.assertTrue(self.entries())
-        self.run_in(pkg, "clean")
+        self.clean(pkg)
         self.assertEqual(self.entries(), [])
 
     def test_another_project_does_not_see_it(self):

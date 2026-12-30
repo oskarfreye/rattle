@@ -1,0 +1,7 @@
+{
+  "name": "vulkan",
+  "version": "0.1.0",
+  "crates": {
+    "vulkan": {"path": ".", "deps": ["std"]}
+  }
+}

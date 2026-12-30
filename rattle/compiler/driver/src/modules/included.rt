@@ -4,7 +4,7 @@
 //! The files that a source includes, by `include_str!` or `include_bytes!`. They are read with it,
 //! before any macro is expanded.
 
-use super::paths::{folder_of, within};
+use super::paths::{folder_of, within_either};
 use super::read_text;
 use files::Files;
 use resolve::Surroundings;
@@ -20,14 +20,14 @@ pub(super) fn surroundings<F: Files>(files: &F, top: &str, path: &str, text: &st
         let called = before.trim_end();
         if called.ends_with("include_str")
             && let Some(written) = literal_argument(after)
-            && let Some(full) = within(top, folder_of(path), written.as_str())
+            && let Some(full) = within_either(top, folder_of(path), written.as_str())
             && let Ok(source) = &read_text(files, full.as_str())
         {
             included.push((written.clone(), String::from(source.as_str())));
             included_paths.push(full.clone());
         } else if called.ends_with("include_bytes")
             && let Some(written) = literal_argument(after)
-            && let Some(full) = within(top, folder_of(path), written.as_str())
+            && let Some(full) = within_either(top, folder_of(path), written.as_str())
             && let Ok(bytes) = files.read(full.as_str())
         {
             included_bytes.push((written.clone(), bytes));

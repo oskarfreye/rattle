@@ -1,0 +1,47 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A 64-bit word is a native number below 2^64. Every operation here returns such a number when its arguments are.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, bit_and, bit_or, bit_xor
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, not, ◌&&◌
+
+abbrev pub Word : Type 0
+Word = ℕ
+
+abbrev pub wrap : ℕ → Word
+wrap n = n % 18446744073709551616
+
+abbrev pub wadd : Word → Word → Word
+wadd a b = wrap (a + b)
+
+abbrev pub wsub : Word → Word → Word
+wsub a b = wrap (a + (18446744073709551616 - b))
+
+abbrev pub wmul : Word → Word → Word
+wmul a b = wrap (a * b)
+
+abbrev pub wnot : Word → Word
+wnot a = 18446744073709551615 - a
+
+-- The bits `lo` to `lo + n - 1` of `x`.
+abbrev pub field : ℕ → ℕ → ℕ → ℕ
+field x lo n = x / 2 ^ lo % 2 ^ n
+
+-- `x` shifted left by `k` places, bits that leave the word dropped.
+abbrev pub shl : Word → ℕ → Word
+shl x k = wrap (x * 2 ^ k)
+
+-- The top bit, as a Bool.
+abbrev pub msb : Word → Bool
+msb x = eqb (x / 9223372036854775808) 1
+
+abbrev pub isZero : Word → Bool
+isZero x = eqb x 0
+
+abbrev pub b2n : Bool → ℕ
+b2n b = cond b 1 0
+
+-- A signed number of `n` bits at `x`, as a word: the sign bit extended to bit 63.
+abbrev pub sext : ℕ → ℕ → Word
+sext n x = cond (eqb (x / 2 ^ (n - 1) % 2) 1) (wrap (x + (18446744073709551616 - 2 ^ n))) x

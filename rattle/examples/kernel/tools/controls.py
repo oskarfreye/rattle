@@ -24,7 +24,7 @@ import fixtures as f
 
 HERE = f.HERE.parent
 # Where programs are built: SCRATCH may be a file system from which nothing is run
-PROGRAMS = Path(os.environ.get("PROGRAMS", Path(tempfile.gettempdir()) / "rattle-kernel-programs"))
+PROGRAMS = Path(os.environ.get("PROGRAMS", Path(tempfile.gettempdir()) / f.scratch_of("rattle-kernel-programs").name))
 
 # (group, file, exact text, replacement, what is wrong); the text stands there once
 CONTROLS = [
@@ -659,9 +659,8 @@ def seen(items, number_and_control, build, scratch):
 
 def main():
     build, groups = sys.argv[1], sys.argv[2:]
-    scratch = f.SCRATCH / "rattle-kernel-controls"
-    scratch.mkdir(exist_ok=True)
-    PROGRAMS.mkdir(parents=True, exist_ok=True)
+    scratch = f.private_folder(f.scratch_of("rattle-kernel-controls"))
+    f.private_folder(PROGRAMS)
     clean = PROGRAMS / "kernel-clean"
     done = subprocess.run([build, HERE, clean], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert done.returncode == 0, done.stdout.decode()

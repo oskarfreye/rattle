@@ -115,7 +115,7 @@ class KnownIndexTests(unittest.TestCase):
         self.assertEqual(tomllib.loads(line), {"registry": {"default": "maraca"}})  # one line of TOML
         self.settings(self.prog, line + "\n")
         out, err, served = self.run_in("add", "tiny")
-        self.assertEqual(err, "")  # used without another word
+        self.assertIn("the index is maraca (%s)" % MARACA, err)  # a project's line: the index is named
         self.assertEqual(served.asked[0], MARACA + "packages/ti/tiny.json")
         self.assertEqual(self.packages()["tiny"]["version"], "0.1.1")
 
@@ -147,7 +147,7 @@ class KnownIndexTests(unittest.TestCase):
         self.manifest.unlink()
         self.settings(self.prog, '[registry]\ndefault = "maraca"\n')
         out, err, served = self.run_in("add", "tiny@0.1.0")
-        self.assertEqual(err, "")
+        self.assertIn("the index is maraca (%s)" % MARACA, err)
         self.assertEqual(served.asked[0], MARACA + "packages/ti/tiny.json")
         self.assertEqual(self.packages()["tiny"]["version"], "0.1.0")
 

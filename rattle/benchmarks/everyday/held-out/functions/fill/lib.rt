@@ -1,0 +1,19 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Sets every place of a buffer to one value.
+///
+/// The contract in words: the slice keeps its length, and every number in it is the given one.
+#[total]
+pub fn fill(values: &mut [u32], value: u32)
+    ensures size { length values.new ≡ length values.old }
+    ensures all { (i x : ℕ) → get_elem? values.new i ≡ Some x → x ≡ value }
+{
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}

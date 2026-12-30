@@ -1,0 +1,67 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The machine state, as A64/State.lean has it. Registers, memory and code are functions; a word is a number below 2^64.
+-- A byte of `mem` is a number below 256, an unmapped byte is `none`. `code` is keyed by 4-aligned addresses.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none, some
+from a64.Word use Word, wadd, wrap
+
+pub record Flags : Type 0 where
+  pub n : Bool
+  pub z : Bool
+  pub c : Bool
+  pub v : Bool
+
+abbrev pub mkFlags : Bool → Bool → Bool → Bool → Flags
+mkFlags n z c v = record { n = n; z = z; c = c; v = v }
+
+pub record State : Type 0 where
+  pub regs : ℕ → Word
+  pub sp : Word
+  pub pc : Word
+  pub code : ℕ → Option ℕ
+  pub mem : ℕ → Option ℕ
+  pub flags : Flags
+  pub vregs : ℕ → ℕ
+
+-- Register 31 is XZR: it reads as zero and a write is dropped.
+abbrev pub readReg : State → ℕ → Word
+readReg s r = cond (eqb r 31) 0 (s.regs r)
+
+abbrev pub writeReg : State → ℕ → Word → State
+writeReg s r w = cond (eqb r 31) s (record s { regs = λ i. cond (eqb i r) w (s.regs i) })
+
+-- In the fields that name SP, 31 is SP.
+abbrev pub readRegSP : State → ℕ → Word
+readRegSP s r = cond (eqb r 31) s.sp (s.regs r)
+
+abbrev pub writeRegSP : State → ℕ → Word → State
+writeRegSP s r w = cond (eqb r 31) (record s { sp = w }) (writeReg s r w)
+
+abbrev pub nextPc : State → State
+nextPc s = record s { pc = wadd s.pc 4 }
+
+-- A byte that is not mapped reads as zero.
+abbrev pub readByte : State → Word → ℕ
+readByte s a = Option-elim-byte (s.mem a)
+  where
+    Option-elim-byte : Option ℕ → ℕ
+    Option-elim-byte none = 0
+    Option-elim-byte (some b) = b
+
+-- Eight bytes, the lowest address in the lowest bits; addresses wrap at 2^64.
+abbrev pub readMem : State → Word → Word
+readMem s a =
+  readByte s a + 256 * (readByte s (wadd a 1) + 256 * (readByte s (wadd a 2) + 256 * (readByte s (wadd a 3)
+    + 256 * (readByte s (wadd a 4) + 256 * (readByte s (wadd a 5) + 256 * (readByte s (wadd a 6)
+    + 256 * readByte s (wadd a 7)))))))
+
+-- Byte `i` of `w` goes to `a + i`, for the eight addresses that `readMem` reads; an address of 2^64 or more is never written.
+abbrev pub writeMem : State → Word → Word → State
+writeMem s a w = record s { mem = λ x. cond (ltb x 18446744073709551616) (cond (eqb (lt8 (wrap (x + 18446744073709551616 - a))) 1) (some (w / 256 ^ wrap (x + 18446744073709551616 - a) % 256)) (s.mem x)) (s.mem x) }
+  where
+    lt8 : ℕ → ℕ
+    lt8 d = cond (eqb (d / 8) 0) 1 0

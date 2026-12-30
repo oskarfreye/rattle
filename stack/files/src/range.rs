@@ -65,8 +65,16 @@ impl Spec {
             ("", suffix) => Some(Spec::Suffix(number(suffix)?)),
             (first, "") => Some(Spec::Int(number(first)?, None)),
             (first, last) => {
-                let (first, last) = (number(first)?, number(last)?);
-                (first <= last).then_some(Spec::Int(first, Some(last)))
+                let (start, end) = (number(first)?, number(last)?);
+                // Saturating both ends is fine for selection, but it can
+                // turn a reversed interval into two equal numbers.
+                if start == u64::MAX && end == u64::MAX {
+                    let (a, b) = (first.trim_start_matches('0'), last.trim_start_matches('0'));
+                    if (a.len(), a) > (b.len(), b) {
+                        return None;
+                    }
+                }
+                (start <= end).then_some(Spec::Int(start, Some(end)))
             }
         }
     }

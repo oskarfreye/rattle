@@ -1,0 +1,27 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! An error shows the name of a file and its source line with nothing that a terminal acts on, or that turns
+//! the direction of the line.
+
+use base::{SourceFile, Span};
+use cli::render::{diagnostic, printable};
+
+#[test]
+fn a_control_becomes_a_space_of_as_many_bytes() {
+    for text in ["\u{1b}", "\r", "\u{9b}", "\u{61c}", "\u{200e}", "\u{202e}", "\u{2028}", "\u{2069}"] {
+        let shown = printable(text);
+        assert_eq!(shown.len(), text.len(), "{text:?}");
+        assert!(shown.chars().all(|it| it == ' ' || it == '\u{a0}' || it == '\u{2000}'), "{text:?}");
+    }
+    assert_eq!(printable("a \u{a0}é≤日本"), "a \u{a0}é≤日本");
+}
+
+#[test]
+fn the_name_of_the_file_is_printable_too() {
+    let Ok(source) = SourceFile::new(String::from("x")) else {
+        panic!("it is small");
+    };
+    let shown = diagnostic("a\u{1b}[2J\rb\u{202e}/lib.rt", &source, Span::new(0, 1), "no");
+    assert!(!shown.contains("\u{1b}") && !shown.contains("\r") && !shown.contains("\u{202e}"), "{shown:?}");
+}

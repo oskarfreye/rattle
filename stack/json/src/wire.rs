@@ -5,15 +5,37 @@
 //! and `record!`, which declares a type and its JSON form in one place.
 //! Never absorbs: text, which is `decode.rs` and `encode.rs`.
 //! A number is an `f64`, so an integer travels exactly only within
-//! ±2^53, and `from_value` refuses one outside its type or not whole
-//! rather than rounding it. `Option` is `null` or the value, so
+//! `EXACT`. `from_value` refuses one beyond it, outside its type or not
+//! whole rather than rounding it. `to_value` has no way to refuse: a larger
+//! integer is written rounded, so send one as a `String`. `Option` is `null` or the value, so
 //! `Option<Option<T>>` and `Option<()>` cannot tell their two empties apart.
 
 use crate::Value;
 
 /// Why a value is not the type that was asked for.
+///
+/// Both parts come from the program and none from the value that was read, so
+/// a `Mismatch` can be shown to whoever sent the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Mismatch(pub &'static str);
+pub struct Mismatch {
+    pub why: &'static str,
+    /// The innermost field it is about, by its name in the type. `None` if it
+    /// is about the whole value.
+    pub field: Option<&'static str>,
+}
+
+impl Mismatch {
+    /// A mismatch of a whole value. [`wire_struct!`](crate::wire_struct) adds
+    /// the field.
+    pub const fn new(why: &'static str) -> Mismatch {
+        Mismatch { why, field: None }
+    }
+
+    /// The same, in `field`, unless a field further in is already named.
+    pub fn in_field(self, field: &'static str) -> Mismatch {
+        Mismatch { field: self.field.or(Some(field)), ..self }
+    }
+}
 
 pub trait Wire: Sized {
     fn to_value(&self) -> Value;
@@ -24,7 +46,7 @@ pub trait Wire: Sized {
     /// The default refuses the missing key. `Option<T>` overrides this to
     /// return `None`; an explicit `null` still goes through `from_value`.
     fn from_missing() -> Result<Self, Mismatch> {
-        Err(Mismatch("missing field"))
+        Err(Mismatch::new("missing field"))
     }
 }
 
@@ -44,7 +66,7 @@ impl Wire for () {
     fn from_value(value: &Value) -> Result<Self, Mismatch> {
         match value {
             Value::Null => Ok(()),
-            _ => Err(Mismatch("expected null")),
+            _ => Err(Mismatch::new("expected null")),
         }
     }
 }
@@ -56,7 +78,7 @@ impl Wire for bool {
     fn from_value(value: &Value) -> Result<Self, Mismatch> {
         match value {
             Value::Bool(b) => Ok(*b),
-            _ => Err(Mismatch("expected a boolean")),
+            _ => Err(Mismatch::new("expected a boolean")),
         }
     }
 }
@@ -68,13 +90,14 @@ impl Wire for f64 {
     fn from_value(value: &Value) -> Result<Self, Mismatch> {
         match value {
             Value::Number(n) => Ok(*n),
-            _ => Err(Mismatch("expected a number")),
+            _ => Err(Mismatch::new("expected a number")),
         }
     }
 }
 
-/// The largest integer every `f64` up to it is exact for.
-pub const EXACT: f64 = 9_007_199_254_740_992.0;
+/// The largest whole number, 2^53 - 1, that an `f64` holds and that no other
+/// whole number is rounded to: 2^53 + 1 is read as 2^53.
+pub const EXACT: u64 = (1 << 53) - 1;
 
 macro_rules! integer {
     ($($t:ty),*) => {$(
@@ -83,9 +106,12 @@ macro_rules! integer {
                 Value::Number(*self as f64)
             }
             fn from_value(value: &Value) -> Result<Self, Mismatch> {
-                let Value::Number(n) = value else { return Err(Mismatch("expected a number")) };
-                if n.fract() != 0.0 || n.abs() > EXACT || *n < <$t>::MIN as f64 || *n > <$t>::MAX as f64 {
-                    return Err(Mismatch(concat!("not a whole number that fits ", stringify!($t))));
+                let Value::Number(n) = value else { return Err(Mismatch::new("expected a number")) };
+                if n.fract() != 0.0 || *n < <$t>::MIN as f64 || *n > <$t>::MAX as f64 {
+                    return Err(Mismatch::new(concat!("not a whole number that fits ", stringify!($t))));
+                }
+                if n.abs() > EXACT as f64 {
+                    return Err(Mismatch::new("a whole number beyond 2^53 - 1, which a JSON number may round"));
                 }
                 Ok(*n as $t)
             }
@@ -101,7 +127,7 @@ impl Wire for String {
     fn from_value(value: &Value) -> Result<Self, Mismatch> {
         match value {
             Value::String(s) => Ok(s.clone()),
-            _ => Err(Mismatch("expected a string")),
+            _ => Err(Mismatch::new("expected a string")),
         }
     }
 }
@@ -131,7 +157,7 @@ impl<T: Wire> Wire for Vec<T> {
     fn from_value(value: &Value) -> Result<Self, Mismatch> {
         match value {
             Value::Array(items) => items.iter().map(T::from_value).collect(),
-            _ => Err(Mismatch("expected an array")),
+            _ => Err(Mismatch::new("expected an array")),
         }
     }
 }
@@ -145,7 +171,7 @@ macro_rules! tuple {
             fn from_value(value: &Value) -> Result<Self, Mismatch> {
                 match value {
                     Value::Array(items) if items.len() == $n => Ok(($($t::from_value(&items[$i])?,)*)),
-                    _ => Err(Mismatch(concat!("expected an array of ", $n))),
+                    _ => Err(Mismatch::new(concat!("expected an array of ", $n))),
                 }
             }
         }
@@ -155,10 +181,30 @@ tuple!(2; A 0, B 1);
 tuple!(3; A 0, B 1, C 2);
 tuple!(4; A 0, B 1, C 2, D 3);
 
+/// The JSON name of an identifier as `stringify!` writes it: a raw
+/// identifier such as `r#type` is named `type`.
+#[doc(hidden)]
+pub fn identifier_name(identifier: &str) -> &str {
+    identifier.strip_prefix("r#").unwrap_or(identifier)
+}
+
+/// A struct's field names as `stringify!` writes them. `wire_struct!` puts
+/// them in a `const` item, which hides a `FIELDS` of the caller's own; a
+/// `let` would clash with it.
+#[doc(hidden)]
+pub struct Fields(pub &'static [&'static str]);
+
+impl Fields {
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.iter().any(|field| key == identifier_name(field))
+    }
+}
+
 /// Implements [`Wire`] for a struct with named fields, as an object with
-/// one key per field. Reading refuses a key the struct does not have; a
-/// missing key is refused unless the field is an `Option`. An explicit
-/// `null` is still read by the field's `from_value` implementation.
+/// one key per field, without `r#` for a raw identifier. Reading refuses
+/// a key the struct does not have; a missing key is refused unless the
+/// field is an `Option`. An explicit `null` is still read by the field's
+/// `from_value` implementation. A [`Mismatch`] in a field names that field.
 ///
 /// ```ignore
 /// struct Point { x: f64, y: f64 }
@@ -169,27 +215,27 @@ macro_rules! wire_struct {
     ($ty:ident { $($field:ident),* $(,)? }) => {
         impl $crate::Wire for $ty {
             fn to_value(&self) -> $crate::Value {
-                $crate::Value::Object(vec![$((stringify!($field).to_string(), $crate::Wire::to_value(&self.$field))),*])
+                $crate::Value::Object(vec![$(($crate::wire::identifier_name(stringify!($field)).to_string(), $crate::Wire::to_value(&self.$field))),*])
             }
             fn from_value(value: &$crate::Value) -> Result<Self, $crate::Mismatch> {
-                const FIELDS: &[&str] = &[$(stringify!($field)),*];
+                const FIELDS: $crate::wire::Fields = $crate::wire::Fields(&[$(stringify!($field)),*]);
                 let $crate::Value::Object(entries) = value else {
-                    return Err($crate::Mismatch(concat!("expected an object for ", stringify!($ty))));
+                    return Err($crate::Mismatch::new(concat!("expected an object for ", stringify!($ty))));
                 };
                 if entries.iter().any(|(key, _)| !FIELDS.contains(&key.as_str())) {
-                    return Err($crate::Mismatch(concat!("a key that ", stringify!($ty), " does not have")));
+                    return Err($crate::Mismatch::new(concat!("a key that ", stringify!($ty), " does not have")));
                 }
-                Ok($ty { $($field: match value.get(stringify!($field)) {
-                    Some(present) => $crate::Wire::from_value(present)?,
-                    None => $crate::Wire::from_missing()?,
-                },)* })
+                Ok($ty { $($field: match value.get($crate::wire::identifier_name(stringify!($field))) {
+                    Some(present) => $crate::Wire::from_value(present),
+                    None => $crate::Wire::from_missing(),
+                }.map_err(|m: $crate::Mismatch| m.in_field($crate::wire::identifier_name(stringify!($field))))?,)* })
             }
         }
     };
 }
 
 /// Implements [`Wire`] for an enum whose variants carry nothing, as the
-/// variant's name.
+/// variant's name, without `r#` for a raw identifier.
 ///
 /// ```ignore
 /// enum Overflow { TooLarge, NotANumber }
@@ -200,13 +246,13 @@ macro_rules! wire_enum {
     ($ty:ident { $($variant:ident),* $(,)? }) => {
         impl $crate::Wire for $ty {
             fn to_value(&self) -> $crate::Value {
-                let name = match self { $($ty::$variant => stringify!($variant)),* };
+                let name = match self { $($ty::$variant => $crate::wire::identifier_name(stringify!($variant))),* };
                 $crate::Value::String(name.to_string())
             }
             fn from_value(value: &$crate::Value) -> Result<Self, $crate::Mismatch> {
                 match value.as_str() {
-                    $(Some(stringify!($variant)) => Ok($ty::$variant),)*
-                    _ => Err($crate::Mismatch(concat!("not a variant of ", stringify!($ty)))),
+                    $(Some(name) if name == $crate::wire::identifier_name(stringify!($variant)) => Ok($ty::$variant),)*
+                    _ => Err($crate::Mismatch::new(concat!("not a variant of ", stringify!($ty)))),
                 }
             }
         }

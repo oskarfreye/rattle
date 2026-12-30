@@ -44,3 +44,18 @@ A test asserts these as upper bounds, so the documentation cannot drift from the
 ## Tests
 
 `stack/test.sh compress`. They check the CRC check values, that every input of many shapes (empty, noise, runs, text, a repeat at the edge of the window) comes back through `inflate` and `gunzip`, streams written by zlib (fixed, dynamic and stored) against fixed bytes, the output limit over several members together, that truncated, trailing, reserved and wrong-checksum streams are refused, that the dynamic code tables read back from the written bytes are complete and within the length limits, that long runs of code lengths use the repeat symbols, and that the dynamic codes are picked when they are the shortest and never make the output larger than the fixed-only encoder did; Adler-32 against its check value and a long run of 0xFF, and zlib streams from Python's zlib.
+
+## Fuzzing
+
+```sh
+sh fuzz/run.sh read 1200   # or write; from this folder
+```
+
+Two libFuzzer targets, built with rustc and linked with the libFuzzer of clang (no crate).
+
+| Target | Reads | Checks, besides the absence of a panic |
+|---|---|---|
+| `read` | any bytes as a DEFLATE stream, a gzip file and a zlib stream | no output is over the limit and the limit is exact; what is read, written and read again is the same |
+| `write` | any bytes as a body | each writer's output reads back as the body; gzip and zlib are its DEFLATE stream plus their framing; each checksum taken in two parts is the one of the whole |
+
+**First run:** AlxcBTW, on Linux at `8e5bb81b4` with clang 21, ten minutes each on one core: `read` 12,873,570 inputs, `write` 1,840,360 inputs, nothing found.

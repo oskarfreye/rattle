@@ -1,0 +1,141 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes what was found.
+
+use crate::graph::Graph;
+use crate::walk::Gap;
+use std::fmt::Write;
+
+/// How many functions a line names.
+const NAMED: usize = 6;
+
+macro_rules! line {
+    ($text:ident, $($part:tt)*) => {{
+        // A `String` takes any text.
+        let _ = writeln!($text, $($part)*);
+    }};
+}
+
+/// A line for each instruction: where its function starts, its address and length, and how far `rsp`
+/// is below its place at the start, at least and at most.
+pub fn code(graph: &Graph) -> String {
+    let mut text = String::new();
+    for node in &graph.nodes {
+        let (Some((start, _)), Some(walk)) = (&node.place, &node.walk) else {
+            continue;
+        };
+        for (address, (length, range)) in &walk.code {
+            match range {
+                Some((low, high)) => {
+                    line!(text, "{start:x} {address:x} {length} {low} {high}");
+                }
+                None => line!(text, "{start:x} {address:x} {length} ? ?"),
+            }
+        }
+    }
+    text
+}
+
+/// The report, and whether it has a bound for every stack.
+pub fn report(graph: &Graph) -> (bool, String) {
+    let mut text = String::new();
+    let name = |it: usize| match &graph.nodes[it].place {
+        Some((_, function)) => function.name,
+        None => "(through a pointer)",
+    };
+    let gaps = graph.gaps();
+    let is_bounded = gaps.is_empty()
+        && graph.cycles.is_empty()
+        && graph.lost.is_empty()
+        && graph.entry.is_some();
+    let word = if is_bounded {
+        "at most"
+    } else {
+        "NO BOUND, at least"
+    };
+
+    // Each stack: its first line, how much it takes, and the chain's start with what is above that.
+    let mut stacks: Vec<(String, i64, Option<usize>)> = graph
+        .entry
+        .iter()
+        .map(|it| (String::from(name(*it)), graph.nodes[*it].total, Some(*it)))
+        .collect();
+    for other in &graph.others {
+        let (mut total, mut next) = (other.depth, None);
+        for call in &other.calls {
+            let sum = call.depth + graph.nodes[call.to].total;
+            if sum > total {
+                (total, next) = (sum, Some(call.to));
+            }
+        }
+        // The code that gives up on a table takes nothing more.
+        if total > 0 {
+            let title = format!("{}, on a stack that it was given", name(other.function));
+            stacks.push((title, total, next));
+        }
+    }
+    stacks.sort_by_key(|it| -it.1);
+    for (title, total, first) in stacks {
+        line!(text, "{title}: {word} {total} bytes");
+        let Some(mut at) = first else {
+            continue;
+        };
+        while let Some(next) = graph.nodes[at].next {
+            let depth = graph.nodes[at].total - graph.nodes[next].total;
+            line!(text, "  {depth:>8}  {}", name(at));
+            at = next;
+        }
+        line!(text, "  {:>8}  {}", graph.nodes[at].total, name(at));
+    }
+
+    for cycle in &graph.cycles {
+        let names: Vec<&str> = cycle.iter().map(|it| name(*it)).collect();
+        line!(text, "no bound: recursion of {} functions: {}", names.len(), shortened(&names));
+    }
+    for (gap, functions) in &gaps {
+        let what = match gap {
+            Gap::UnknownInstruction => "an instruction that this can't read",
+            Gap::SizeAtRunTime => "a frame whose size only a run knows",
+            Gap::GrowsInLoop => "a loop that takes more stack each time",
+            Gap::UnknownPointer => "a stack pointer that this can't follow",
+            Gap::MovedAtReturn => "a return with `rsp` moved",
+            Gap::UnknownJump => "a jump that this can't follow",
+        };
+        let names: Vec<&str> = functions.iter().map(|it| it.0).collect();
+        line!(
+            text,
+            "no bound: {what}, in {} functions: {} (such as at {:#x})",
+            names.len(),
+            shortened(&names),
+            functions[0].1,
+        );
+    }
+    if graph.entry.is_none() {
+        line!(text, "no bound: the program starts at code with no symbol");
+    }
+    if !graph.lost.is_empty() {
+        let names: Vec<&str> = graph.lost.iter().map(|it| name(*it)).collect();
+        line!(text, "no bound: a call to code with no symbol, from {}", shortened(&names));
+    }
+
+    let given: Vec<&str> = (0..graph.nodes.len())
+        .filter(|it| graph.nodes[*it]
+            .walk
+            .as_ref()
+            .is_some_and(|walk| walk.other_depth.is_some()))
+        .map(name)
+        .collect();
+    if !given.is_empty() {
+        line!(text, "note: {} functions go on with a stack pointer that they were given: {}", given.len(), shortened(&given));
+    }
+    (is_bounded, text)
+}
+
+fn shortened(names: &[&str]) -> String {
+    let mut text = names[..names.len().min(NAMED)].join(", ");
+    if names.len() > NAMED {
+        text.push_str(", ..");
+    }
+    text
+}

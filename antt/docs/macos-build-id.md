@@ -45,7 +45,7 @@ A program can also have AnTT in a dynamic library that it loads. The executable'
 
 ## How it was checked
 
-On Apple silicon, the id `antt report lib` prints equals `dwarfdump --uuid target/release/antt`, and a second `antt check lib` loads all 85 modules from the cache.
+On Apple silicon, the id `antt report lib` prints equals `dwarfdump --uuid target/release/antt`, and a second `antt check lib` loads every module from the cache.
 
 [`library_build_id.py`](../tools/library-build-id/library_build_id.py) loads AnTT from a dynamic library, and tests that a change of only the library, or only the program, changes the id. The two halves are the UUIDs that `dwarfdump --uuid` prints for the two files.
 

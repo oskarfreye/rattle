@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::engine::{self, Table, Tables};
+use crate::engine::{self, within_depth, Table, Tables};
 use crate::parse::{ColumnDef, Expr, Join, Op, Pick};
 use crate::value::Value;
 
@@ -29,6 +29,12 @@ pub const MAX_JOIN_COLUMNS: usize = 10_000;
 pub const MAX_JOIN_ROWS: usize = 1_000_000;
 /// The most work the joins of one SELECT may do, in values read.
 pub const MAX_JOIN_WORK: usize = 30_000_000;
+/// The most bytes of text the rows of one JOIN may hold: each row copies its texts.
+pub const MAX_JOIN_TEXT: usize = 256 << 20;
+
+fn text_bytes(row: &[Value]) -> usize {
+    row.iter().map(|value| if let Value::Text(text) = value { text.len() } else { 0 }).sum()
+}
 
 /// One table in scope: what qualifies its columns, and their names.
 struct Source<'a> {
@@ -128,6 +134,7 @@ fn key(on: &Expr, columns: &[ColumnDef], offset: usize) -> Option<(usize, usize)
 /// A SELECT on one table, with or without an alias: the qualified names are
 /// checked and made plain.
 pub fn plain(name: &str, alias: Option<&str>, table: &Table, exprs: &mut Exprs) -> Result<(), String> {
+    exprs.each().try_for_each(|expr| within_depth(expr))?;
     let sources = [Source { qualifier: alias.unwrap_or(name), table }];
     exprs.each().try_for_each(|expr| resolve(expr, &sources, false))
 }
@@ -145,6 +152,9 @@ pub fn joined(
     if joins.len() > MAX_JOINS {
         return Err(format!("a SELECT joins {MAX_JOINS} tables at most"));
     }
+    // A caller may have built these: before anything walks them by recursion.
+    joins.iter().try_for_each(|join| within_depth(&join.on))?;
+    exprs.each().try_for_each(|expr| within_depth(expr))?;
     let find = |name: &str| tables.get(name).ok_or_else(|| format!("no table {name}"));
     let mut sources: Vec<Source> = Vec::new();
     let mut out = Table { columns: Vec::new(), rows: Vec::new() };
@@ -191,12 +201,18 @@ pub fn joined(
         }
         let every: Vec<&Vec<Value>> = if key.is_none() { table.rows.iter().collect() } else { Vec::new() };
         let mut rows = Vec::new();
+        let mut kept = 0usize;
         for left in &out.rows {
             let matching: &[&Vec<Value>] = match key {
                 Some((old, _)) => by_value.get(&left[old]).map_or(&[], Vec::as_slice),
                 None => &every,
             };
             for right in matching {
+                // Before the copy is made.
+                let bytes = text_bytes(left).saturating_add(text_bytes(right));
+                if bytes > MAX_JOIN_TEXT - kept {
+                    return Err(format!("a join copies {MAX_JOIN_TEXT} bytes of text at most"));
+                }
                 let mut row = Vec::with_capacity(out.columns.len());
                 row.extend_from_slice(left);
                 row.extend_from_slice(right);
@@ -204,6 +220,7 @@ pub fn joined(
                     if rows.len() == MAX_JOIN_ROWS {
                         return Err(format!("a join builds {MAX_JOIN_ROWS} rows at most"));
                     }
+                    kept += bytes;
                     rows.push(row);
                 }
             }

@@ -1,0 +1,12 @@
+# Our model's half of the cross-check; a package of its own so that arm64-model/lakefile.toml
+# stays as it is.
+name = "a64-diff"
+defaultTargets = ["a64-diff"]
+
+[[require]]
+name = "a64-model"
+path = "../.."
+
+[[lean_exe]]
+name = "a64-diff"
+root = "DiffOracle"

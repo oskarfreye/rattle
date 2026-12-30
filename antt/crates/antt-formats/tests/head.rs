@@ -194,3 +194,46 @@ fn the_header_of_the_report_is_refused() {
         "two content lines"
     );
 }
+
+/// A header whose `refused` line is `refused` and whose table is `rows`.
+fn with_rows(refused: &str, rows: &str) -> Stated {
+    let text = header()
+        .replace("--@ refused [\"x\"]\n", &format!("--@ refused {refused}\n"))
+        .replace("{\"globals\":[]}", &format!("{{\"globals\":[{rows}]}}"));
+    Stated::parse(text.as_bytes()).expect("a header")
+}
+
+/// A row that stands for nothing is of a name that the header states, of a constructor or field of one, or lifted out of one.
+#[test]
+fn a_row_that_stands_for_nothing_is_stated() {
+    let row = |name: &str, kind: &str| {
+        format!("{{\"name\":\"{name}\",\"kind\":{kind},\"kernel\":{{\"unadmitted\":1}}}}")
+    };
+    let asked = |name: &str, kind: &str| {
+        let rows = [row("a.b", "\"def\""), row(name, kind)].join(",");
+        with_rows("[\"a.b\"]", &rows).states_what_its_rows_lack()
+    };
+    assert_eq!(asked("c", "{\"con\":0}"), Ok(()));
+    assert_eq!(asked("c", "{\"field\":0}"), Ok(()));
+    assert_eq!(asked("a.b.helper", "\"lifted\""), Ok(()));
+    assert_eq!(asked("a.b", "\"lifted\""), Ok(()));
+    for (name, kind) in [
+        ("a.b.helper", "\"def\""),
+        ("a.bc", "\"lifted\""),
+        ("a", "\"lifted\""),
+    ] {
+        assert!(asked(name, kind).is_err(), "{name} {kind}");
+    }
+}
+
+/// Many rows against many stated names are answered without trying each against each (which would take minutes here).
+#[test]
+fn many_unadmitted_rows_against_many_names_are_quick() {
+    let n = 100_000;
+    let names = Vec::from_iter((0..n).map(|k| format!("\"m.d{k}\"")));
+    let rows = Vec::from_iter((0..n).map(|k| {
+        format!("{{\"name\":\"m.d{k}.x\",\"kind\":\"lifted\",\"kernel\":{{\"unadmitted\":1}}}}")
+    }));
+    let stated = with_rows(&format!("[{}]", names.join(",")), &rows.join(","));
+    assert_eq!(stated.states_what_its_rows_lack(), Ok(()));
+}

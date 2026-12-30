@@ -3,8 +3,8 @@
 
 //! Running a statement on the tables in memory. Pure.
 //!
-//! A statement is all or nothing: it works on a copy of the one table it
-//! changes and puts the copy in only when every row succeeded, so a
+//! A statement is all or nothing: it makes its new rows and checks them
+//! first, and changes the table only when every row succeeded, so a
 //! failed INSERT of many rows, or an UPDATE that breaks a key half way,
 //! leaves the table as it was.
 //!
@@ -21,11 +21,13 @@
 //! `JOIN ... ON` builds one table from several before any of that (see
 //! `join`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::aggregate;
 use crate::join::{self, Exprs};
-use crate::parse::{ColumnDef, Expr, Op, Pick, Statement};
+use crate::parse::{self, ColumnDef, Expr, Op, Pick, Statement, MAX_DEPTH};
 use crate::value::Value;
 
 /// The most rows one table may hold.
@@ -47,25 +49,53 @@ impl Table {
     /// NOT NULL, and a primary key that no two rows share.
     pub fn check(&self) -> Result<(), String> {
         check_columns(&self.columns)?;
-        let mut keys: Vec<BTreeSet<&Value>> = vec![BTreeSet::new(); self.columns.len()];
-        for row in &self.rows {
-            if row.len() != self.columns.len() {
-                return Err("a row has the wrong number of values".into());
+        check_rows(&self.columns, self.rows.iter(), vec![BTreeSet::new(); self.columns.len()])
+    }
+
+    /// What `check` says of this table with `added` at its end, when its own rows are known to pass.
+    fn check_added(&self, added: &[Vec<Value>]) -> Result<(), String> {
+        let mut keys = vec![BTreeSet::new(); self.columns.len()];
+        for (i, _) in self.columns.iter().enumerate().filter(|(_, column)| column.primary_key) {
+            // The keys that `added` gives this column, each once and in order, so that a row of the table is looked
+            // for among them by bisection. One key alone needs no list to search: it is compared with each row.
+            let mut wanted: Vec<&Value> = added.iter().map(|row| &row[i]).collect();
+            wanted.sort_unstable();
+            wanted.dedup();
+            if wanted.is_empty() {
+                continue;
             }
-            for (i, (value, column)) in row.iter().zip(&self.columns).enumerate() {
-                if !value.fits(column.ty) {
-                    return Err(format!("column {}: {} does not fit {:?}", column.name, shown(value), column.ty));
+            if wanted.len() == 1 {
+                let key = wanted[0];
+                if self.rows.iter().any(|row| row[i] == *key) {
+                    keys[i].insert(key);
                 }
-                if column.not_null && *value == Value::Null {
-                    return Err(format!("column {} may not be NULL", column.name));
-                }
-                if column.primary_key && !keys[i].insert(value) {
-                    return Err(format!("column {}: {} is there already", column.name, shown(value)));
-                }
+            } else {
+                keys[i] = self.rows.iter().map(|row| &row[i]).filter(|value| wanted.binary_search(value).is_ok()).collect();
             }
         }
-        Ok(())
+        check_rows(&self.columns, added.iter(), keys)
     }
+}
+
+/// Whether each of `rows` fits `columns`, where `keys` has the primary keys that are taken, by column.
+fn check_rows<'a>(columns: &[ColumnDef], rows: impl Iterator<Item = &'a Vec<Value>>, mut keys: Vec<BTreeSet<&'a Value>>) -> Result<(), String> {
+    for row in rows {
+        if row.len() != columns.len() {
+            return Err("a row has the wrong number of values".into());
+        }
+        for (i, (value, column)) in row.iter().zip(columns).enumerate() {
+            if !value.fits(column.ty) {
+                return Err(format!("column {}: {} does not fit {:?}", column.name, shown(value), column.ty));
+            }
+            if column.not_null && *value == Value::Null {
+                return Err(format!("column {} may not be NULL", column.name));
+            }
+            if column.primary_key && !keys[i].insert(value) {
+                return Err(format!("column {}: {} is there already", column.name, shown(value)));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether `columns` can be a table's: no name twice, and one primary key at most, which is never NULL.
@@ -93,8 +123,8 @@ fn shown(value: &Value) -> String {
     }
 }
 
-/// The tables by name.
-pub type Tables = BTreeMap<String, Table>;
+/// The tables by name. A copy of them shares each table until one of the two changes it.
+pub type Tables = BTreeMap<String, Arc<Table>>;
 
 /// What a statement gives back.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -117,21 +147,21 @@ enum Scope<'a> {
 
 /// The value of `expr` in `scope`; `Scope::None` where no row is in scope
 /// (VALUES, LIMIT, OFFSET), where naming a column is an error.
-fn eval(expr: &Expr, table: &Table, scope: Scope, params: &[Value]) -> Result<Value, String> {
-    Ok(match expr {
-        Expr::Value(v) => v.clone(),
-        Expr::Param(i) => params.get(*i).cloned().ok_or("a parameter is missing")?,
+fn eval<'a>(expr: &'a Expr, table: &Table, scope: Scope<'a>, params: &'a [Value]) -> Result<Cow<'a, Value>, String> {
+    Ok(Cow::Owned(match expr {
+        Expr::Value(v) => return Ok(Cow::Borrowed(v)),
+        Expr::Param(i) => return Ok(Cow::Borrowed(params.get(*i).ok_or("a parameter is missing")?)),
         Expr::Column(name) => match scope {
-            Scope::Row(row) => row[table.column(name)?].clone(),
+            Scope::Row(row) => return Ok(Cow::Borrowed(&row[table.column(name)?])),
             Scope::Group(rows) => match rows.first() {
-                Some(row) => row[table.column(name)?].clone(),
+                Some(row) => return Ok(Cow::Borrowed(&row[table.column(name)?])),
                 None => return Err(format!("{name}: no column can be named in an empty group")),
             },
             Scope::None => return Err(format!("{name}: no column can be named here")),
         },
         Expr::Agg(agg, inner) => match scope {
             Scope::Group(rows) => {
-                aggregate::fold(*agg, rows.iter().copied().map(|row| eval(inner, table, Scope::Row(row), params)))?
+                aggregate::fold(*agg, rows.iter().copied().map(|row| eval(inner, table, Scope::Row(row), params).map(Cow::into_owned)))?
             }
             _ => return Err("an aggregate needs a group".into()),
         },
@@ -141,7 +171,7 @@ fn eval(expr: &Expr, table: &Table, scope: Scope, params: &[Value]) -> Result<Va
                 Some(inner) => {
                     let mut n: i64 = 0;
                     for row in rows {
-                        if eval(inner, table, Scope::Row(row), params)? != Value::Null {
+                        if *eval(inner, table, Scope::Row(row), params)? != Value::Null {
                             n += 1;
                         }
                     }
@@ -151,19 +181,19 @@ fn eval(expr: &Expr, table: &Table, scope: Scope, params: &[Value]) -> Result<Va
             _ => return Err("an aggregate needs a group".into()),
         },
         Expr::Not(inner) => Value::of_truth(eval(inner, table, scope, params)?.truth()?.map(|b| !b)),
-        Expr::Neg(inner) => match eval(inner, table, scope, params)? {
+        Expr::Neg(inner) => match &*eval(inner, table, scope, params)? {
             Value::Null => Value::Null,
             Value::Int(n) => Value::Int(n.checked_neg().ok_or("an integer overflowed")?),
             Value::Text(_) => return Err("can't negate text".into()),
         },
-        Expr::IsNull(inner, negated) => Value::of_truth(Some((eval(inner, table, scope, params)? == Value::Null) != *negated)),
+        Expr::IsNull(inner, negated) => Value::of_truth(Some((*eval(inner, table, scope, params)? == Value::Null) != *negated)),
         // The right side is read only when the left one has not decided the
         // answer, so `x <> 0 AND 10 / x > 1` does not divide by zero on the
         // row where `x` is 0.
         Expr::Binary(Op::And, a, b) => {
             let a = eval(a, table, scope, params)?.truth()?;
             if a == Some(false) {
-                return Ok(Value::of_truth(Some(false)));
+                return Ok(Cow::Owned(Value::of_truth(Some(false))));
             }
             let b = eval(b, table, scope, params)?.truth()?;
             Value::of_truth(match (a, b) {
@@ -175,7 +205,7 @@ fn eval(expr: &Expr, table: &Table, scope: Scope, params: &[Value]) -> Result<Va
         Expr::Binary(Op::Or, a, b) => {
             let a = eval(a, table, scope, params)?.truth()?;
             if a == Some(true) {
-                return Ok(Value::of_truth(Some(true)));
+                return Ok(Cow::Owned(Value::of_truth(Some(true))));
             }
             let b = eval(b, table, scope, params)?.truth()?;
             Value::of_truth(match (a, b) {
@@ -184,19 +214,19 @@ fn eval(expr: &Expr, table: &Table, scope: Scope, params: &[Value]) -> Result<Va
                 _ => None,
             })
         }
-        Expr::Binary(op, a, b) => binary(*op, eval(a, table, scope, params)?, eval(b, table, scope, params)?)?,
-    })
+        Expr::Binary(op, a, b) => binary(*op, &*eval(a, table, scope, params)?, &*eval(b, table, scope, params)?)?,
+    }))
 }
 
-fn binary(op: Op, a: Value, b: Value) -> Result<Value, String> {
-    if a == Value::Null || b == Value::Null {
+fn binary(op: Op, a: &Value, b: &Value) -> Result<Value, String> {
+    if *a == Value::Null || *b == Value::Null {
         return Ok(Value::Null);
     }
     let overflow = || "an integer overflowed".to_string();
-    Ok(match (op, &a, &b) {
+    Ok(match (op, a, b) {
         (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge, Value::Int(_), Value::Int(_))
         | (Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge, Value::Text(_), Value::Text(_)) => {
-            let order = a.sort_cmp(&b);
+            let order = a.sort_cmp(b);
             Value::of_truth(Some(match op {
                 Op::Eq => order.is_eq(),
                 Op::Ne => order.is_ne(),
@@ -212,14 +242,49 @@ fn binary(op: Op, a: Value, b: Value) -> Result<Value, String> {
         (Op::Div, Value::Int(_), Value::Int(0)) => return Err("division by zero".into()),
         (Op::Div, Value::Int(x), Value::Int(y)) => Value::Int(x.checked_div(*y).ok_or_else(overflow)?),
         (Op::Concat, Value::Text(x), Value::Text(y)) => Value::Text(format!("{x}{y}")),
-        _ => return Err(format!("{op:?} can't take {} and {}", shown(&a), shown(&b))),
+        _ => return Err(format!("{op:?} can't take {} and {}", shown(a), shown(b))),
     })
 }
 
-fn keeps(filter: &Option<Expr>, table: &Table, scope: Scope, params: &[Value]) -> Result<bool, String> {
-    match filter {
-        None => Ok(true),
-        Some(expr) => Ok(eval(expr, table, scope, params)?.truth()? == Some(true)),
+/// A WHERE, made ready to be asked of every row of one table.
+enum Filter<'a> {
+    /// There is none: every row stays.
+    All,
+    /// `column = value`, with a value of the column's own type: the column's position is found once, and a row
+    /// costs one comparison. NULL is never equal to `value`, so such a row goes, as it does when the answer is
+    /// unknown. Nothing here can be an error.
+    Equal(usize, &'a Value),
+    Other(&'a Expr),
+}
+
+impl<'a> Filter<'a> {
+    fn new(filter: &'a Option<Expr>, table: &Table, params: &'a [Value]) -> Filter<'a> {
+        let Some(expr) = filter else { return Filter::All };
+        Filter::equal(expr, table, params).unwrap_or(Filter::Other(expr))
+    }
+
+    /// `Equal`, where `expr` is that. Anything else, with every error it may be, is left to `eval`.
+    fn equal(expr: &'a Expr, table: &Table, params: &'a [Value]) -> Option<Filter<'a>> {
+        let Expr::Binary(Op::Eq, a, b) = expr else { return None };
+        let (name, value) = match (&**a, &**b) {
+            (Expr::Column(name), value) | (value, Expr::Column(name)) => (name, value),
+            _ => return None,
+        };
+        let value = match value {
+            Expr::Value(value) => value,
+            Expr::Param(at) => params.get(*at)?,
+            _ => return None,
+        };
+        let at = table.column(name).ok()?;
+        (*value != Value::Null && value.fits(table.columns[at].ty)).then_some(Filter::Equal(at, value))
+    }
+
+    fn keeps(&self, table: &Table, row: &[Value], params: &[Value]) -> Result<bool, String> {
+        match self {
+            Filter::All => Ok(true),
+            Filter::Equal(at, value) => Ok(row[*at] == **value),
+            Filter::Other(expr) => holds(expr, table, row, params),
+        }
     }
 }
 
@@ -230,14 +295,14 @@ pub(crate) fn holds(expr: &Expr, table: &Table, row: &[Value], params: &[Value])
 
 fn count(expr: &Option<Expr>, table: &Table, params: &[Value], what: &str) -> Result<Option<usize>, String> {
     let Some(expr) = expr else { return Ok(None) };
-    match eval(expr, table, Scope::None, params)? {
-        Value::Int(n) if n >= 0 => Ok(Some(usize::try_from(n).unwrap_or(usize::MAX))),
-        other => Err(format!("{what} must be a whole number from 0, not {}", shown(&other))),
+    match &*eval(expr, table, Scope::None, params)? {
+        Value::Int(n) if *n >= 0 => Ok(Some(usize::try_from(*n).unwrap_or(usize::MAX))),
+        other => Err(format!("{what} must be a whole number from 0, not {}", shown(other))),
     }
 }
 
 /// Sorts `keyed` by the ORDER BY expressions, each ascending or descending.
-fn sort_by_order<T>(keyed: &mut [(Vec<Value>, T)], order: &[(Expr, bool)]) {
+fn sort_by_order<T>(keyed: &mut [(Vec<Cow<Value>>, T)], order: &[(Expr, bool)]) {
     keyed.sort_by(|(a, _), (b, _)| {
         for ((x, y), (_, descending)) in a.iter().zip(b).zip(order) {
             let o = x.sort_cmp(y);
@@ -259,10 +324,11 @@ fn window(offset: &Option<Expr>, limit: &Option<Expr>, table: &Table, params: &[
 /// The column names a SELECT returns, in pick order.
 fn column_names(table: &Table, picks: &[Pick]) -> Vec<String> {
     let mut columns = Vec::new();
-    for pick in picks {
+    for (at, pick) in picks.iter().enumerate() {
         match pick {
             // A joined column is `q.col` inside; its name outside is `col`.
             Pick::All => columns.extend(table.columns.iter().map(|c| c.name.rsplit('.').next().unwrap_or(&c.name).to_string())),
+            Pick::Expr(_, label) if label.is_empty() => columns.push(format!("column{}", at + 1)),
             Pick::Expr(_, label) => columns.push(label.clone()),
             Pick::Count => columns.push("count".into()),
         }
@@ -270,87 +336,171 @@ fn column_names(table: &Table, picks: &[Pick]) -> Vec<String> {
     columns
 }
 
+/// Refuses a statement with an expression deeper than the parser would build, before anything here walks one by
+/// recursion: a caller may have built the statement itself. This walks them with a stack of its own.
+fn check_depth(statement: &Statement) -> Result<(), String> {
+    let mut exprs: Vec<&Expr> = Vec::new();
+    match statement {
+        Statement::Insert { rows, .. } => exprs.extend(rows.iter().flatten()),
+        Statement::Select { joins, picks, filter, group, having, order, limit, offset, .. } => {
+            exprs.extend(joins.iter().map(|join| &join.on));
+            exprs.extend(picks.iter().filter_map(|pick| match pick {
+                Pick::Expr(expr, _) => Some(expr),
+                Pick::All | Pick::Count => None,
+            }));
+            exprs.extend(group);
+            exprs.extend(order.iter().map(|(expr, _)| expr));
+            exprs.extend([filter, having, limit, offset].into_iter().flatten());
+        }
+        Statement::Update { set, filter, .. } => {
+            exprs.extend(set.iter().map(|(_, expr)| expr));
+            exprs.extend(filter);
+        }
+        Statement::Delete { filter, .. } => exprs.extend(filter),
+        Statement::CreateTable { .. } | Statement::DropTable { .. } | Statement::Begin | Statement::Commit | Statement::Rollback => {}
+    }
+    exprs.into_iter().try_for_each(within_depth)
+}
+
+/// Refuses an expression deeper than the parser would build. For every public function that walks one by recursion.
+pub(crate) fn within_depth(expr: &Expr) -> Result<(), String> {
+    if parse::expr_depth(expr) > MAX_DEPTH {
+        return Err(format!("an expression nests deeper than {MAX_DEPTH}"));
+    }
+    Ok(())
+}
+
 /// Runs one statement that is not BEGIN, COMMIT or ROLLBACK (those belong
 /// to the caller, who owns the copies).
 pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Result<Output, String> {
-    match statement {
+    run_changed(tables, statement, params).map(|(output, _)| output)
+}
+
+/// Runs one statement that is not BEGIN, COMMIT or ROLLBACK, and says whether it left the tables as they were. A
+/// caller that holds another copy of them needs that answer, and gets it here for nothing: comparing the two would
+/// read every table whole to find them alike.
+pub(crate) fn run_changed(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Result<(Output, bool), String> {
+    check_depth(statement)?;
+    Ok(match statement {
         Statement::CreateTable { name, columns, if_not_exists } => {
             if tables.contains_key(name) {
-                return if *if_not_exists { Ok(Output::default()) } else { Err(format!("table {name} is there already")) };
+                return if *if_not_exists { Ok((Output::default(), false)) } else { Err(format!("table {name} is there already")) };
             }
             check_columns(columns)?;
-            tables.insert(name.clone(), Table { columns: columns.clone(), rows: Vec::new() });
-            Ok(Output::default())
+            tables.insert(name.clone(), Arc::new(Table { columns: columns.clone(), rows: Vec::new() }));
+            (Output::default(), true)
         }
         Statement::DropTable { name, if_exists } => {
-            if tables.remove(name).is_none() && !if_exists {
+            let there = tables.remove(name);
+            if there.is_none() && !if_exists {
                 return Err(format!("no table {name}"));
             }
-            Ok(Output::default())
+            (Output::default(), there.is_some())
         }
         Statement::Insert { table: name, columns, rows } => {
-            let table = tables.get(name).ok_or_else(|| format!("no table {name}"))?;
+            let table = tables.get_mut(name).ok_or_else(|| format!("no table {name}"))?;
             let targets: Vec<usize> = match columns {
                 Some(names) => names.iter().map(|n| table.column(n)).collect::<Result<_, _>>()?,
                 None => (0..table.columns.len()).collect(),
             };
-            if targets.iter().collect::<BTreeSet<_>>().len() != targets.len() {
-                return Err("a column is named twice".into());
+            // A column is named twice when its number is met twice. The numbers are all below the width of the table,
+            // so one flag each finds the repeat in one walk, where looking back over the list takes its square.
+            let mut named = vec![false; table.columns.len()];
+            for &target in &targets {
+                if named[target] {
+                    return Err("a column is named twice".into());
+                }
+                named[target] = true;
             }
             if table.rows.len() + rows.len() > MAX_ROWS {
                 return Err(format!("a table holds {MAX_ROWS} rows at most"));
             }
-            let mut copy = table.clone();
-            let empty = vec![Value::Null; copy.columns.len()];
+            let mut added = Vec::with_capacity(rows.len());
+            let empty = vec![Value::Null; table.columns.len()];
             for exprs in rows {
                 if exprs.len() != targets.len() {
                     return Err(format!("{} values for {} columns", exprs.len(), targets.len()));
                 }
                 let mut row = empty.clone();
                 for (expr, &target) in exprs.iter().zip(&targets) {
-                    row[target] = eval(expr, table, Scope::None, params)?;
+                    row[target] = eval(expr, table, Scope::None, params)?.into_owned();
                 }
-                copy.rows.push(row);
+                added.push(row);
             }
-            copy.check()?;
-            tables.insert(name.clone(), copy);
-            Ok(Output { changed: rows.len(), ..Output::default() })
+            table.check_added(&added)?;
+            // Appending no row leaves the table as it was, and copying it to append nothing would copy every row.
+            let changed = !added.is_empty();
+            if changed {
+                Arc::make_mut(table).rows.append(&mut added);
+            }
+            (Output { changed: rows.len(), ..Output::default() }, changed)
         }
         Statement::Update { table: name, set, filter } => {
-            let table = tables.get(name).ok_or_else(|| format!("no table {name}"))?;
+            let table = tables.get_mut(name).ok_or_else(|| format!("no table {name}"))?;
             let targets: Vec<(usize, &Expr)> = set.iter().map(|(n, e)| Ok((table.column(n)?, e))).collect::<Result<_, String>>()?;
-            let mut copy = table.clone();
-            let mut changed = 0;
-            for (old, new) in table.rows.iter().zip(copy.rows.iter_mut()) {
-                if keeps(filter, table, Scope::Row(&old[..]), params)? {
+            let mut changed = Vec::new();
+            // A row whose values the SET leaves as they were is no change, and the caller need not write the file
+            // for it: of its cells only those that the SET names can differ, so those are the ones compared.
+            let mut differs = false;
+            let filter = Filter::new(filter, table, params);
+            for (at, old) in table.rows.iter().enumerate() {
+                if filter.keeps(table, old, params)? {
+                    let mut new = old.clone();
                     for (target, expr) in &targets {
-                        new[*target] = eval(expr, table, Scope::Row(&old[..]), params)?;
+                        new[*target] = eval(expr, table, Scope::Row(&old[..]), params)?.into_owned();
                     }
-                    changed += 1;
+                    differs |= targets.iter().any(|(target, _)| new[*target] != old[*target]);
+                    changed.push((at, new));
                 }
             }
-            copy.check()?;
-            tables.insert(name.clone(), copy);
-            Ok(Output { changed, ..Output::default() })
+            let keys = vec![BTreeSet::new(); table.columns.len()];
+            if targets.iter().any(|(target, _)| table.columns[*target].primary_key) {
+                // A new key is checked against those of all rows, in the table as it will be.
+                let mut news = changed.iter().peekable();
+                let rows = table.rows.iter().enumerate().map(|(at, old)| news.next_if(|(new_at, _)| *new_at == at).map_or(old, |(_, new)| new));
+                check_rows(&table.columns, rows, keys)?;
+            } else {
+                check_rows(&table.columns, changed.iter().map(|(_, new)| new), keys)?;
+            }
+            let count = changed.len();
+            if count > 0 {
+                let rows = &mut Arc::make_mut(table).rows;
+                for (at, new) in changed {
+                    rows[at] = new;
+                }
+            }
+            (Output { changed: count, ..Output::default() }, differs)
         }
         Statement::Delete { table: name, filter } => {
-            let table = tables.get(name).ok_or_else(|| format!("no table {name}"))?;
-            let mut kept = Vec::new();
+            let table = tables.get_mut(name).ok_or_else(|| format!("no table {name}"))?;
+            let mut goes = Vec::with_capacity(table.rows.len());
+            let filter = Filter::new(filter, table, params);
             for row in &table.rows {
-                if !keeps(filter, table, Scope::Row(&row[..]), params)? {
-                    kept.push(row.clone());
-                }
+                goes.push(filter.keeps(table, row, params)?);
             }
-            let changed = table.rows.len() - kept.len();
-            if let Some(table) = tables.get_mut(name) {
-                table.rows = kept;
+            let changed = goes.iter().filter(|goes| **goes).count();
+            if changed > 0 {
+                let mut goes = goes.into_iter();
+                Arc::make_mut(table).rows.retain(|_| goes.next() != Some(true));
             }
-            Ok(Output { changed, ..Output::default() })
+            (Output { changed, ..Output::default() }, changed > 0)
         }
+        Statement::Select { .. } => (read(tables, statement, params)?, false),
+        Statement::Begin | Statement::Commit | Statement::Rollback => {
+            return Err("BEGIN, COMMIT and ROLLBACK are run by the database".into())
+        }
+    })
+}
+
+/// Runs a SELECT, which changes nothing.
+pub fn read(tables: &Tables, statement: &Statement, params: &[Value]) -> Result<Output, String> {
+    check_depth(statement)?;
+    match statement {
         Statement::Select { table: name, alias, joins, picks, filter, group, having, order, limit, offset } => {
             // The names are rewritten first, so what follows sees one table
             // and plain names whether or not the query joins or qualifies.
             let mut exprs = Exprs { picks: picks.clone(), filter: filter.clone(), group: group.clone(), having: having.clone(), order: order.clone() };
+            let terms = crate::order::take(picks, &mut exprs.order);
             let joined;
             let table = if joins.is_empty() {
                 let table = tables.get(name).ok_or_else(|| format!("no table {name}"))?;
@@ -360,11 +510,13 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
                 joined = join::joined(tables, name, alias.as_deref(), joins, &mut exprs, params)?;
                 &joined
             };
+            crate::order::put(terms, &exprs.picks, &mut exprs.order, table)?;
             let Exprs { picks, filter, group, having, order } = &exprs;
             let mut rows: Vec<&[Value]> = Vec::new();
+            let wanted = Filter::new(filter, table, params);
             for row in &table.rows {
                 let row: &[Value] = row;
-                if keeps(filter, table, Scope::Row(row), params)? {
+                if wanted.keeps(table, row, params)? {
                     rows.push(row);
                 }
             }
@@ -402,7 +554,7 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
                 if !order.is_empty() {
                     let mut keyed = Vec::with_capacity(rows.len());
                     for row in rows {
-                        let key: Vec<Value> = order.iter().map(|(e, _)| eval(e, table, Scope::Row(row), params)).collect::<Result<_, _>>()?;
+                        let key: Vec<Cow<Value>> = order.iter().map(|(e, _)| eval(e, table, Scope::Row(row), params)).collect::<Result<_, _>>()?;
                         keyed.push((key, row));
                     }
                     sort_by_order(&mut keyed, order);
@@ -424,7 +576,7 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
                     for pick in picks {
                         match pick {
                             Pick::All => values.extend(row.iter().cloned()),
-                            Pick::Expr(expr, _) => values.push(eval(expr, table, Scope::Row(row), params)?),
+                            Pick::Expr(expr, _) => values.push(eval(expr, table, Scope::Row(row), params)?.into_owned()),
                             Pick::Count => {}
                         }
                     }
@@ -469,14 +621,14 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
             if group.is_empty() {
                 groups.push(rows);
             } else {
-                let mut by_key: BTreeMap<Vec<Value>, Vec<&[Value]>> = BTreeMap::new();
+                let mut by_key: BTreeMap<Vec<Cow<Value>>, Vec<&[Value]>> = BTreeMap::new();
                 for row in rows {
-                    let key: Vec<Value> = group.iter().map(|e| eval(e, table, Scope::Row(row), params)).collect::<Result<_, _>>()?;
+                    let key: Vec<Cow<Value>> = group.iter().map(|e| eval(e, table, Scope::Row(row), params)).collect::<Result<_, _>>()?;
                     by_key.entry(key).or_default().push(row);
                 }
                 groups = by_key.into_values().collect();
             }
-            let mut keyed: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
+            let mut keyed: Vec<(Vec<Cow<Value>>, Vec<Value>)> = Vec::new();
             for g in groups {
                 if let Some(h) = having {
                     if eval(h, table, Scope::Group(&g[..]), params)?.truth()? != Some(true) {
@@ -488,10 +640,10 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
                     match pick {
                         Pick::All => return Err("SELECT * can't be used with GROUP BY or an aggregate".into()),
                         Pick::Count => values.push(Value::Int(g.len() as i64)),
-                        Pick::Expr(e, _) => values.push(eval(e, table, Scope::Group(&g[..]), params)?),
+                        Pick::Expr(e, _) => values.push(eval(e, table, Scope::Group(&g[..]), params)?.into_owned()),
                     }
                 }
-                let keys: Vec<Value> = order.iter().map(|(e, _)| eval(e, table, Scope::Group(&g[..]), params)).collect::<Result<_, _>>()?;
+                let keys: Vec<Cow<Value>> = order.iter().map(|(e, _)| Ok(Cow::Owned(eval(e, table, Scope::Group(&g[..]), params)?.into_owned()))).collect::<Result<_, String>>()?;
                 keyed.push((keys, values));
             }
             if !order.is_empty() {
@@ -502,7 +654,7 @@ pub fn run(tables: &mut Tables, statement: &Statement, params: &[Value]) -> Resu
             let out: Vec<Vec<Value>> = keyed.into_iter().skip(skip).take(take).map(|(_, row)| row).collect();
             Ok(Output { columns, rows: out, changed: 0 })
         }
-        Statement::Begin | Statement::Commit | Statement::Rollback => Err("BEGIN, COMMIT and ROLLBACK are run by the database".into()),
+        _ => Err("only a SELECT leaves the tables as they are".into()),
     }
 }
 

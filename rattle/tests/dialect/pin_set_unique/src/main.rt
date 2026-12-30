@@ -1,0 +1,23 @@
+// Copyright 2026 The Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// A trait method that takes `&mut self` is at the same step as `Pin::set`, where the inherent one wins.
+use std::pin::Pin;
+
+trait Unique {
+    fn set(&mut self, value: u8);
+}
+
+impl Unique for Pin<Box<u8>> {
+    fn set(&mut self, value: u8) {
+        println!("unique {value}");
+    }
+}
+
+fn main() {
+    let mut pinned = Box::pin(0u8);
+    pinned.set(5);
+    println!("{pinned}");
+}

@@ -5,7 +5,9 @@
 import hashlib
 import os
 import re
+import stat
 import subprocess
+import sys
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -32,6 +34,22 @@ NATIVES = re.compile(r"^-- natives: (over|own)$", re.M)
 # What the kernel prints of the items that it refuses, as it goes through the file with `--library`
 PRINTS = re.compile(r"^-- prints: (.*)$", re.M)
 AXIOM = re.compile(r'^axiom +("[^"\n]*"|[^\s{:]+)', re.M)
+
+
+def scratch_of(name):
+    """A folder under SCRATCH with the same path in every run of one user, and no other user's."""
+    return SCRATCH / (f"{name}-{os.getuid()}" if hasattr(os, "getuid") else name)
+
+
+def private_folder(path):
+    """Makes `path`, a folder where files are written and programs are run. SCRATCH is shared, so one that is there
+    already has to be this user's, a folder and not a link, and closed to everybody else's writing."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    found = path.lstat()
+    others = hasattr(os, "getuid") and (found.st_uid != os.getuid() or found.st_mode & 0o022)
+    if not stat.S_ISDIR(found.st_mode) or others:
+        sys.exit(f"{path} is not a folder that only you can write: remove it, or set SCRATCH or PROGRAMS")
+    return path
 
 
 def fixture_files():

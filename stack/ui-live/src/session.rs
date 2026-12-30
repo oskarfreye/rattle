@@ -6,6 +6,7 @@
 //! (`ws`).
 
 use crate::id;
+use http::origin::is_this_site;
 use http::request::Request;
 use http::response::Response;
 use json::{quote, Value};
@@ -39,6 +40,8 @@ pub struct Live<A: App> {
     start: Box<dyn Fn() -> A::State + Send + Sync>,
     keep: Duration,
     max: usize,
+    /// Browsers reach the app over TLS.
+    over_tls: bool,
     /// Locked for a look-up alone, never while an app's code runs or while
     /// waiting for a session: one visitor's slow handler holds up nobody else.
     sessions: Mutex<HashMap<String, Kept<A>>>,
@@ -69,6 +72,8 @@ enum Opened {
     /// Another connection took the session over while this one waited for it.
     Moved,
     Full,
+    /// The system gave no random bytes to make an id from.
+    NoId,
 }
 
 /// What one message from the browser comes to.
@@ -86,13 +91,21 @@ where
 {
     /// An app whose sessions each start with `start()`.
     pub fn new(start: impl Fn() -> A::State + Send + Sync + 'static) -> Live<A> {
-        Live { start: Box::new(start), keep: KEEP, max: MAX_SESSIONS, sessions: Mutex::new(HashMap::new()), connections: AtomicU64::new(0) }
+        Live { start: Box::new(start), keep: KEEP, max: MAX_SESSIONS, over_tls: false, sessions: Mutex::new(HashMap::new()), connections: AtomicU64::new(0) }
     }
 
     /// Keep a dropped session for `keep`, and hold at most `max` at once.
     pub fn limits(mut self, keep: Duration, max: usize) -> Live<A> {
         self.keep = keep;
         self.max = max;
+        self
+    }
+
+    /// Say that browsers reach the app over TLS (served with `https`, or
+    /// behind a proxy that ends it): a socket then takes no `http://`
+    /// origin.
+    pub fn over_tls(mut self) -> Live<A> {
+        self.over_tls = true;
         self
     }
 
@@ -110,7 +123,7 @@ where
     fn answer(self: &Arc<Self>, call: &Call) -> Response {
         // A page of another site could open the socket in a visitor's
         // browser, with the visitor's cookies.
-        if from_elsewhere(call.request) {
+        if from_elsewhere(call.request, self.over_tls) {
             return Response::text(403, "a socket from a page of another site");
         }
         let handshake = match accept(call.request, &[]) {
@@ -138,6 +151,10 @@ where
             }
             Opened::Full => {
                 let _ = socket.close(CloseCode::new(1013).unwrap_or(CloseCode::INTERNAL_ERROR), "too many sessions");
+                return;
+            }
+            Opened::NoId => {
+                let _ = socket.close(CloseCode::INTERNAL_ERROR, "no session can be made");
                 return;
             }
         };
@@ -184,23 +201,32 @@ where
         if !self.with_sessions(|sessions| self.has_room(sessions)) {
             return Opened::Full;
         }
-        let id = id::new();
+        let Ok(id) = id::new() else { return Opened::NoId };
         let session = Session { runtime: Runtime::new((self.start)()), seq: 0 };
         let frame = tree_frame(Some(&id), &session);
         let mut new = Some(Kept { session: Arc::new(Mutex::new(session)), owner, left: None });
         // Others may have come while this one started.
-        let has_room = self.with_sessions(|sessions| {
+        let (has_room, gone) = self.with_sessions(|sessions| {
             let has_room = self.has_room(sessions);
+            let mut gone = None;
             if has_room && let Some(new) = new.take() {
+                // Full, so the one that has waited longest for its connection makes way.
+                if sessions.len() >= self.max {
+                    let longest = sessions.iter().filter_map(|(id, s)| Some((s.left?, id))).min().map(|(_, id)| id.clone());
+                    gone = longest.and_then(|id| sessions.remove(&id));
+                }
                 sessions.insert(id.clone(), new);
             }
-            has_room
+            (has_room, gone)
         });
+        discard(gone);
         if has_room { Opened::Session(id, frame) } else { Opened::Full }
     }
 
+    /// Whether one more fits. A session that nobody is connected to is no reason to turn a
+    /// visitor away: else whoever connects and drops `max` times would hold every place.
     fn has_room(&self, sessions: &HashMap<String, Kept<A>>) -> bool {
-        sessions.len() < self.max
+        sessions.len() < self.max || sessions.values().any(|s| s.left.is_some())
     }
 
     /// Runs `with` on the sessions, once those kept too long are out of the map.
@@ -211,10 +237,8 @@ where
         let old: Vec<Kept<A>> = sessions.extract_if(|_, s| is_old(s)).map(|(_, s)| s).collect();
         let result = with(&mut sessions);
         drop(sessions);
-        // Dropping a state runs the app's code, so the map is not locked here, and a panic there is no reason
-        // to end the connection that came by, which may hold a session by now.
         for kept in old {
-            let _ = catch_unwind(AssertUnwindSafe(|| drop(kept)));
+            discard(Some(kept));
         }
         result
     }
@@ -283,6 +307,12 @@ where
     }
 }
 
+/// Drops a session that is out of the map. That runs the app's code, so call this with the map not
+/// locked; a panic there is no reason to end the connection that came by, which may hold a session by now.
+fn discard<A: App>(kept: Option<Kept<A>>) {
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(kept)));
+}
+
 fn tree_frame<A: App>(id: Option<&str>, session: &Session<A>) -> String {
     let mut frame = String::from("{");
     if let Some(id) = id {
@@ -297,14 +327,15 @@ fn tree_frame<A: App>(id: Option<&str>, session: &Session<A>) -> String {
 }
 
 /// Whether the browser says the page that opened the socket is of
-/// another site: an `Origin` whose host and port are not this `Host`.
-fn from_elsewhere(request: &Request) -> bool {
-    let Some(origin) = request.header("origin") else { return false };
-    let site = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://"));
-    match (site, request.header("host")) {
-        (Some(site), Some(host)) => !site.eq_ignore_ascii_case(host),
-        _ => true,
+/// another site: a `Sec-Fetch-Site` that is neither `same-origin` nor
+/// `none`, or an `Origin` whose host and port are not this `Host`, or,
+/// `over_tls`, that is not `https://`.
+fn from_elsewhere(request: &Request, over_tls: bool) -> bool {
+    if request.header("sec-fetch-site").is_some_and(|site| !matches!(site.trim(), "same-origin" | "none")) {
+        return true;
     }
+    let Some(origin) = request.header("origin") else { return false };
+    !request.header("host").is_some_and(|host| is_this_site(origin, host, over_tls))
 }
 
 /// The sessions, even after a panic elsewhere: a session a panic could

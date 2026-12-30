@@ -570,7 +570,8 @@ fn main() {
         std::process::exit(2);
     }
     let tables = AppTables::claim(&target, &roots).unwrap_or_else(|why| {
-        eprintln!("neon-live: {why}");
+        // The server's words may name the host, the database or the user.
+        eprintln!("neon-live: {}", target.clean(&why));
         std::process::exit(2);
     });
     let mut token = [0u8; 4];

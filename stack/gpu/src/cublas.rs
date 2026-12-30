@@ -203,7 +203,7 @@ impl<'g> Blas<'g> {
 
     /// Waits also when the call failed, so that nothing uses the buffers once their borrows end.
     fn finish(&self, call: &'static str, code: c_int) -> Result<(), Error> {
-        let waited = self.gpu.synchronize();
+        let waited = self.gpu.synchronize_default();
         check(call, code)?;
         waited
     }

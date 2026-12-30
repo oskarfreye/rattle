@@ -1,7 +1,7 @@
 //! The properties the crate doc claims, checked here until they are
 //! contracts: round trips over generated values, and the RFC 8259 edges.
 
-use crate::{decode, encode, Value, MAX_DEPTH};
+use crate::{decode, encode, quote, Value, MAX_DEPTH};
 
 /// A small deterministic generator, so a failure reproduces from its seed.
 struct Rng(u64);
@@ -64,6 +64,31 @@ fn escapes_and_whitespace_are_read() {
     assert_eq!(encode(&Value::String("\u{1}\"".into())), "\"\\u0001\\\"\"");
     // A number with no JSON form is written as null, as JSON.stringify does.
     assert_eq!(encode(&Value::Array(vec![Value::Number(f64::INFINITY), Value::Number(f64::NAN)])), "[null,null]");
+}
+
+#[test]
+fn whole_numbers_read_and_print_as_the_general_way_does() {
+    for (n, text) in [
+        (0.0, "0"),
+        (-0.0, "-0"),
+        (0.5, "0.5"),
+        (9007199254740991.0, "9007199254740991"),
+        (-9007199254740991.0, "-9007199254740991"),
+        (9007199254740992.0, "9007199254740992"),
+        (1e21, "1000000000000000000000"),
+    ] {
+        assert_eq!(encode(&Value::Number(n)), text);
+    }
+    for digits in [1, 14, 15, 16, 17, 19, 20, 22, 23, 25] {
+        for digit in ["1", "9", "9007199254740993"] {
+            for sign in ["", "-"] {
+                let text = format!("{sign}{}", &digit.repeat(digits)[..digits]);
+                let read = decode(&text).unwrap().as_f64().unwrap();
+                assert_eq!(read.to_bits(), text.parse::<f64>().unwrap().to_bits(), "{text}");
+            }
+        }
+    }
+    assert_eq!(decode("-0").unwrap().as_f64().unwrap().to_bits(), (-0.0f64).to_bits());
 }
 
 #[test]
@@ -156,10 +181,103 @@ fn an_object_of_many_keys_is_read_in_time_that_grows_with_its_size() {
 /// fixed value in a build with Rattle (rattle/library/std/README.md), so keys that collide can be chosen in advance.
 #[test]
 fn keys_from_the_input_are_kept_in_no_map_with_a_fixed_hash() {
-    for (file, source) in [("decode.rs", include_str!("decode.rs")), ("patch.rs", include_str!("patch.rs"))] {
+    let sources =
+        [("decode.rs", include_str!("decode.rs")), ("merge.rs", include_str!("merge.rs")), ("patch.rs", include_str!("patch.rs"))];
+    for (file, source) in sources {
         for (n, line) in source.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
             assert!(!code.contains("HashMap") && !code.contains("HashSet"), "{file}:{}: {line}", n + 1);
         }
+    }
+}
+
+/// One string as `quote` writes it.
+fn quote_one(s: &str) -> String {
+    let mut out = String::new();
+    quote(s, &mut out);
+    out
+}
+
+/// The same text, written one byte at a time: the general way of doing it,
+/// which is what the scan of whole words has to agree with.
+fn quoted_one_byte_at_a_time(s: &str) -> String {
+    let mut out = String::from("\"");
+    let mut run = 0;
+    for (at, b) in s.bytes().enumerate() {
+        if b >= 0x20 && b != b'"' && b != b'\\' {
+            continue;
+        }
+        out.push_str(&s[run..at]);
+        run = at + 1;
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            b => out.push_str(&format!("\\u{b:04x}")),
+        }
+    }
+    out.push_str(&s[run..]);
+    out.push('"');
+    out
+}
+
+#[test]
+fn a_run_of_plain_text_ends_at_the_same_byte_however_it_lines_up() {
+    // A run is copied whole and its end is looked for eight bytes at a time, so
+    // the byte that ends it is worth putting at every place of a word of eight,
+    // with a character of two, three and four bytes right before it: both ends
+    // of the run stay at a character's edge whatever the offset.
+    for pad in 0..=24usize {
+        for wide in ["", "é", "中", "😀"] {
+            for stop in ['\n', '"', '\t', '\u{1}'] {
+                let before = "a".repeat(pad);
+                let s = format!("{before}{wide}{stop}{wide}");
+                assert_eq!(quote_one(&s), quoted_one_byte_at_a_time(&s), "pad {pad}, {wide:?}, {stop:?}");
+                // A value is written as `quote` writes its string.
+                assert_eq!(encode(&Value::String(s.clone())), quote_one(&s), "pad {pad}, {wide:?}, {stop:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn quote_writes_a_string_the_same_where_the_run_ends_at_every_offset() {
+    assert_eq!(quote_one(""), "\"\"");
+    assert_eq!(quote_one("12345678"), "\"12345678\"");
+    assert_eq!(quote_one("1234567\u{1}"), "\"1234567\\u0001\"");
+    for pad in 0..=24usize {
+        for wide in ["", "é", "中", "😀"] {
+            for stop in ['"', '\\', '\n', '\r', '\t', '\u{0}', '\u{1f}', '\u{7f}', '/', 'é'] {
+                // The byte to escape in the middle, at the end, and at the start.
+                for shape in [format!("{}{wide}{stop}{wide}", "x".repeat(pad)), format!("{wide}{}{stop}", "x".repeat(pad)), format!("{stop}{}{wide}", "x".repeat(pad))] {
+                    assert_eq!(quote_one(&shape), quoted_one_byte_at_a_time(&shape), "pad {pad}, {stop:?}, {wide:?}: {shape}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_whole_number_is_written_as_its_integer_is() {
+    // Below 2^53 an f64 holds every integer exactly, so the writer prints it as
+    // an i64 from a stack buffer and a loop of digits. That has to give what
+    // `i64`'s own printing gives: the digits, a minus for a negative, no more.
+    let mut whole = vec![0.0, -0.0, 1.0, -1.0, 2.0, -2.0, 7.0, 8.0, 9.0, 10.0, -10.0, 99.0, 100.0, 101.0];
+    for power in 0..=15u32 {
+        let ten = 10f64.powi(power as i32);
+        whole.extend([ten, -ten, ten - 1.0, 1.0 - ten]);
+    }
+    whole.extend([2f64.powi(52), -(2f64.powi(52)), 9007199254740991.0, -9007199254740991.0]);
+    for n in whole {
+        assert!(n.abs() < 9007199254740992.0, "{n} is past 2^53, which this test is not about");
+        // -0 is not an i64: it keeps its sign down the general way.
+        let want = if n == 0.0 && n.is_sign_negative() { "-0".to_owned() } else { format!("{}", n as i64) };
+        assert_eq!(encode(&Value::Number(n)), want, "{n} as an i64");
+    }
+    // 2^53 and past it go the general way, which this change does not touch.
+    for n in [9007199254740992.0, 9007199254740994.0, 1e21, -1e21, f64::MAX, 5e-324, 0.5, -0.5] {
+        assert_eq!(encode(&Value::Number(n)), format!("{n}"), "{n} the general way");
     }
 }

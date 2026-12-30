@@ -38,7 +38,7 @@ fn main() {
         }
         Command::Serve { dir, port } => {
             if let Err(e) = app::run::serve(Path::new(&dir), port) {
-                fail(format!("{dir}: {e}"));
+                fail(e.to_string());
             }
         }
         Command::Package { program, config, out, sign, dmg } => {

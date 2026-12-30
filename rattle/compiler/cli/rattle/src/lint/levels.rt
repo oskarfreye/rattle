@@ -16,6 +16,7 @@ pub enum Lint {
     DeadCode,
     UnreachableCode,
     Deprecated,
+    StdNameCollision,
     UnfulfilledLintExpectations,
 }
 
@@ -30,6 +31,7 @@ impl Lint {
             Lint::DeadCode => "dead_code",
             Lint::UnreachableCode => "unreachable_code",
             Lint::Deprecated => "deprecated",
+            Lint::StdNameCollision => "std_name_collision",
             Lint::UnfulfilledLintExpectations => "unfulfilled_lint_expectations",
         }
     }
@@ -37,7 +39,7 @@ impl Lint {
     /// Whether `unused` stands for it too, as in Rust.
     #[never_panics]
     fn is_unused(self) -> bool {
-        !matches!(self, Lint::Deprecated | Lint::UnfulfilledLintExpectations)
+        !matches!(self, Lint::Deprecated | Lint::StdNameCollision | Lint::UnfulfilledLintExpectations)
     }
 }
 
@@ -293,6 +295,7 @@ fn subject_named(word: &str) -> Option<Subject> {
         "dead_code" => Some(Subject::One(Lint::DeadCode)),
         "unreachable_code" => Some(Subject::One(Lint::UnreachableCode)),
         "deprecated" => Some(Subject::One(Lint::Deprecated)),
+        "std_name_collision" => Some(Subject::One(Lint::StdNameCollision)),
         "unfulfilled_lint_expectations" => Some(Subject::One(Lint::UnfulfilledLintExpectations)),
         "unused" => Some(Subject::Unused),
         "warnings" => Some(Subject::Warnings),

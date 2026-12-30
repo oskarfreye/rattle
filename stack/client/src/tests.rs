@@ -3,14 +3,14 @@
 //! loopback sockets, against `server` and against a hand-written peer.
 
 use crate::request::Request;
-use crate::response::{chunk_error, chunk_limits, framing, parse_head, Framing, Head, Parsed};
+use crate::response::{chunk_error, chunk_limits, framing, parse_head, parse_more, Framing, Head, Parsed};
 use http::chunked::Decoder;
 use crate::url::Url;
-use crate::{open, receive, resolve, send, Error, Options, Response, Within, MAX_INTERIM, WRITE_SLICE};
+use crate::{open, receive, resolve, send, unless_ended, Error, Options, Response, Within, MAX_INTERIM, WRITE_SLICE};
 use http::response::Response as Served;
 use http::router::Router;
 use server::{serve, Call, Handler};
-use std::io::{Cursor, Read, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -52,6 +52,69 @@ fn urls_split_into_host_port_and_target() {
         assert_eq!((parsed.host.as_str(), parsed.port, parsed.target.as_str()), (host, port, target), "{text}");
         assert_eq!(parsed.authority(), authority, "{text}");
         assert_eq!(parsed.secure, text.to_ascii_lowercase().starts_with("https:"), "{text}");
+    }
+}
+
+/// The examples of RFC 3986 section 5.4 that stay `http`, fragments dropped.
+#[test]
+fn a_reference_is_read_at_a_url_as_rfc_3986_says() {
+    let base = url("http://a/b/c/d;p?q");
+    let cases = [
+        ("g", "http://a/b/c/g"),
+        ("./g", "http://a/b/c/g"),
+        ("g/", "http://a/b/c/g/"),
+        ("/g", "http://a/g"),
+        ("//g", "http://g/"),
+        ("?y", "http://a/b/c/d;p?y"),
+        ("g?y", "http://a/b/c/g?y"),
+        ("#s", "http://a/b/c/d;p?q"),
+        ("g?y#s", "http://a/b/c/g?y"),
+        (";x", "http://a/b/c/;x"),
+        ("", "http://a/b/c/d;p?q"),
+        (".", "http://a/b/c/"),
+        ("./", "http://a/b/c/"),
+        ("..", "http://a/b/"),
+        ("../g", "http://a/b/g"),
+        ("../..", "http://a/"),
+        ("../../g", "http://a/g"),
+        ("../../../../g", "http://a/g"),
+        ("/./g", "http://a/g"),
+        ("/../g", "http://a/g"),
+        ("g.", "http://a/b/c/g."),
+        ("..g", "http://a/b/c/..g"),
+        ("./../g", "http://a/b/g"),
+        ("./g/.", "http://a/b/c/g/"),
+        ("g/../h", "http://a/b/c/h"),
+        ("g;x=1/../y", "http://a/b/c/y"),
+        ("g?y/../x", "http://a/b/c/g?y/../x"),
+        ("g#s/../x", "http://a/b/c/g"),
+        ("g//h", "http://a/b/c/g//h"),
+    ];
+    for (reference, text) in cases {
+        let joined = base.join(reference).unwrap_or_else(|e| panic!("{reference:?} gave {e:?}"));
+        assert_eq!(joined.to_string(), text, "{reference:?}");
+        assert_eq!(Url::parse(text), Ok(joined), "{reference:?}");
+    }
+}
+
+#[test]
+fn a_reference_keeps_what_it_does_not_name_and_obeys_the_rules_of_a_url() {
+    let base = url("https://[::1]:8443/a/b");
+    let cases = [
+        ("c", "https://[::1]:8443/a/c"),
+        ("/x:y", "https://[::1]:8443/x:y"),
+        ("./x:y", "https://[::1]:8443/a/x:y"),
+        ("//other:9/p", "https://other:9/p"),
+        ("//other", "https://other/"),
+        ("HTTP://other/x/../y", "http://other/y"),
+    ];
+    for (reference, text) in cases {
+        let joined = base.join(reference).unwrap_or_else(|e| panic!("{reference:?} gave {e:?}"));
+        assert_eq!(joined.to_string(), text, "{reference:?}");
+    }
+    let refused = ["ftp://other/", "mailto:a@b", "http:g", "//user@other/", "///p", "a b", "/a\r\nb", "?\u{e9}", "//ho st/"];
+    for reference in refused {
+        assert!(matches!(base.join(reference), Err(Error::BadUrl(_))), "{reference:?} gave {:?}", base.join(reference));
     }
 }
 
@@ -212,6 +275,22 @@ fn every_prefix_of_a_head_is_incomplete_never_refused() {
     for cut in 0..input.len() {
         assert_eq!(parse_head(&input.as_bytes()[..cut], &options()), Ok(Parsed::Incomplete), "cut at {cut}");
     }
+}
+
+#[test]
+fn the_search_for_a_blank_line_resumes_and_starts_over_after_an_interim_answer() {
+    let first = b"HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+    let next = b"HTTP/1.1 200 OK\r\n\r\nbody";
+    let mut seen = 0;
+    for cut in 0..first.len() {
+        assert_eq!(parse_more(&first[..cut], &options(), &mut seen), Ok(Parsed::Incomplete));
+        assert_eq!(seen, cut);
+    }
+    let Ok(Parsed::Done(head, used)) = parse_more(first, &options(), &mut seen) else { panic!() };
+    assert_eq!((head.status, used), (103, first.len()));
+    assert_eq!(seen, 0);
+    let Ok(Parsed::Done(head, used)) = parse_more(next, &options(), &mut seen) else { panic!() };
+    assert_eq!((head.status, &next[used..]), (200, &b"body"[..]));
 }
 
 #[test]
@@ -446,6 +525,20 @@ fn read(method: &str, wire: &[u8], limits: &Options) -> Result<Response, Error> 
     results[0].clone()
 }
 
+#[test]
+fn only_bytes_already_read_past_the_trailers_count_as_surplus() {
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let answer = format!("{head}2\r\nhi\r\n0\r\nX-T: 1\r\n\r\n");
+    let wire = format!("{answer}next");
+    // The body fits with the head, starts just after it, or ends exactly on a read boundary.
+    for step in [wire.len(), head.len(), answer.len() - 1, answer.len(), 1] {
+        let mut pipe = Pipe { input: Cursor::new(wire.as_bytes().to_vec()), step, interrupted: false };
+        let got = crate::receive_framed(&mut crate::Unknown(&mut pipe), "GET", &options()).unwrap();
+        assert_eq!(got.response.body, b"hi", "by {step}");
+        assert_eq!(got.surplus, step != 1 && step != answer.len(), "by {step}");
+    }
+}
+
 fn body_of(method: &str, wire: &str) -> Result<Vec<u8>, Error> {
     read(method, wire.as_bytes(), &options()).map(|r| r.body)
 }
@@ -533,11 +626,14 @@ fn bind() -> (TcpListener, SocketAddr) {
 }
 
 /// An address where nobody listens and that nobody else is given while the second part lives: it is the local port of
-/// an open connection. A port read from a listener that was then dropped is free for the next test that binds port 0.
-fn closed_address() -> (SocketAddr, (TcpListener, std::net::TcpStream)) {
+/// an accepted connection whose listener is gone. A port read from a listener that was then dropped is free for the
+/// next test that binds port 0, and the calling end's port may be given to a second outgoing call, which then
+/// reaches itself.
+fn closed_address() -> (SocketAddr, (std::net::TcpStream, std::net::TcpStream)) {
     let quiet = TcpListener::bind("127.0.0.1:0").unwrap();
-    let held = std::net::TcpStream::connect(quiet.local_addr().unwrap()).unwrap();
-    (held.local_addr().unwrap(), (quiet, held))
+    let calling = std::net::TcpStream::connect(quiet.local_addr().unwrap()).unwrap();
+    let held = quiet.accept().unwrap().0;
+    (held.local_addr().unwrap(), (calling, held))
 }
 
 #[test]
@@ -635,6 +731,24 @@ fn opened_body(script: &str, step: usize) -> Result<String, std::io::ErrorKind> 
 }
 
 #[test]
+fn small_reads_of_the_bytes_that_came_with_the_head_leave_them_in_place() {
+    let mut body = crate::Body {
+        stream: None,
+        early: Cursor::new(b"abcd".to_vec()),
+        left: Some(4),
+        idle: Duration::from_secs(1),
+    };
+    let mut buf = [0u8; 3];
+    assert_eq!(body.read(&mut []).unwrap(), 0);
+    assert_eq!(body.read(&mut buf).unwrap(), 3);
+    assert_eq!(&buf, b"abc");
+    assert_eq!(body.early.get_ref().as_slice(), b"abcd");
+    assert_eq!(body.read(&mut buf).unwrap(), 1);
+    assert_eq!(buf[0], b'd');
+    assert_eq!(body.read(&mut buf).unwrap(), 0);
+}
+
+#[test]
 fn an_opened_answer_gives_its_head_and_then_its_body_as_it_comes() {
     for step in [usize::MAX, 1] {
         let until_close = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: 1\n\ndata: 2\n\n";
@@ -674,8 +788,7 @@ fn a_peer_that_sends_a_broken_answer_gets_an_error() {
 }
 
 #[test]
-// On macOS and Windows the reset that the close sends drops the answer the client had not read yet.
-#[cfg_attr(target_os = "macos", ignore = "macOS drops unread data when the peer resets")]
+// On Windows the reset that the close sends drops the answer the client had not read yet.
 #[cfg_attr(windows, ignore = "Windows drops unread data when the peer resets")]
 fn an_answer_sent_before_the_body_was_read_still_counts() {
     let (listener, address) = bind();
@@ -749,6 +862,28 @@ fn refusals_timeouts_and_a_trickling_peer_are_told_apart() {
     });
     assert_eq!(send(&get(&format!("http://{address}/")), &quick), Err(Error::Timeout));
     slow_body.join().unwrap();
+}
+
+#[test]
+fn a_connection_that_was_reset_says_so_and_not_that_its_timeout_was_refused() {
+    let (listener, address) = bind();
+    for write in [true, false] {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream.write_all(b"unread").unwrap();
+        let theirs = listener.accept().unwrap().0;
+        theirs.peek(&mut [0]).unwrap();
+        // Closed with bytes still unread: that is a reset.
+        drop(theirs);
+        std::thread::sleep(Duration::from_millis(150));
+        let mut within = Within { stream, deadline: Instant::now() + Duration::from_secs(5) };
+        let error = if write { within.write(b"x") } else { within.read(&mut [0]) }.unwrap_err();
+        let ended = [io::ErrorKind::ConnectionReset, io::ErrorKind::ConnectionAborted, io::ErrorKind::BrokenPipe];
+        assert!(ended.contains(&error.kind()), "write: {write}, {error}");
+    }
+    // The same refusal on every system, and nothing else is left out.
+    assert!(unless_ended(Err(io::ErrorKind::InvalidInput.into())).is_ok());
+    let other = unless_ended(Err(io::ErrorKind::PermissionDenied.into()));
+    assert_eq!(other.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
 }
 
 #[test]

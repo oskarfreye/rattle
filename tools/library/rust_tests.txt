@@ -1,0 +1,510 @@
+alloctests/tests/arc slice | doesn't build | expected `ArcSlice<u32>`, found `Arc<[u32; 3]>`
+alloctests/tests/arc eq | fails | it panics: assertion `left == right` failed
+alloctests/tests/arc eq_unsized | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/arc eq_unsized_slice | left out | use of unstable library feature `ptr_cast_slice`
+alloctests/tests/arc shared_from_iter_normal | left out | use of unstable library feature `allocator_api`
+alloctests/tests/arc shared_from_iter_trustedlen_normal | left out | cannot find trait `TrustedLen` in this scope
+alloctests/tests/arc shared_from_iter_trustedlen_panic | left out | cannot find trait `TrustedLen` in this scope
+alloctests/tests/arc shared_from_iter_trustedlen_no_fuse | left out | cannot find trait `TrustedLen` in this scope
+alloctests/tests/arc panic_no_leak | left out | use of unstable library feature `allocator_api`
+alloctests/tests/arc make_mut_unsized | doesn't build | expected `ArcSlice<i32>`, found `Arc<[i32; 3]>`
+alloctests/tests/arc test_unique_arc_weak | left out | cannot find type `UniqueArc` in this scope
+alloctests/tests/autotraits test_btree_map | left out | use of unstable library feature `map_try_insert`
+alloctests/tests/autotraits test_btree_set | doesn't build | `Range<u32>` doesn't implement `RangeBounds<&u32>`
+alloctests/tests/autotraits test_binary_heap | left out | use of unstable library feature `binary_heap_drain_sorted`
+alloctests/tests/autotraits test_linked_list | left out | use of unstable library feature `linked_list_cursors`
+alloctests/tests/borrow test_from_cow_c_str | doesn't build | expected `&CStr`, found `&_`
+alloctests/tests/borrow test_from_cow_os_str | doesn't build | expected `RefOsStr`, found `&_`
+alloctests/tests/borrow test_from_cow_path | doesn't build | `RcPath` doesn't implement `From<Cow<RefPath, PathBuf>>`
+alloctests/tests/borrow cow_const | left out | use of unstable library feature `cow_is_borrowed`
+alloctests/tests/boxed uninitialized_zero_size_box | doesn't build | this type or trait has no member `new_uninit_slice`
+alloctests/tests/boxed box_clone_from_ptr_stability | fails | it panics: assertion `left == right` failed
+alloctests/tests/boxed panic_no_leak | left out | use of unstable library feature `allocator_api`
+alloctests/tests/c_str2 equal_hash | left out | cannot find type `DefaultHasher` in this scope
+alloctests/tests/c_str2 cstr_from_bytes_until_nul | doesn't build | nothing named `assert_matches` is in scope
+alloctests/tests/c_str2 into_boxed | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/c_str2 boxed_default | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/c_str2 test_c_str_clone_into | doesn't build | an associated type here isn't the type that is needed
+alloctests/tests/c_str2 into_rc | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/c_str2 cstr_index_from | doesn't build | expected `&_`, found `&CStr`
+alloctests/tests/c_str2 cstr_index_from_empty | doesn't build | `&CStr` can't be indexed
+alloctests/tests/collections/binary_heap test_into_iter_sorted_collect | left out | use of unstable library feature `binary_heap_into_iter_sorted`
+alloctests/tests/collections/binary_heap test_drain_sorted_collect | left out | use of unstable library feature `binary_heap_drain_sorted`
+alloctests/tests/collections/binary_heap test_exact_size_iterator | left out | use of unstable library feature `exact_size_is_empty`
+alloctests/tests/collections/binary_heap test_trusted_len | left out | cannot find trait `TrustedLen` in this scope
+alloctests/tests/collections/binary_heap test_pop_if | left out | use of unstable library feature `binary_heap_pop_if`
+alloctests/tests/collections/binary_heap test_peek_mut_leek | fails | it panics: [2, 4, -1]
+alloctests/tests/collections/binary_heap test_in_place_iterator_specialization | fails | it panics: assertion `left == right` failed
+alloctests/tests/collections/binary_heap test_drain_sorted | left out | use of unstable library feature `binary_heap_drain_sorted`
+alloctests/tests/collections/binary_heap test_drain_sorted_leak | left out | cannot find type `CrashTestDummy` in this scope
+alloctests/tests/collections/binary_heap test_drain_forget | left out | cannot find type `CrashTestDummy` in this scope
+alloctests/tests/collections/binary_heap test_drain_sorted_forget | left out | cannot find type `CrashTestDummy` in this scope
+alloctests/tests/collections/binary_heap test_retain_catch_unwind | fails | it panics: explicit panic
+alloctests/tests/collections/binary_heap panic_safe | left out | cannot find module or crate `rand` in this scope
+alloctests/tests/cow_str check_cow_add_cow | doesn't build | expected `&str`, found `Cow<&str, String>`
+alloctests/tests/cow_str check_cow_add_assign_cow | doesn't build | expected `&str`, found `Cow<&str, String>`
+alloctests/tests/cow_str check_cow_clone_from | fails | it panics: assertion failed: c1.into_owned().capacity() >= 25
+alloctests/tests/misc_tests raw_trait | doesn't build | this type or trait has no member `into_raw`
+alloctests/tests/misc_tests test_array_from_slice | doesn't build | `BoxSlice<u32>` doesn't implement `TryInto<Box<[u32; 3], Global>>`, since `Box<[u32; 3], Global>` doesn't implement `TryFrom<BoxSlice<u32>>`
+alloctests/tests/rc slice | doesn't build | expected `RcSlice<u32>`, found `Rc<[u32; 3]>`
+alloctests/tests/rc eq | fails | it panics: assertion `left == right` failed
+alloctests/tests/rc eq_unsized | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/rc eq_unsized_slice | left out | use of unstable library feature `ptr_cast_slice`
+alloctests/tests/rc shared_from_iter_trustedlen_normal | left out | cannot find trait `TrustedLen` in this scope
+alloctests/tests/rc shared_from_iter_trustedlen_panic | left out | cannot find trait `TrustedLen` in this scope
+alloctests/tests/rc shared_from_iter_trustedlen_no_fuse | left out | cannot find trait `TrustedLen` in this scope
+alloctests/tests/rc panic_no_leak | left out | use of unstable library feature `allocator_api`
+alloctests/tests/rc test_into_from_raw_unsized | doesn't build | this type or trait has no member `into_raw`
+alloctests/tests/rc into_from_weak_raw | doesn't build | this type or trait has no member `into_raw`
+alloctests/tests/rc test_into_from_weak_raw_unsized | doesn't build | this type or trait has no member `into_raw`
+alloctests/tests/rc test_cowrc_unsized | doesn't build | expected `RcSlice<i32>`, found `Rc<[i32; 3]>`
+alloctests/tests/rc test_unsized | doesn't build | expected `RcSlice<i32>`, found `Rc<[i32; 3]>`
+alloctests/tests/rc test_maybe_thin_unsized | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/rc test_from_box_str | left out | use of unstable library feature `str_as_str`
+alloctests/tests/rc test_array_from_slice | doesn't build | `RcSlice<u32>` doesn't implement `TryInto<Rc<[u32; 3]>>`, since `Rc<[u32; 3]>` doesn't implement `TryFrom<RcSlice<u32>>`
+alloctests/tests/rc test_rc_cyclic_with_zero_refs | doesn't build | this type or trait has no member `new_cyclic`
+alloctests/tests/rc test_rc_cyclic_with_one_ref | doesn't build | this type or trait has no member `new_cyclic`
+alloctests/tests/rc test_rc_cyclic_with_two_ref | doesn't build | this type or trait has no member `new_cyclic`
+alloctests/tests/rc test_unique_rc_weak | left out | cannot find type `UniqueRc` in this scope
+alloctests/tests/rc test_unique_rc_drop_weak | left out | cannot find type `UniqueRc` in this scope
+alloctests/tests/rc test_unique_rc_drops_contents | left out | cannot find type `UniqueRc` in this scope
+alloctests/tests/rc test_unique_rc_with_alloc_drops_contents | left out | cannot find type `UniqueRc` in this scope
+alloctests/tests/rc test_unique_rc_weak_clone_holding_ref | left out | cannot find type `UniqueRc` in this scope
+alloctests/tests/rc test_unique_rc_unsizing_coercion | left out | cannot find type `UniqueRc` in this scope
+alloctests/tests/slice test_iter_as_ref | doesn't build | `Iter<i32>` has no method `as_ref` in scope
+alloctests/tests/slice test_iter_is_empty | left out | use of unstable library feature `exact_size_is_empty`
+alloctests/tests/slice test_split_iterator_mut_inclusive | doesn't build | `&[&mut [i32]]` doesn't implement `LoosePartialEq<&[&[i32]]>`, since `&mut [i32]` doesn't implement `LoosePartialEq<&[i32]>`
+alloctests/tests/slice test_split_iterator_mut_inclusive_reverse | doesn't build | `&[&mut [i32]]` doesn't implement `LoosePartialEq<&[&[i32]]>`, since `&mut [i32]` doesn't implement `LoosePartialEq<&[i32]>`
+alloctests/tests/slice test_split_iterators_size_hint | fails | it panics: assertion `left == right` failed: lower bounds incorrect or not tight: split
+alloctests/tests/slice test_overflow_does_not_cause_segfault | fails | it ended with -5 and should panic
+alloctests/tests/slice test_overflow_does_not_cause_segfault_managed | fails | it ended with -5 and should panic
+alloctests/tests/slice test_in_place_iterator_specialization | doesn't build | `Box<_, Global>` doesn't implement `FromIterator<usize>`
+alloctests/tests/slice test_box_slice_clone_panics | fails | it panics: explicit panic
+alloctests/tests/str test_join_inconsistent_borrow_shrink | fails | it panics: assertion `left == right` failed
+alloctests/tests/str test_join_inconsistent_borrow_grow | fails | it ended with 0 and should panic
+alloctests/tests/str test_str_slicemut_rangetoinclusive_ok | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/str test_str_slicemut_rangetoinclusive_notok | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/str from_utf8_error | doesn't build | no macro named `test` is in scope
+alloctests/tests/str test_split_at_mut | doesn't build | `String` has no method `split_at_mut` in scope
+alloctests/tests/str test_iterator_advance | left out | use of unstable library feature `iter_advance_by`
+alloctests/tests/str test_str_default | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/str test_utf16_size_hint | fails | it panics: assertion `left == right` failed
+alloctests/tests/str to_casefold_unnormalized | left out | use of unstable library feature `casefold`
+alloctests/tests/str different_str_pattern_forwarding_lifetimes | left out | use of unstable library feature `pattern`: API not fully fleshed out and ready to be stabilized
+alloctests/tests/str const_str_ptr | fails | it panics: assertion `left == right` failed
+alloctests/tests/string test_from_utf8_lossy | doesn't build | not supported yet: `str`, a slice or a `dyn` as an argument of this trait
+alloctests/tests/string test_fromutf8error_into_lossy | left out | use of unstable library feature `string_from_utf8_lossy_owned`
+alloctests/tests/string test_remove_matches | left out | use of unstable library feature `string_remove_matches`
+alloctests/tests/string test_retain | fails | it panics: explicit panic
+alloctests/tests/string test_replace_first | left out | use of unstable library feature `string_replace_in_place`
+alloctests/tests/string test_replace_last | left out | use of unstable library feature `string_replace_in_place`
+alloctests/tests/string test_try_with_capacity | left out | use of unstable library feature `try_with_capacity`
+alloctests/tests/string test_try_reserve | left out | use of unstable library feature `try_reserve_kind`: Uncertain how much info should be exposed
+alloctests/tests/string test_try_reserve_exact | left out | use of unstable library feature `try_reserve_kind`: Uncertain how much info should be exposed
+alloctests/tests/sync test_into_from_raw_unsized | doesn't build | this type or trait has no member `into_raw`
+alloctests/tests/sync into_from_weak_raw | doesn't build | this type or trait has no member `into_raw`
+alloctests/tests/sync test_into_from_weak_raw_unsized | doesn't build | this type or trait has no member `into_raw`
+alloctests/tests/sync test_unsized | doesn't build | expected `ArcSlice<i32>`, found `Arc<[i32; 3]>`
+alloctests/tests/sync test_maybe_thin_unsized | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/sync test_array_from_slice | doesn't build | `ArcSlice<u32>` doesn't implement `TryInto<Arc<[u32; 3]>>`, since `Arc<[u32; 3]>` doesn't implement `TryFrom<ArcSlice<u32>>`
+alloctests/tests/sync test_arc_cyclic_with_zero_refs | doesn't build | this type or trait has no member `new_cyclic`
+alloctests/tests/sync test_arc_new_cyclic_one_ref | doesn't build | this type or trait has no member `new_cyclic`
+alloctests/tests/sync test_arc_cyclic_two_refs | doesn't build | this type or trait has no member `new_cyclic`
+alloctests/tests/sync arc_drop_dereferenceable_race | left out | cannot find function `arc_drop_dereferenceable_race` in this scope
+alloctests/tests/sync arc_doesnt_leak_allocator | left out | cannot find trait `Allocator` in this scope
+alloctests/tests/task test_local_waker_will_wake_clone | left out | cannot find trait `LocalWake` in this scope
+alloctests/tests/vec test_zst_capacity | fails | it panics: assertion `left == right` failed
+alloctests/tests/vec test_retain_pred_panic_with_hole | fails | it panics: explicit panic
+alloctests/tests/vec test_retain_pred_panic_no_hole | fails | it panics: explicit panic
+alloctests/tests/vec test_retain_drop_panic | fails | it panics: explicit panic
+alloctests/tests/vec test_vec_truncate_drop | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec test_try_remove | left out | use of unstable library feature `vec_try_remove`
+alloctests/tests/vec test_drain_max_vec_size | fails | it ended with -5
+alloctests/tests/vec test_drain_index_overflow | fails | it ended with -5 and should panic
+alloctests/tests/vec test_drain_leak | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec test_drain_keep_rest | left out | use of unstable library feature `drain_keep_rest`
+alloctests/tests/vec test_drain_keep_rest_all | left out | use of unstable library feature `drain_keep_rest`
+alloctests/tests/vec test_drain_keep_rest_none | left out | use of unstable library feature `drain_keep_rest`
+alloctests/tests/vec test_splice_forget | fails | it panics: assertion `left == right` failed
+alloctests/tests/vec test_into_iter_next_chunk | left out | use of unstable library feature `iter_next_chunk`
+alloctests/tests/vec test_into_iter_next_chunk_back | left out | use of unstable library feature `iter_next_chunk`
+alloctests/tests/vec test_into_iter_leak | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec test_into_iter_advance_by | left out | use of unstable library feature `iter_advance_by`
+alloctests/tests/vec test_into_iter_drop_allocator | left out | cannot find trait `Allocator` in this scope
+alloctests/tests/vec test_into_iter_zst | left out | use of unstable library feature `iter_advance_by`
+alloctests/tests/vec test_from_iter_specialization | fails | it panics: assertion `left == right` failed
+alloctests/tests/vec test_from_iter_partially_drained_in_place_specialization | fails | it panics: assertion `left == right` failed
+alloctests/tests/vec test_from_iter_specialization_with_iterator_adapters | left out | cannot find trait `InPlaceIterable` in this scope
+alloctests/tests/vec test_in_place_specialization_step_up_down | left out | cannot find trait `InPlaceIterable` in this scope
+alloctests/tests/vec test_from_iter_specialization_head_tail_drop | fails | it panics: assertion `left == right` failed: specialization was applied
+alloctests/tests/vec test_from_iter_specialization_panic_during_iteration_drops | fails | it panics: aborting iteration
+alloctests/tests/vec test_from_iter_specialization_panic_during_drop_doesnt_leak | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec from_into_inner | fails | it panics: assertion `left == right` failed
+alloctests/tests/vec extract_if_consumed_panic | fails | it panics: panic at index: 2
+alloctests/tests/vec extract_if_debug | fails | it panics: assertion `left == right` failed
+alloctests/tests/vec test_try_with_capacity | left out | use of unstable library feature `try_with_capacity`
+alloctests/tests/vec test_try_reserve | left out | use of unstable library feature `try_reserve_kind`: Uncertain how much info should be exposed
+alloctests/tests/vec test_try_reserve_exact | left out | use of unstable library feature `try_reserve_kind`: Uncertain how much info should be exposed
+alloctests/tests/vec vec_macro_repeating_null_raw_fat_pointer | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+alloctests/tests/vec partialeq_vec_and_prim | left out | cannot find function `assert_eq_vec_and_slice` in this scope
+alloctests/tests/vec test_zero_sized_capacity | fails | it panics: assertion `left == right` failed
+alloctests/tests/vec test_vec_dedup | left out | use of unstable library feature `slice_partition_dedup`
+alloctests/tests/vec test_vec_dedup_panicking | fails | it panics: assertion failed: self.index != 4
+alloctests/tests/vec test_extend_from_within_panicking_clone | fails | it panics: panic! at the clone
+alloctests/tests/vec test_box_zero_allocator | left out | cannot find trait `Allocator` in this scope
+alloctests/tests/vec test_peek_mut | left out | cannot find type `PeekMut` in this scope
+alloctests/tests/vec const_heap | left out | use of unstable library feature `const_heap`
+alloctests/tests/vec const_make_global_empty_or_zst_regression | left out | use of unstable library feature `const_heap`
+alloctests/tests/vec_deque test_into_iter | left out | use of unstable library feature `iter_advance_by`
+alloctests/tests/vec_deque test_hash | left out | cannot find function `hash` in this scope
+alloctests/tests/vec_deque test_hash_after_rotation | left out | cannot find function `hash` in this scope
+alloctests/tests/vec_deque test_drop | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec_deque test_drop_with_pop | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec_deque test_drop_clear | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec_deque test_drop_panic | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec_deque test_append_zst_capacity_overflow | fails | it ended with -5 and should panic
+alloctests/tests/vec_deque test_is_empty | left out | use of unstable library feature `exact_size_is_empty`
+alloctests/tests/vec_deque test_try_with_capacity | left out | use of unstable library feature `try_with_capacity`
+alloctests/tests/vec_deque test_try_reserve | left out | use of unstable library feature `try_reserve_kind`: Uncertain how much info should be exposed
+alloctests/tests/vec_deque test_try_reserve_exact | left out | use of unstable library feature `try_reserve_kind`: Uncertain how much info should be exposed
+alloctests/tests/vec_deque test_try_fold_exhaust_wrap | left out | use of unstable library feature `exact_size_is_empty`
+alloctests/tests/vec_deque truncate_leak | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec_deque truncate_front_leak | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec_deque test_drain_leak | left out | cannot find macro `struct_with_counted_drop` in this scope
+alloctests/tests/vec_deque test_collect_from_into_iter_keeps_allocation | fails | it panics: assertion `left == right` failed
+alloctests/tests/vec_deque test_truncate_front | left out | use of unstable library feature `vec_deque_truncate_front`
+alloctests/tests/vec_deque test_extend_from_within | left out | use of unstable library feature `vec_deque_truncate_front`
+alloctests/tests/vec_deque test_extend_from_within_clone | left out | use of unstable library feature `vec_deque_truncate_front`
+alloctests/tests/vec_deque test_extend_from_within_clone_panic | left out | use of unstable library feature `vec_deque_truncate_front`
+alloctests/tests/vec_deque test_prepend_from_within | left out | use of unstable library feature `vec_deque_truncate_front`
+alloctests/tests/vec_deque test_prepend_from_within_clone | left out | use of unstable library feature `vec_deque_truncate_front`
+alloctests/tests/vec_deque test_prepend_from_within_clone_panic | left out | use of unstable library feature `vec_deque_truncate_front`
+alloctests/tests/vec_deque test_extend_and_prepend_from_within | left out | use of unstable library feature `vec_deque_truncate_front`
+alloctests/tests/vec_deque test_extend_front | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_extend_front_specialization_vec_into_iter | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_extend_front_specialization_copy_slice | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_extend_front_specialization_deque_drain | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_splice | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_splice_inclusive_range | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_splice_inclusive_range2 | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_splice_out_of_bounds | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_splice_inclusive_out_of_bounds | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_splice_items_zero_sized | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_splice_unbounded | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_splice_forget | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_splice_wrapping | left out | use of unstable library feature `deque_extend_front`
+alloctests/tests/vec_deque test_splice_wrapping_and_resize | left out | use of unstable library feature `deque_extend_front`
+coretests/tests/alloc const_unchecked_layout | doesn't build | this depends on itself, or on an item that has an error
+coretests/tests/alloc layout_errors | doesn't build | `Layout` has no method `repeat` in scope
+coretests/tests/any any_unsized | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/any distinct_type_names | doesn't build | `T` doesn't implement `Any`, since `T` doesn't implement `Spelled`
+coretests/tests/any dyn_type_name | left out | it panics: assertion `left == right` failed
+coretests/tests/array iterator_len | left out | use of unstable library feature `exact_size_is_empty`
+coretests/tests/array array_default_impl_avoids_leaks_on_panic | fails | it panics: bomb limit exceeded
+coretests/tests/array array_map_drop_safety | fails | it panics: assertion failed: nth < num_to_create
+coretests/tests/array array_try_from_fn | left out | use of unstable library feature `array_try_from_fn`
+coretests/tests/array array_try_from_fn_drops_inserted_elements_on_err | left out | use of unstable library feature `array_try_from_fn`
+coretests/tests/array array_try_from_fn_drops_inserted_elements_on_panic | left out | use of unstable library feature `array_try_from_fn`
+coretests/tests/array array_split_array_mut | left out | use of unstable library feature `split_array`: return type should have array as 2nd element
+coretests/tests/array array_rsplit_array_mut | left out | use of unstable library feature `split_array`: return type should have array as 2nd element
+coretests/tests/array array_split_array_ref_out_of_bounds | left out | use of unstable library feature `split_array`: return type should have array as 2nd element
+coretests/tests/array array_split_array_mut_out_of_bounds | left out | use of unstable library feature `split_array`: return type should have array as 2nd element
+coretests/tests/array array_rsplit_array_ref_out_of_bounds | left out | use of unstable library feature `split_array`: return type should have array as 2nd element
+coretests/tests/array array_rsplit_array_mut_out_of_bounds | left out | use of unstable library feature `split_array`: return type should have array as 2nd element
+coretests/tests/array array_intoiter_advance_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/array array_intoiter_advance_back_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/array array_into_iter_fold | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/array array_into_iter_rfold | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/array array_map_drops_unmapped_elements_on_panic | doesn't build | nothing named `array_map_drops_unmapped_elements_on_panic` is in scope
+coretests/tests/array array_map_drops_unmapped_zst_elements_on_panic | left out | use of unstable library feature `reentrant_lock`
+coretests/tests/array const_array_ops | left out | use of unstable library feature `array_try_from_fn`
+coretests/tests/array extra_const_array_ops | left out | const closures are experimental
+coretests/tests/ascii test_make_ascii_upper_case | doesn't build | `&str` has no method `make_ascii_uppercase` in scope
+coretests/tests/ascii test_is_ascii_octdigit | left out | use of unstable library feature `is_ascii_octdigit`
+coretests/tests/ascii ascii_ctype_const | left out | use of unstable library feature `is_ascii_octdigit`
+coretests/tests/ascii test_escape_ascii_iter | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/ascii test_invalid_u8 | left out | use of unstable library feature `ascii_char`
+coretests/tests/atomic store_illegal_rt_store_acquire_ordering | fails | it ended with 0 and should panic
+coretests/tests/atomic store_illegal_rt_store_acq_rel_ordering | fails | it ended with 0 and should panic
+coretests/tests/atomic store_illegal_rt_load_release_ordering | fails | it ended with 0 and should panic
+coretests/tests/atomic store_illegal_rt_load_acq_rel_ordering | fails | it ended with 0 and should panic
+coretests/tests/atomic ptr_add_null | doesn't build | `Atomic<*mut i64>` has no method `fetch_ptr_add` in scope
+coretests/tests/atomic ptr_add_data | doesn't build | `Atomic<*mut i64>` has no method `fetch_ptr_add` in scope
+coretests/tests/atomic ptr_bitops | doesn't build | `Atomic<*mut i64>` has no method `fetch_or` in scope
+coretests/tests/atomic ptr_bitops_tagging | doesn't build | `Atomic<*mut Tagme>` has no method `fetch_or` in scope
+coretests/tests/atomic atomic_compare_exchange_illegal_acq_rel | fails | it ended with 0 and should panic
+coretests/tests/atomic atomic_compare_exchange_illegal_release | fails | it ended with 0 and should panic
+coretests/tests/atomic atomic_compare_exchange_weak_illegal_acq_rel | fails | it ended with 0 and should panic
+coretests/tests/atomic atomic_compare_exchange_weak_illegal_release | fails | it ended with 0 and should panic
+coretests/tests/bool test_bool_to_option | left out | cannot call conditionally-const method `core::bool::<impl bool>::then_some::<i32>` in constants
+coretests/tests/bool test_bool_to_result | left out | cannot call conditionally-const method `core::bool::<impl bool>::ok_or::<i32>` in constants
+coretests/tests/cell ref_clone_updates_flag | doesn't build | `Ref<i32>` doesn't implement `Clone`
+coretests/tests/cell ref_map_split_updates_flag | doesn't build | this type or trait has no member `map_split`
+coretests/tests/cell ref_map_split | doesn't build | this type or trait has no member `map_split`
+coretests/tests/cell ref_mut_map_split | doesn't build | expected `(&mut [i32; 1], &mut [i32; 1])`, found `(&mut [i32], &mut [i32])`
+coretests/tests/cell as_ptr | doesn't build | `RefCell<usize>` has no method `as_ptr` in scope
+coretests/tests/cell unsafe_cell_unsized | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/cell refcell_unsized | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/cell refcell_ref_coercion | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/cell refcell_borrow | left out | `std::cell::RefCell::<T>::try_borrow` is not yet stable as a const fn
+coretests/tests/cell refcell_borrow_mut | left out | `std::cell::RefCell::<T>::try_borrow` is not yet stable as a const fn
+coretests/tests/cell refcell_replace | left out | `std::cell::RefCell::<T>::replace` is not yet stable as a const fn
+coretests/tests/cell refcell_swap | left out | `std::cell::RefCell::<T>::swap` is not yet stable as a const fn
+coretests/tests/char test_convert_const | left out | cannot call conditionally-const associated function `<u32 as From<char>>::from` in constant functions
+coretests/tests/char test_is_cased | left out | use of unstable library feature `titlecase`
+coretests/tests/char test_char_case | left out | use of unstable library feature `titlecase`
+coretests/tests/char test_is_titlecase | left out | use of unstable library feature `titlecase`
+coretests/tests/char titlecase_fast_path | left out | use of unstable library feature `titlecase`
+coretests/tests/char at_most_one_case | left out | use of unstable library feature `titlecase`
+coretests/tests/char test_to_casefold_unnormalized | left out | use of unstable library feature `casefold`
+coretests/tests/char test_decode_utf16_size_hint | fails | it panics: called `Option::unwrap()` on a `None` value
+coretests/tests/char test_as_ascii_invalid | left out | use of unstable library feature `ascii_char`
+coretests/tests/char test_encode_utf8_raw_buffer_too_small | left out | use of unstable library feature `char_internals`: exposed only for libstd
+coretests/tests/char test_encode_utf16_raw_buffer_too_small | left out | use of unstable library feature `char_internals`: exposed only for libstd
+coretests/tests/clone test_clone_to_uninit_slice_success | left out | no method named `clone_to_uninit` found for slice `[String]` in the current scope
+coretests/tests/clone test_clone_to_uninit_slice_drops_on_panic | left out | no method named `clone_to_uninit` found for slice `[CountsDropsAndPanics]` in the current scope
+coretests/tests/clone test_clone_to_uninit_str | left out | no method named `clone_to_uninit` found for reference `&str` in the current scope
+coretests/tests/clone test_clone_to_uninit_cstr | left out | no method named `clone_to_uninit` found for reference `&CStr` in the current scope
+coretests/tests/clone cstr_metadata_is_length_with_nul | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/clone test_const_clone | left out | the type `f16` is unstable
+coretests/tests/cmp minmax_by_compare_argument_order | left out | use of unstable library feature `cmp_minmax`
+coretests/tests/ffi/cstr const_default | left out | cannot call conditionally-const associated function `<&CStr as Default>::default` in constants
+coretests/tests/ffi/cstr display | left out | use of unstable library feature `cstr_display`
+coretests/tests/fmt/mod test_lifetime | doesn't build | a value is dropped while it is borrowed
+coretests/tests/fmt/mod test_pointer_formats_data_pointer | doesn't build | expected `*const _`, found `&str`
+coretests/tests/fmt/mod test_fmt_debug_of_raw_pointers | doesn't build | nothing named `slice_from_raw_parts` is in scope
+coretests/tests/fmt/mod test_estimated_capacity | left out | use of unstable library feature `fmt_internals`
+coretests/tests/fmt/mod test_maybe_uninit_short | doesn't build | `MaybeUninit<u32>` doesn't implement `Debug`
+coretests/tests/fmt/mod formatting_options_ctor | left out | use of unstable library feature `formatting_options`
+coretests/tests/fmt/mod formatting_options_flags | left out | use of unstable library feature `formatting_options`
+coretests/tests/fmt/num test_rt_width_too_long | fails | it ended with 0 and should panic
+coretests/tests/hash/mod test_writer_hasher | left out | use of unstable library feature `hasher_prefixfree_extras`
+coretests/tests/hash/mod test_indirect_hasher | left out | use of unstable library feature `hasher_prefixfree_extras`
+coretests/tests/hint select_unpredictable_drop | left out | const trait impls are experimental
+coretests/tests/intrinsics test_typeid_unsized_types | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/intrinsics test_assume_can_be_in_const_contexts | left out | cannot find function `assume` in this scope
+coretests/tests/intrinsics test_write_bytes_in_const_contexts | doesn't build | nothing named `intrinsics` is in scope
+coretests/tests/intrinsics test_hints_in_const_contexts | left out | use of unstable library feature `core_intrinsics`
+coretests/tests/intrinsics test_const_allocate_at_runtime | left out | use of unstable library feature `core_intrinsics`: intrinsics are unlikely to ever be stabilized, instead they should be used through stabilized interfaces in the rest of the standard library
+coretests/tests/intrinsics test_const_deallocate_at_runtime | left out | use of unstable library feature `core_intrinsics`
+coretests/tests/intrinsics test_three_way_compare_in_const_contexts | left out | use of unstable library feature `core_intrinsics`: intrinsics are unlikely to ever be stabilized, instead they should be used through stabilized interfaces in the rest of the standard library
+coretests/tests/intrinsics carrying_mul_add_fallback_u32 | left out | use of unstable library feature `core_intrinsics_fallbacks`: The fallbacks will never be stable, as they exist only to be called by the fallback MIR, but they're exported so they can be tested on platforms where the fallback MIR isn't actually used
+coretests/tests/intrinsics carrying_mul_add_fallback_i32 | left out | use of unstable library feature `core_intrinsics_fallbacks`: The fallbacks will never be stable, as they exist only to be called by the fallback MIR, but they're exported so they can be tested on platforms where the fallback MIR isn't actually used
+coretests/tests/intrinsics carrying_mul_add_fallback_u128 | left out | use of unstable library feature `core_intrinsics_fallbacks`: The fallbacks will never be stable, as they exist only to be called by the fallback MIR, but they're exported so they can be tested on platforms where the fallback MIR isn't actually used
+coretests/tests/intrinsics carrying_mul_add_fallback_i128 | left out | use of unstable library feature `core_intrinsics_fallbacks`: The fallbacks will never be stable, as they exist only to be called by the fallback MIR, but they're exported so they can be tested on platforms where the fallback MIR isn't actually used
+coretests/tests/intrinsics test_type_id_vtable | left out | cannot find type `DynMetadata` in this scope
+coretests/tests/iter/adapters/chain test_iterator_chain_advance_by | left out | cannot find type `Unfuse` in this scope
+coretests/tests/iter/adapters/chain test_iterator_chain_advance_back_by | left out | cannot find type `Unfuse` in this scope
+coretests/tests/iter/adapters/chain test_iterator_chain_size_hint | left out | cannot find struct, variant or union type `Toggle` in this scope
+coretests/tests/iter/adapters/chain test_iterator_chain_unfused | left out | cannot find struct, variant or union type `Toggle` in this scope
+coretests/tests/iter/adapters/enumerate test_iterator_enumerate_advance_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/adapters/enumerate test_empty_iterator_enumerate_next_index | left out | use of unstable library feature `next_index`
+coretests/tests/iter/adapters/filter test_next_chunk_does_not_leak | left out | use of unstable library feature `iter_next_chunk`
+coretests/tests/iter/adapters/filter test_next_chunk_back_does_not_leak | left out | use of unstable library feature `iter_next_chunk`
+coretests/tests/iter/adapters/flatten test_flatten_advance_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/adapters/flatten test_flatten_non_fused_outer | left out | cannot find type `NonFused` in this scope
+coretests/tests/iter/adapters/flatten test_flatten_non_fused_inner | left out | cannot find type `NonFused` in this scope
+coretests/tests/iter/adapters/flatten test_trusted_len_flatten | left out | use of unstable library feature `trusted_len`
+coretests/tests/iter/adapters/flatten test_flatten_count | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/adapters/flatten test_flatten_last | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/adapters/flatten test_flatten_one_shot | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/adapters/flatten test_flatten_one_shot_rev | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/adapters/flatten test_flatten_one_shot_arrays | fails | it panics: assertion `left == right` failed
+coretests/tests/iter/adapters/peekable test_iterator_peekable_next_if_eq | doesn't build | expected `&String`, found `&str`
+coretests/tests/iter/adapters/peekable test_iterator_peekable_remember_peek_none_1 | left out | cannot find type `CycleIter` in this scope
+coretests/tests/iter/adapters/peekable test_iterator_peekable_remember_peek_none_2 | left out | cannot find type `CycleIter` in this scope
+coretests/tests/iter/adapters/peekable test_iterator_peekable_remember_peek_none_3 | left out | cannot find type `CycleIter` in this scope
+coretests/tests/iter/adapters/peekable test_peekable_non_fused | left out | cannot find type `NonFused` in this scope
+coretests/tests/iter/adapters/peekable test_peekable_next_if_map_panic | doesn't build | this method takes 2 generic arguments
+coretests/tests/iter/adapters/skip test_skip_advance_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/adapters/skip test_skip_non_fused | left out | cannot find type `Unfuse` in this scope
+coretests/tests/iter/adapters/skip test_skip_non_fused_nth_overflow | left out | cannot find type `Unfuse` in this scope
+coretests/tests/iter/adapters/step_by test_iterator_step_by_nth_overflow | fails | it took too long
+coretests/tests/iter/adapters/step_by test_iterator_step_by_size_hint | left out | specialization is experimental
+coretests/tests/iter/adapters/take test_take_advance_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/adapters/take test_exact_size_take_repeat | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/adapters/take test_exact_size_take_repeat_with | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/adapters/take test_reverse_on_zip | doesn't build | `Take<Repeat<i32>>` doesn't implement `DoubleEndedIterator<Item = i32>`, since `Repeat<i32>` doesn't implement `ExactSizeIterator<Item = i32>`
+coretests/tests/iter/adapters/zip test_zip_cloned_sideffectful | left out | cannot find type `CountClone` in this scope
+coretests/tests/iter/adapters/zip test_zip_trusted_random_access_composition | left out | use of unstable library feature `trusted_random_access`
+coretests/tests/iter/adapters/zip test_nested_zip_panic_safety | doesn't build | nothing named `test_nested_zip_panic_safety` is in scope
+coretests/tests/iter/mod test_const_iter | left out | cannot use `for` loop on `Option<i32>` in constants
+coretests/tests/iter/range test_ascii_char_range | left out | cannot find type `AsciiChar` in this scope
+coretests/tests/iter/range test_range_from_take | left out | cannot find function `is_trusted_len` in this scope
+coretests/tests/iter/range test_range_inclusive_nth | left out | use of unstable library feature `exact_size_is_empty`
+coretests/tests/iter/range test_range_inclusive_nth_back | left out | use of unstable library feature `exact_size_is_empty`
+coretests/tests/iter/range test_range_advance_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/range test_range_trusted_random_access | left out | use of unstable library feature `trusted_random_access`
+coretests/tests/iter/range test_nonzero_range | doesn't build | `RangeInclusive<NonZero<usize>>` doesn't have the method `step_by` of `Iterator`, since `NonZero<usize>` doesn't implement `Step`
+coretests/tests/iter/sources test_repeat_take | left out | cannot find function `is_trusted_len` in this scope
+coretests/tests/iter/sources test_repeat_count | fails | it took too long
+coretests/tests/iter/sources test_repeat_last | fails | it took too long
+coretests/tests/iter/sources test_repeat_with_take | left out | cannot find function `is_trusted_len` in this scope
+coretests/tests/iter/sources test_once_with | left out | cannot find type `Cell` in this scope
+coretests/tests/iter/sources test_repeat_n_drop | left out | cannot find type `Cell` in this scope
+coretests/tests/iter/sources test_repeat_n_default | doesn't build | this type or trait has no member `default`
+coretests/tests/iter/traits/iterator test_cmp_by | left out | use of unstable library feature `iter_order_by`
+coretests/tests/iter/traits/iterator test_partial_cmp_by | left out | use of unstable library feature `iter_order_by`
+coretests/tests/iter/traits/iterator test_eq_by | left out | use of unstable library feature `iter_order_by`
+coretests/tests/iter/traits/iterator test_iterator_advance_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/traits/iterator test_iterator_advance_back_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/traits/iterator test_iterator_rev_advance_back_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/traits/iterator test_try_find | left out | use of unstable library feature `try_find`
+coretests/tests/iter/traits/iterator test_try_find_api_usability | left out | use of unstable library feature `try_find`
+coretests/tests/iter/traits/iterator test_partition | left out | use of unstable library feature `iter_partition_in_place`
+coretests/tests/iter/traits/iterator test_iterator_rev_advance_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/iter/traits/iterator test_try_reduce | left out | use of unstable library feature `iterator_try_reduce`
+coretests/tests/iter/traits/iterator test_try_collect | left out | use of unstable library feature `iterator_try_collect`
+coretests/tests/iter/traits/iterator test_collect_into | left out | use of unstable library feature `iter_collect_into`
+coretests/tests/iter/traits/iterator iter_try_collect_uses_try_fold_not_next | left out | use of unstable library feature `try_trait_v2`
+coretests/tests/iter/traits/iterator test_next_chunk | left out | use of unstable library feature `iter_next_chunk`
+coretests/tests/iter/traits/iterator test_next_chunk_back | left out | use of unstable library feature `iter_next_chunk`
+coretests/tests/iter/traits/iterator test_next_chunk_untrusted | left out | use of unstable library feature `iter_next_chunk`
+coretests/tests/iter/traits/iterator test_next_chunk_back_untrusted | left out | use of unstable library feature `iter_next_chunk`
+coretests/tests/iter/traits/iterator test_collect_into_tuples | left out | use of unstable library feature `iter_collect_into`
+coretests/tests/iter/traits/iterator test_collect_for_tuples | doesn't build | `(Vec<i32, Global>, Vec<i32, Global>, Vec<i32, Global>)` doesn't implement `FromIterator<(i32, i32, i32)>`
+coretests/tests/lazy lazy_force_mut_panic | left out | it panics with `explicit panic`, and not with `LazyCell instance has previously been poisoned`
+coretests/tests/macros cfg_select_basic | doesn't build | no macro named `cfg_select` is in scope
+coretests/tests/macros cfg_select_debug_assertions | doesn't build | no macro named `cfg_select` is in scope
+coretests/tests/macros cfg_select_no_duplication_on_64 | doesn't build | no macro named `cfg_select` is in scope
+coretests/tests/macros cfg_select_options | left out | none of the predicates in this `cfg_select` evaluated to true
+coretests/tests/macros cfg_select_two_functions | doesn't build | no macro named `cfg_select` is in scope
+coretests/tests/macros temporary_scope_introduction | doesn't build | nothing named `assert_matches` is in scope
+coretests/tests/mem size_of_16 | left out | cannot find function `size_of_16` in this scope
+coretests/tests/mem size_of_32 | left out | cannot find function `size_of_32` in this scope
+coretests/tests/mem align_of_16 | left out | cannot find function `align_of_16` in this scope
+coretests/tests/mem align_of_32 | left out | cannot find function `align_of_32` in this scope
+coretests/tests/mem align_of_val_raw_packed | left out | use of unstable library feature `ptr_metadata`
+coretests/tests/mem test_transmute_copy_grow_panics | doesn't build | nothing named `test_transmute_copy_grow_panics` is in scope
+coretests/tests/mem uninit_array_assume_init | left out | the `!` type is experimental
+coretests/tests/mem uninit_write_copy_of_slice | doesn't build | `[MaybeUninit<i32>; 64]` has no method `write_copy_of_slice` in scope
+coretests/tests/mem uninit_write_copy_of_slice_panic_lt | doesn't build | `[MaybeUninit<_>; 64]` has no method `write_copy_of_slice` in scope
+coretests/tests/mem uninit_write_copy_of_slice_panic_gt | doesn't build | `[MaybeUninit<_>; 64]` has no method `write_copy_of_slice` in scope
+coretests/tests/mem uninit_write_clone_of_slice | doesn't build | `[MaybeUninit<i32>; 64]` has no method `write_clone_of_slice` in scope
+coretests/tests/mem uninit_write_clone_of_slice_panic_lt | doesn't build | `[MaybeUninit<_>; 64]` has no method `write_clone_of_slice` in scope
+coretests/tests/mem uninit_write_clone_of_slice_panic_gt | doesn't build | `[MaybeUninit<_>; 64]` has no method `write_clone_of_slice` in scope
+coretests/tests/mem uninit_write_clone_of_slice_mid_panic | doesn't build | nothing named `uninit_write_clone_of_slice_mid_panic` is in scope
+coretests/tests/mem uninit_write_clone_of_slice_no_drop | doesn't build | `[MaybeUninit<_>; 1]` has no method `write_clone_of_slice` in scope
+coretests/tests/mem uninit_write_filled | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_filled_panic_drop | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_filled_no_drop_clones | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_with | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_with_mid_panic | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_with_no_drop | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_iter | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_iter_partial | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_iter_overfill | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_iter_empty | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_iter_mid_panic | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem uninit_write_iter_no_drop | left out | use of unstable library feature `maybe_uninit_fill`
+coretests/tests/mem offset_of_union | doesn't build | unions aren't supported yet
+coretests/tests/mem offset_of_dst | left out | extern types are experimental
+coretests/tests/mem offset_of_packed | doesn't build | a field that is aligned to more than its struct's `packed` allows isn't supported yet
+coretests/tests/mem const_maybe_uninit_zeroed | doesn't build | a constant or a static that holds a raw pointer can't borrow a temporary yet
+coretests/tests/mem drop_guards_only_dropped_by_closure_when_run | left out | use of unstable library feature `drop_guard`
+coretests/tests/mem drop_guard_into_inner | left out | use of unstable library feature `drop_guard`
+coretests/tests/mem drop_guard_always_drops_value_if_closure_drop_unwinds | left out | use of unstable library feature `drop_guard`
+coretests/tests/net/ip_addr test_from_str_socket_addr | left out | cannot find function `sa4` in this scope
+coretests/tests/net/ip_addr ip_properties | left out | use of unstable library feature `ip`
+coretests/tests/net/ip_addr ipv4_properties | left out | use of unstable library feature `ip`
+coretests/tests/net/ip_addr ipv6_properties | left out | use of unstable library feature `ip`
+coretests/tests/net/ip_addr cmp | doesn't build | expected `Ipv4Addr`, found `IpAddr`
+coretests/tests/net/ip_addr ipv4_const | left out | use of unstable library feature `ip`
+coretests/tests/net/ip_addr ipv6_const | left out | cannot find type `Ipv6MulticastScope` in this scope
+coretests/tests/net/ip_addr ip_const | left out | use of unstable library feature `ip`
+coretests/tests/nonzero test_from_ascii_radix | left out | use of unstable library feature `int_from_ascii`
+coretests/tests/nonzero test_from_ascii | left out | use of unstable library feature `int_from_ascii`
+coretests/tests/nonzero test_from_str_radix | doesn't build | this type or trait has no member `from_str_radix`
+coretests/tests/nonzero test_nonzero_from_int_on_err | left out | use of unstable library feature `try_from_int_error_kind`
+coretests/tests/nonzero nonzero_const | left out | cannot call conditionally-const associated function `<u8 as From<NonZero<u8>>>::from` in constants
+coretests/tests/nonzero test_nonzero_fmt | doesn't build | `NonZero<i32>` doesn't implement `LowerExp`
+coretests/tests/nonzero test_nonzero_highest_one | doesn't build | `NonZero<i8>` has no method `highest_one` in scope
+coretests/tests/nonzero test_nonzero_lowest_one | doesn't build | `NonZero<i8>` has no method `lowest_one` in scope
+coretests/tests/ops test_one_sided_range_bound | left out | no method named `bound` found for struct `RangeTo<Idx>` in the current scope
+coretests/tests/ops deref_mut_on_ref | doesn't build | `Deref` and `Fn` for pointers, and some operators' impls for numbers aren't supported yet
+coretests/tests/ops deref_on_ref | doesn't build | `Deref` and `Fn` for pointers, and some operators' impls for numbers aren't supported yet
+coretests/tests/ops test_not_never | doesn't build | this operator doesn't apply to `!`
+coretests/tests/ops/control_flow control_flow_discriminants_match_result | left out | cannot find function `discriminant_value` in this scope
+coretests/tests/option test_and | left out | cannot call conditionally-const method `std::option::Option::<isize>::and::<isize>` in constants
+coretests/tests/option test_option_as_deref_mut | doesn't build | `&mut String` doesn't implement `ToTarget<Target = _>`
+coretests/tests/option const_get_or_insert_default | left out | cannot call conditionally-const method `std::option::Option::<Vec<bool>>::get_or_insert_default` in constants
+coretests/tests/option const_get_or_insert_with | left out | cannot call conditionally-const method `std::option::Option::<Vec<bool>>::get_or_insert_with::<fn() -> Vec<bool> {Vec::<bool>::new}>` in constants
+coretests/tests/ptr test_const_from_raw_parts | doesn't build | expected `&[u8]`, found `&_`
+coretests/tests/ptr test_is_null | left out | extern types are experimental
+coretests/tests/ptr test_as_ref | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/ptr test_as_mut | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/ptr test_unsized_nonnull | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/ptr test_const_nonnull_new | doesn't build | only a `const fn` can be called here, and no thread local can be used
+coretests/tests/ptr test_variadic_fnptr | doesn't build | `...` isn't supported, in a variadic function or in a range
+coretests/tests/ptr align_offset_various_strides | doesn't build | a field that is aligned to more than its struct's `packed` allows isn't supported yet
+coretests/tests/ptr is_aligned | left out | use of unstable library feature `pointer_is_aligned_to`
+coretests/tests/ptr invalid_is_aligned | left out | use of unstable library feature `pointer_is_aligned_to`
+coretests/tests/ptr ptr_metadata | left out | extern types are experimental
+coretests/tests/ptr ptr_metadata_bounds | left out | cannot find trait `Freeze` in this scope
+coretests/tests/ptr pointee_metadata_debug | left out | use of unstable library feature `ptr_metadata`
+coretests/tests/ptr dyn_metadata | left out | use of unstable library feature `ptr_metadata`
+coretests/tests/ptr from_raw_parts | left out | use of unstable library feature `ptr_metadata`
+coretests/tests/ptr thin_box | left out | use of unstable library feature `ptr_metadata`
+coretests/tests/ptr nonnull_tagged_pointer_with_provenance | doesn't build | a constant can't depend on a generic parameter, except to forward a bound's constant, or its impl's const parameter (a `usize` in a trait's impl)
+coretests/tests/ptr test_const_copy_ptr | doesn't build | only a `const fn` can be called here, and no thread local can be used
+coretests/tests/ptr test_const_swap_ptr | doesn't build | a field that is aligned to more than its struct's `packed` allows isn't supported yet
+coretests/tests/ptr test_null_array_as_slice | left out | use of unstable library feature `array_ptr_get`
+coretests/tests/ptr test_ptr_from_raw_parts_in_const | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/ptr test_ptr_metadata_in_const | left out | use of unstable library feature `ptr_metadata`
+coretests/tests/ptr test_ptr_swap_nonoverlapping_is_untyped | doesn't build | only a `const fn` can be called here, and no thread local can be used
+coretests/tests/result test_into_ok | left out | the `!` type is experimental
+coretests/tests/result test_into_err | left out | the `!` type is experimental
+coretests/tests/result test_result_as_deref_mut | doesn't build | this has no size, so it has to be behind a reference, or in a type such as `Box`
+coretests/tests/result result_try_trait_v2_branch | left out | use of unstable library feature `try_trait_v2`
+coretests/tests/result test_const_result | left out | cannot call conditionally-const method `Result::<u8, u8>::is_ok_and::<fn(u8) -> bool {eq10}>` in constants
+coretests/tests/slice test_iterator_advance_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/slice test_iterator_advance_back_by | left out | use of unstable library feature `iter_advance_by`
+coretests/tests/slice test_array_windows_count | fails | it took too long
+coretests/tests/slice select_nth_unstable | left out | cannot find module or crate `rand` in this scope
+coretests/tests/slice test_slice_partition_dedup_by | left out | use of unstable library feature `slice_partition_dedup`
+coretests/tests/slice test_slice_partition_dedup_empty | left out | use of unstable library feature `slice_partition_dedup`
+coretests/tests/slice test_slice_partition_dedup_one | left out | use of unstable library feature `slice_partition_dedup`
+coretests/tests/slice test_slice_partition_dedup_multiple_ident | left out | use of unstable library feature `slice_partition_dedup`
+coretests/tests/slice test_slice_partition_dedup_partialeq | left out | use of unstable library feature `slice_partition_dedup`
+coretests/tests/slice split_as_slice | left out | use of unstable library feature `split_as_slice`
+coretests/tests/slice slice_split_once | left out | use of unstable library feature `slice_split_once`
+coretests/tests/slice slice_rsplit_once | left out | use of unstable library feature `slice_split_once`
+coretests/tests/slice test_slice_from_ptr_range | left out | use of unstable library feature `slice_from_ptr_range`
+coretests/tests/slice test_shift_left | left out | use of unstable library feature `slice_shift`
+coretests/tests/slice test_shift_right | left out | use of unstable library feature `slice_shift`
+coretests/tests/task waker_const | doesn't build | only a `const fn` can be called here, and no thread local can be used
+coretests/tests/time from_days_overflow | left out | use of unstable library feature `duration_constructors`
+coretests/tests/time from_weeks_overflow | left out | use of unstable library feature `duration_constructors`
+coretests/tests/time constructor_weeks | left out | use of unstable library feature `duration_constructors`
+coretests/tests/time constructor_days | left out | use of unstable library feature `duration_constructors`
+coretests/tests/time checked_sub | left out | use of unstable library feature `duration_constants`
+coretests/tests/time saturating_sub | left out | use of unstable library feature `duration_constants`
+coretests/tests/time div_duration_f32 | left out | use of unstable library feature `duration_constants`
+coretests/tests/time div_duration_f64 | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_const | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_mul_nan | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_mul_posinfinity | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_mul_neginfinity | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_div_nan | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_div_poszero | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_div_negzero | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_div_negative | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_boundaries | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_mul_negative | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_mul_overflow | left out | use of unstable library feature `duration_constants`
+coretests/tests/time duration_fp_div_overflow | left out | use of unstable library feature `duration_constants`
+coretests/tests/unicode alphabetic | left out | file not found for module `test_data`
+coretests/tests/unicode case_ignorable | left out | file not found for module `test_data`
+coretests/tests/unicode cf | left out | file not found for module `test_data`
+coretests/tests/unicode cn_planes_0_3 | left out | file not found for module `test_data`
+coretests/tests/unicode default_ignorable_code_point | left out | file not found for module `test_data`
+coretests/tests/unicode grapheme_extend | left out | file not found for module `test_data`
+coretests/tests/unicode lowercase | left out | file not found for module `test_data`
+coretests/tests/unicode lt | left out | file not found for module `test_data`
+coretests/tests/unicode n | left out | file not found for module `test_data`
+coretests/tests/unicode uppercase | left out | file not found for module `test_data`
+coretests/tests/unicode white_space | left out | file not found for module `test_data`
+coretests/tests/unicode to_lowercase | left out | file not found for module `test_data`
+coretests/tests/unicode to_uppercase | left out | file not found for module `test_data`
+coretests/tests/unicode to_titlecase | left out | file not found for module `test_data`
+coretests/tests/unicode to_casefold | left out | file not found for module `test_data`

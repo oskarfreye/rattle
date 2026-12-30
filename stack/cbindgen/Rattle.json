@@ -1,0 +1,7 @@
+{
+  "name": "cbindgen",
+  "version": "0.1.0",
+  "crates": {
+    "cbindgen": {"path": ".", "deps": ["std"]}
+  }
+}

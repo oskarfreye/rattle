@@ -1,0 +1,7 @@
+error: a trait of yours has a method `try_push`, so, as in Rust, a dot doesn't find the library's own on `Vec<u8, Global>`; to call that one, write `Vec::try_push(..)`
+  --> library_extra_method.rt:19:15
+   |
+19 |     let _ = v.try_push(1);
+   |               ^^^^^^^^
+
+found 1 error

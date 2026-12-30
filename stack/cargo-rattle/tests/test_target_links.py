@@ -83,7 +83,7 @@ class Links(test_prove.ProveBase):
 
     def test_clean_removes_the_link_and_never_what_it_leads_to(self):
         self.link_target()
-        status, _, err = self.run_in(self.folder, "clean")
+        status, _, err = self.clean(self.folder)
         self.assertEqual(status, 0, err)
         self.assertFalse((self.folder / "target").exists())
         self.untouched(err)
@@ -92,7 +92,7 @@ class Links(test_prove.ProveBase):
         (self.folder / "target").mkdir()
         if not make_link(self.folder / "target" / "release", self.victim):
             self.skipTest("this system does not allow a link here")
-        status, _, err = self.run_in(self.folder, "clean", "--release")
+        status, _, err = self.clean(self.folder, "--release")
         self.assertEqual(status, 0, err)
         self.assertFalse((self.folder / "target" / "release").exists())
         self.untouched(err)
@@ -160,12 +160,12 @@ class Depths(test_prove.ProveBase):
     def test_clean_with_a_link_for_target_is_refused_for_release_and_removes_the_link_otherwise(self):
         """`target` leads to a folder that has a `release`: only the link may go."""
         place = self.link_at()
-        status, out, err = self.run_in(self.folder, "clean", "--release")
+        status, out, err = self.clean(self.folder, "--release")
         self.assertEqual(status, 1, out + err)
         self.assertIn("is a link", err)
         self.untouched(err)
         self.assertTrue(cargo_rattle.is_link(place))
-        status, _, err = self.run_in(self.folder, "clean")
+        status, _, err = self.clean(self.folder)
         self.assertEqual(status, 0, err)
         self.assertFalse(os.path.lexists(place))
         self.untouched(err)
@@ -174,7 +174,7 @@ class Depths(test_prove.ProveBase):
         for where in (("debug",), ("release",), ("debug", "deeper"), ("packages", "x-1.0.0")):
             with self.subTest(link=where):
                 place = self.link_at(*where)
-                self.assertEqual(self.run_in(self.folder, "clean")[0], 0)
+                self.assertEqual(self.clean(self.folder)[0], 0)
                 self.assertFalse((self.folder / "target").exists())
                 self.untouched()
                 self.assertTrue(self.victim.is_dir())
@@ -183,7 +183,7 @@ class Depths(test_prove.ProveBase):
         for where in (("release",), ("release", "a"), ("release", "a", "b")):
             with self.subTest(link=where):
                 self.link_at(*where)
-                status, _, err = self.run_in(self.folder, "clean", "--release")
+                status, _, err = self.clean(self.folder, "--release")
                 self.assertEqual(status, 0, err)
                 self.assertFalse((self.folder / "target/release").exists())
                 self.untouched(err)
@@ -195,7 +195,7 @@ class Depths(test_prove.ProveBase):
         write(own / "release/keep.txt", "x")
         if not make_link(own / "release" / "inner", self.victim):
             self.skipTest("this system does not allow a link here")
-        status, _, err = self.run_in(self.folder, "clean", "--release", "--target-dir", str(own))
+        status, _, err = self.clean(self.folder, "--release", "--target-dir", str(own))
         self.assertEqual(status, 0, err)
         self.assertFalse((own / "release").exists())
         self.untouched(err)

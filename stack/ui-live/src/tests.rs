@@ -209,6 +209,23 @@ fn an_unknown_or_expired_session_gets_a_new_one() {
 }
 
 #[test]
+fn sessions_that_nobody_is_connected_to_lock_nobody_out() {
+    let (address, live) = serve(Live::new(|| 0).limits(Duration::from_secs(60), 2));
+    let mut dropped = Vec::new();
+    for _ in 0..2 {
+        let browser = Browser::open(&address, None);
+        dropped.push(browser.session.clone());
+        drop(browser);
+        thread::sleep(Duration::from_millis(200));
+    }
+    let third = Browser::open(&address, None);
+    assert_eq!(live.sessions(), 2);
+    // The one that left first made way; the other one is still there to come back to.
+    assert_eq!(Browser::open(&address, Some(&dropped[1])).session, dropped[1]);
+    assert!(!dropped.contains(&third.session));
+}
+
+#[test]
 fn a_second_connection_takes_the_session_over() {
     let (address, _live) = serve(Live::new(|| 0));
     let mut first = Browser::open(&address, None);
@@ -241,6 +258,20 @@ fn another_site_cannot_open_the_socket_and_sessions_are_capped() {
     let mut full = connect_with(&url, &[], &[("origin", &here)], &Options::default()).unwrap().socket;
     full.send_text("{}").unwrap();
     assert_eq!(full.recv().ok().flatten(), None, "no room for a second session");
+}
+
+#[test]
+fn a_socket_is_refused_by_what_the_browser_says_of_its_page() {
+    let (address, _live) = serve(Live::new(|| 0).over_tls());
+    let url = format!("ws://{address}/live");
+    let open = |headers: &[(&str, &str)]| connect_with(&url, &[], headers, &Options::default()).is_ok();
+    let (plain, over_tls) = (format!("http://{address}"), format!("https://{address}"));
+    assert!(!open(&[("origin", &plain)]), "a page over plain HTTP, of an app reached over TLS");
+    assert!(open(&[("origin", &over_tls)]));
+    for site in ["cross-site", "same-site"] {
+        assert!(!open(&[("origin", &over_tls), ("sec-fetch-site", site)]), "{site}");
+    }
+    assert!(open(&[("origin", &over_tls), ("sec-fetch-site", "same-origin")]));
 }
 
 #[test]

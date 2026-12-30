@@ -1,0 +1,12 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it always adds a page.
+#[total]
+pub fn page_count(items: u32, per_page: u32) -> u32
+    requires { 0 < per_page }
+    ensures enough { items ≤ result * per_page }
+    ensures no_spare { result * per_page < items + per_page }
+{
+    (items / per_page).saturating_add(1)
+}

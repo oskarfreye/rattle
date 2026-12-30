@@ -1,8 +1,11 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 """bazel_select.py: a change reaches the targets it can break, they are cut into even shards, and what does not fit is said."""
+import contextlib
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,6 +35,7 @@ def fake_graph(expr, cwd, bazel="bazel"):
 
 
 VERDICTS = set()     # what `kind("_verdict_test rule", ...)` answers
+CRATES = {}          # {package: the proved crates in it}, what `reach.UNTESTED_CRATES` answers for
 
 
 def fake_query(expr, cwd, bazel="bazel"):
@@ -39,8 +43,10 @@ def fake_query(expr, cwd, bazel="bazel"):
         return set(VERDICTS), []
     if expr.startswith("tests(//compiler:proved)"):
         return set(PROVED), []
-    every = {l for ls in TESTS.values() for l in ls}
-    if "rdeps" not in expr:
+    if expr == B.reach.UNTESTED_CRATES:
+        return {l for ls in CRATES.values() for l in ls}, []
+    every = {l for ls in (*TESTS.values(), *CRATES.values()) for l in ls}
+    if expr == B.reach.ALL_RATTLE or "set(//" not in expr:
         return every, []
     named = {p for p in TESTS if f"//{p}:*" in expr}
     todo = list(named)
@@ -49,13 +55,15 @@ def fake_query(expr, cwd, bazel="bazel"):
             if u not in named:
                 named.add(u)
                 todo.append(u)
-    return {l for p in named for l in TESTS[p]}, []
+    return {l for p in named for l in (*TESTS[p], *CRATES.get(p, []))}, []
 
 
 def repo(changed):
     tmp = tempfile.TemporaryDirectory()
     root = Path(tmp.name)
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    # Exercise the quoted-name case even if the developer turned it off globally.
+    subprocess.run(["git", "config", "core.quotePath", "true"], cwd=root, check=True)
     for f, t in FILES.items():
         (root / f).parent.mkdir(parents=True, exist_ok=True)
         (root / f).write_text(t)
@@ -74,6 +82,159 @@ def selection(changed, **kw):
         return B.select(root, "HEAD~1", "HEAD", query=fake_query, graph=fake_graph, timings={}, **kw)
 
 
+class Local(unittest.TestCase):
+    def setUp(self):
+        tmp, self.root = repo(["rattle/library/core/a.rt"])
+        self.addCleanup(tmp.cleanup)
+        self.said = io.StringIO()
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(contextlib.redirect_stdout(self.said))
+
+    def test_the_base_separates_committed_changes_from_edits_and_ignored_files(self):
+        root = self.root
+        (root / "rattle/library/std/b.rt").write_text("staged")
+        subprocess.run(GIT + ["add", "rattle/library/std/b.rt"], cwd=root, check=True)
+        (root / "rattle/tests/x/t.rt").unlink()
+        package = root / "rattle/tests/new"
+        package.mkdir()
+        (package / "BUILD").touch()
+        (root / ".git/info/exclude").write_text("ignored.rt\n")
+        (root / "rattle/compiler/ignored.rt").touch()
+        here = {"library/std", "tests/x", "tests/new"}
+        self.assertEqual(B.local_plan(root, "HEAD")[0].packages["rattle"], here)
+        self.assertEqual(B.local_plan(root, "HEAD~1")[0].packages["rattle"], here | {"library/core"})
+
+    def test_a_new_package_with_a_letter_outside_ascii_is_seen_and_selects_everything(self):
+        # git quotes such a path unless it is asked with -z, and a quoted path is in no workspace.
+        package = self.root / "rattle/tests/é"
+        package.mkdir()
+        (package / "BUILD").touch()
+        self.assertIn("rattle/tests/é/BUILD", B.local_plan(self.root, "HEAD")[0].full["rattle"])
+
+    def test_a_deleted_build_file_no_longer_claims_the_package(self):
+        (self.root / "rattle/tests/x/BUILD.bazel").unlink()
+        self.assertEqual(B.local_plan(self.root, "HEAD")[0].packages["rattle"], {""})
+
+    def test_a_removed_workspace_or_an_unknown_base_is_not_an_empty_success(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(B.main(["local", "--root", str(self.root), "--base", "not-a-commit"]), 2)
+        module = self.root / "stack/sample/MODULE.bazel"
+        module.parent.mkdir(parents=True)
+        module.touch()
+        subprocess.run(GIT + ["add", "stack"], cwd=self.root, check=True)
+        subprocess.run(GIT + ["commit", "-qm", "workspace"], cwd=self.root, check=True)
+        module.unlink()
+        with self.assertRaisesRegex(RuntimeError, "removed workspace"):
+            B.local_plan(self.root, "HEAD")
+
+    def test_a_partial_query_never_runs_a_subset(self):
+        (self.root / "rattle/library/std/b.rt").write_text("change")
+        done = subprocess.CompletedProcess([], 3, "//tests/x:one_test\n", "could not load a package")
+        with mock.patch.object(subprocess, "run", return_value=done):
+            with self.assertRaisesRegex(RuntimeError, "could not load a package"):
+                B.bazel_query("tests(//...)", self.root / "rattle", local_lockfile="--lockfile_mode=off")
+
+    def test_local_run_compares_with_the_compiler_not_the_selection_base(self):
+        rev = subprocess.check_output(GIT + ["rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        source = self.root / "rattle/compiler/c.rt"
+        source.write_text("changed")
+        subprocess.run(GIT + ["add", str(source)], cwd=self.root, check=True)
+        subprocess.run(GIT + ["commit", "-qm", "new compiler"], cwd=self.root, check=True)
+        # Only the test is edited since HEAD. The executable is older than HEAD, even if just copied here.
+        (self.root / "rattle/tests/x/t.rt").write_text("test")
+        with self.assertRaisesRegex(RuntimeError, "rattle/compiler/c.rt"):
+            B.local(self.root, "HEAD", "bazel", True, self.one_target, self.fail, lambda _: rev)
+
+    @staticmethod
+    def one_target(expr, cwd, bazel, *, local_lockfile):
+        return {"//tests/x:one_test"}, []
+
+    def test_new_staged_and_removed_sources_stop_a_run_but_not_a_listing(self):
+        rev = subprocess.check_output(GIT + ["rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        path = self.root / "rattle/compiler/é.rt"
+        path.write_text("new")
+        self.assertEqual(B.local(self.root, "HEAD", "bazel", False, self.one_target, self.fail, self.fail), 0)
+        for action in ("new", "staged", "removed"):
+            if action == "staged":
+                subprocess.run(GIT + ["add", str(path)], cwd=self.root, check=True)
+            if action == "removed":
+                path.unlink()
+                (self.root / "rattle/compiler/c.rt").unlink()
+            with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, "rattle/compiler/"):
+                B.local(self.root, "HEAD", "bazel", True, self.one_target, self.fail, lambda _: rev)
+
+    def test_an_unknown_build_is_not_a_match(self):
+        (self.root / "rattle/tests/x/t.rt").write_text("change")
+        for rev in (None, "unknown", "a" * 40 + "-dirty", "f" * 40):
+            with self.subTest(rev=rev), self.assertRaisesRegex(RuntimeError, "cannot compare"):
+                B.local(self.root, "HEAD", "bazel", True, self.one_target, self.fail, lambda _: rev)
+
+    def test_list_then_run_keeps_every_target_and_the_first_failure(self):
+        (self.root / "stack/sample").mkdir(parents=True)
+        (self.root / "stack/sample/MODULE.bazel").touch()
+        tests = {f"//tests/x:test_{n}" for n in range(750)}
+        calls = []
+
+        def ask(expr, cwd, bazel, *, local_lockfile):
+            if cwd.name == "sample":
+                return {"//:example"}, []
+            if expr == B.reach.UNTESTED_CRATES:
+                return {"//library/core:standalone"}, []
+            return tests | {"//library/core:standalone"}, []
+
+        def run(command, cwd):
+            path = Path(next(a.split("=", 1)[1] for a in command if a.startswith("--target_pattern_file=")))
+            calls.append((cwd.name, command[1], set(path.read_text().splitlines())))
+            return 7 if len(calls) == 1 else 0
+
+        self.assertEqual(B.local(self.root, "HEAD~1", "bazel", False, ask, run), 0)
+        self.assertIn("//library/core:standalone", self.said.getvalue())
+        self.assertEqual(calls, [])
+        base = subprocess.check_output(GIT + ["rev-parse", "HEAD~1"], cwd=self.root, text=True).strip()
+        self.assertEqual(B.local(self.root, "HEAD~1", "bazel", True, ask, run, lambda _: base), 7)
+        self.assertIn("library changes", self.said.getvalue())
+        self.assertEqual(calls, [("rattle", "test", tests), ("rattle", "build", {"//library/core:standalone"}),
+                                 ("sample", "build", {"//:example"})])
+
+    def test_local_uses_the_developers_resources_and_only_versioned_locks(self):
+        lock = "MODULE.bazel.lock"
+        (self.root / "rattle" / lock).touch()
+        subprocess.run(GIT + ["add", "rattle/" + lock], cwd=self.root, check=True)
+        stack = self.root / "stack/sample"
+        stack.mkdir(parents=True)
+        (stack / "MODULE.bazel").touch()
+        (stack / ".gitignore").write_text("/" + lock + "\n")
+        (stack / lock).write_text("left by an earlier build")
+        seen = set()
+
+        modes = {"rattle": "--lockfile_mode=error", "sample": "--lockfile_mode=off"}
+
+        def ask(expr, cwd, bazel, *, local_lockfile):
+            self.assertEqual(local_lockfile, modes[cwd.name])
+            return ({"//:crate"} if expr == B.reach.UNTESTED_CRATES else {"//:one", "//:crate"}), []
+
+        def run(command, cwd):
+            seen.add((cwd.name, command[1]))
+            self.assertIn(modes[cwd.name], command)
+            self.assertIn("checked=off", command)
+            self.assertIn("--keep_going", command)
+            for flag in command:
+                self.assertFalse(flag.startswith(("--jobs", "--local_resources", "--flaky_test_attempts")), flag)
+                self.assertNotIn("step_caches=", flag)
+            return 0
+
+        rev = subprocess.check_output(GIT + ["rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        self.assertEqual(B.local(self.root, "HEAD", "bazel", True, ask, run, lambda _: rev), 0)
+        self.assertEqual(seen, {("rattle", "test"), ("rattle", "build"), ("sample", "build")})
+
+    def test_docs_alone_need_no_bazel(self):
+        (self.root / "README.md").write_text("only docs")
+        self.assertEqual(B.main(["local", "--root", str(self.root), "--bazel", "no-bazel-here", "--run"]), 0)
+        self.assertIn("README.md", self.said.getvalue())
+        self.assertIn("nothing run", self.said.getvalue())
+
+
 class Selection(unittest.TestCase):
     def test_a_change_reaches_its_tests_and_those_of_the_packages_built_on_it(self):
         sel = selection(["rattle/library/core/a.rt"])
@@ -82,6 +243,14 @@ class Selection(unittest.TestCase):
     def test_a_change_to_a_leaf_reaches_only_its_own_tests(self):
         sel = selection(["rattle/tests/x/t.rt"])
         self.assertEqual(sorted(l for _, l in sel["tests"]), ["//tests/x:one_test", "//tests/x:two_test"])
+
+    def test_a_proved_crate_that_no_test_names_is_built_with_the_proofs(self):
+        with mock.patch.dict(CRATES, {"library/core": ["//library/core:alone"]}):
+            sel = selection(["rattle/library/core/a.rt"])
+        self.assertIn(("rattle", "//library/core:alone"), sel["proofs"])
+        self.assertNotIn(("rattle", "//library/core:alone"), sel["tests"])
+        planned = sum(s["seconds"] for s in B.split(sel, timings={"defaults": {"proofs": 1000}})["proofs"])
+        self.assertEqual(planned, B.CRATE_SECONDS)
 
     def test_the_members_of_the_proved_set_are_proofs_not_tests(self):
         sel = selection(["rattle/compiler/c.rt"])
@@ -267,6 +436,18 @@ class Heavy(unittest.TestCase):
         h, _, _ = B.heavy_targets("digraph mygraph {\n  \"//a:a\" -> \"//b:b\";\n}", ["//a:a", "//b:b"])
         self.assertEqual(h, [])
 
+    def test_the_shards_of_a_pull_request_hold_the_proofs_of_every_workspace(self):
+        # What a change to antt/ reached on 27 December 2026 (run 52134631535): with 16 shards, 5 targets of stack/crypto did not fit.
+        text = (B.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        budget, cap = map(int, re.search(r"--budget (\d+) --max-shards (\d+)", text).groups())
+        heavy = [("rattle", "//big:big_verdict_test")]
+        reached = {"rattle": 304, "stack/crypto": 77, "stack/http": 16}
+        sel = {"tests": [], "proofs": heavy + [(ws, f"//p{i:03}:t") for ws, n in reached.items() for i in range(n)],
+               "heavy": heavy, "notes": [], "errors": [], "reason": "", "full": {}}
+        timings = {"defaults": {"proofs": 100}}
+        self.assertEqual(B.split(sel, timings, budget=budget, cap=cap)["not_run"], [])
+        self.assertEqual(len(B.split(sel, timings, budget=2700, cap=16)["not_run"]), 5)
+
     def test_the_heavy_ones_are_one_shard_of_their_own_with_a_limit_of_their_own_and_it_comes_first(self):
         ws = "rattle"
         heavy = [(ws, "//compiler/cli/rattle:rattle_verdict_test"), (ws, "//compiler/cli/bootstrap:bootstrap_verdict_test")]
@@ -317,6 +498,52 @@ class Heavy(unittest.TestCase):
             for self.rc, self.out in ((0, ""), (3, "digraph mygraph {\n}\n"), (1, "")):
                 with self.assertRaises(RuntimeError):
                     B.graph_query("deps(//a:b)", t)
+
+
+class FullRun(unittest.TestCase):
+    # `select --all` on the tree of 29 December 2026: (targets, seconds of work) of each workspace, without the 4 heavy proofs.
+    COUNTS = {"tests": {"rattle": (4718, 32502)}, "proofs": {"rattle": (926, 39730), "stack/crypto": (83, 8300), "stack/http": (16, 1600)}}
+
+    def full_selection(self):
+        heavy = [("rattle", f"//compiler/heavy{i}:t") for i in range(4)]
+        sel = {"tests": [], "proofs": list(heavy), "heavy": heavy, "notes": [], "errors": [], "reason": "", "full": {}}
+        seconds = {}
+        for kind, by_ws in self.COUNTS.items():
+            for ws, (count, total) in by_ws.items():
+                for i in range(count):
+                    name = f"{ws}/{kind}{i:04}:t"
+                    sel[kind].append((ws, "//" + name))
+                    seconds[name] = total / count
+        return sel, {"targets": seconds}
+
+    def test_a_full_run_leaves_nothing_out_with_the_numbers_of_ci_and_of_the_night(self):
+        sel, timings = self.full_selection()
+        for workflow in ("ci.yml", "nightly.yml"):
+            text = (B.ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+            budget, cap = map(int, re.search(r"--budget (\d+) --max-shards (\d+)", text).groups())
+            out = B.split(sel, timings, budget=budget, cap=cap)
+            self.assertEqual(out["not_run"], [], workflow)
+            self.assertEqual(sum(len(s["labels"]) for s in out["proofs"]), 1029, workflow)
+
+    def test_a_target_left_out_of_a_full_run_makes_the_first_proof_shard_red_after_it_has_run(self):
+        calls = []
+        sh = {"all": True, "not_run": ["stack/crypto://a:b"], "tests": [], "proofs": [{"ws": "rattle", "labels": ["//a:b"], "seconds": 5}] * 2}
+        with tempfile.TemporaryDirectory() as t:
+            run = lambda cmd, cwd: calls.append(cmd) or 0
+            self.assertEqual(B.run_shard(sh, "proofs", 1, t, runner=run, free=lambda p: 100.0), 1)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(B.run_shard(sh, "proofs", 2, t, runner=run, free=lambda p: 100.0), 0)
+            self.assertEqual(B.run_shard(dict(sh, all=False), "proofs", 1, t, runner=run, free=lambda p: 100.0), 0)
+            self.assertEqual(B.run_shard(dict(sh, proofs=[]), "proofs", 1, t, runner=run), 1)
+
+    def test_select_all_says_that_it_is_a_full_run_and_the_summary_says_that_nothing_takes_the_rest(self):
+        tmp, root = repo(["rattle/library/core/a.rt"])
+        with tmp:
+            sel = B.select(root, None, "HEAD", everything=True, query=fake_query, graph=lambda *a, **k: chain_graph([], []), timings={})
+        out = B.split(sel, {}, cap=1)
+        self.assertTrue(out["all"])
+        self.assertIn("nothing takes them later", B.render(dict(out, not_run=["rattle://a:b"])))
+        self.assertIn("The nightly run takes them", B.render(dict(out, all=False, not_run=["rattle://a:b"])))
 
 
 class Warning(unittest.TestCase):
@@ -434,6 +661,9 @@ class Shards(unittest.TestCase):
         self.assertEqual(left, [])
         for s in out:
             self.assertLessEqual(len([l for l in slowest if "//" + l in s["labels"]]), 1)
+        for s in out:
+            if len(s["labels"]) > 1:
+                self.assertLessEqual(s["seconds"], 2700 * 4 / 3, s["labels"][:3])
         # (one target alone may be longer than a shard: then the shard is that target)
         self.assertLessEqual(max(s["seconds"] for s in out), max(2700 * 4 / 3, max(t["targets"].values())))
 
@@ -584,6 +814,30 @@ class Run(unittest.TestCase):
         sh = {"proofs": [{"ws": "stack/http", "labels": ["//a:b"], "seconds": 5}], "tests": []}
         with tempfile.TemporaryDirectory() as t:
             self.assertEqual(B.run_shard(sh, "proofs", 1, t, runner=lambda cmd, cwd: 4), 4)
+
+    def run_with(self, kind, statuses):
+        """The verbs that one shard of `rattle` calls, and its status, when Bazel answers `statuses` in turn."""
+        calls, left = [], list(statuses)
+        sh = {"proofs": [], "tests": [], kind: [{"ws": "rattle", "labels": ["//compiler:verdicts"], "seconds": 5}]}
+        with tempfile.TemporaryDirectory() as t:
+            rc = B.run_shard(sh, kind, 1, t, runner=lambda cmd, cwd: calls.append(cmd) or (left.pop(0) if left else 0), free=lambda p: 100.0)
+        return [c[1] for c in calls], rc, calls
+
+    def test_proof_targets_without_a_test_are_decided_by_a_build(self):
+        verbs, rc, calls = self.run_with("proofs", [4, 0])
+        self.assertEqual((verbs, rc), (["test", "build"], 0))
+        pattern = [a for a in calls[0] if a.startswith("--target_pattern_file=")]
+        self.assertEqual([a for a in calls[1] if a.startswith("--target_pattern_file=")], pattern)
+
+    def test_that_build_can_fail_the_shard(self):
+        self.assertEqual(self.run_with("proofs", [4, 1])[:2], (["test", "build"], 1))
+
+    def test_a_failed_proof_is_not_asked_again(self):
+        for status in (1, 3):
+            self.assertEqual(self.run_with("proofs", [status])[:2], (["test"], status))
+
+    def test_a_test_shard_without_a_test_stays_red(self):
+        self.assertEqual(self.run_with("tests", [4])[:2], (["test"], 4))
 
     def test_a_workspace_without_a_lock_file_updates_it_instead_of_stopping(self):
         with tempfile.TemporaryDirectory() as t:

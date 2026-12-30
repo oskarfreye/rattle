@@ -58,7 +58,7 @@ total = refl
 
 ## Getting started
 
-To try AnTT without building it, download `antt-x86_64-linux.tar.gz`, `antt-x86_64-windows.zip` or, for Apple silicon, `antt-aarch64-macos.tar.gz` from [the preview](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.2) and run `antt check lib` in the unpacked folder; the [main README](../README.md#get-started) has the checksum step. The preview is early and nobody has audited it. The rest of this section builds AnTT from source.
+To try AnTT without building it, download `antt-x86_64-linux.tar.gz`, `antt-x86_64-windows.zip` or, for Apple silicon, `antt-aarch64-macos.tar.gz` from [the preview](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.4) and run `antt check lib` in the unpacked folder; the [main README](../README.md#get-started) has the checksum step. The preview is early and nobody has audited it. The rest of this section builds AnTT from source.
 
 You will need [rustup](https://rustup.rs/), which fetches the Rust 1.99 nightly[^4] pinned in `rust-toolchain.toml`, and a C compiler, which is used to build `mimalloc`. We have only extensively tested AnTT on x86-64 Linux and can't vouch for compilation on other targets. In this project, CI also builds it on macOS arm64 ([building on macOS](docs/building-on-macos.md)) and on Linux arm64 when a pull request changes `antt/`, and tries Windows in experimental lanes. The build takes about 15 minutes and 9 GiB of memory.
 
@@ -67,6 +67,24 @@ cargo build --release -p antt -p antt-core
 ```
 
 Start with [the primer](docs/primer.md). See [the index](docs/README.md) for the rest of the documentation. [The standard library](lib/README.md) is in `lib/`, `editors/` has grammars for AnTT, and `antt lsp` provides a language server. Files ported from other projects are under `third_party/` and symlinked into the correct locations, so copy folders such as `lib/` with `cp -rL`.
+
+## Building the same checker
+
+To check someone else's proofs with the same checker that they used, build it from the same commit with [`../rattle/bootstrap/antt.sh`](../rattle/bootstrap/antt.sh). It needs x86-64 Linux, rustup and network access, but no C compiler. It builds `antt` and `antt-core` as static executables, with the toolchain, lock file and allocator that stage 0 of [Rattle's bootstrap](../rattle/README.md#bootstrapping) uses, and stops there, so it takes minutes rather than hours. It needs about 7 GiB of memory. Where the checkout, Cargo's home or the toolchain lies does not change the executables, so two people can compare their SHA-256 sums:
+
+```sh
+../rattle/bootstrap/antt.sh       # writes ../rattle/build/cargo/release/{antt,antt-core,SHA256SUMS}
+export ANTT_CACHE_DIR=$(mktemp -d)
+../rattle/build/cargo/release/antt check lib
+../rattle/build/cargo/release/antt-core --show std.Nat.add_comm $ANTT_CACHE_DIR
+```
+
+A matching sum says where the checker came from, not that it is right:
+
+- The [trusted base](#trusted-base) is unchanged. In particular, you still trust the Rust toolchain that rustup downloads and the crates that `Cargo.lock` names.
+- These executables are not what `cargo build --release` gives. They use musl, and Rattle's allocator (`../rattle/bootstrap/image`) instead of `mimalloc`, which you then trust in its place. Two LLVM passes are turned off (`../rattle/bazel/rust.bzl`).
+- Cargo still reads its configuration files, such as `~/.cargo/config.toml`. A setting there that changes the build, such as a profile, changes the sums.
+- A check repeats someone else's only with a fresh cache, since antt trusts its cache.
 
 ## Trusted base
 

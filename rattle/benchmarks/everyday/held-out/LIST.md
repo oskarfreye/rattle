@@ -1,0 +1,44 @@
+# Forty held-out everyday functions
+
+Written 2026-12-25 16:22, before any proof run. 24 with a loop, 16 without.
+
+- `sum` | for over a slice | The result is the sum of all numbers of a list of fewer than 2^32.
+- `count_equal` | for over a slice | The result is how many elements equal the key.
+- `position` | index while | The result is the first index that holds the key, or None if none does.
+- `contains` | for over a slice | The result is true exactly when some element equals the key.
+- `all_positive` | for over a slice | The result is true exactly when every element is above zero.
+- `average` | for over a slice | None for an empty list, else the mean of the numbers rounded down.
+- `evens` | for over a slice, building a Vec | The result holds the even numbers of the input, in order.
+- `running_totals` | for over a slice, mapping into a Vec | Element i of the result is the sum of the first i+1 numbers.
+- `dedup` | for over a slice, filtering | The result is the input with each run of equal neighbors cut to one.
+- `longest_run` | for over a slice, maximum | The result is the length of the longest run of equal neighbors.
+- `count_vowels` | for over bytes | The result is how many bytes of the text are a, e, i, o or u, in either case.
+- `uppercase` | for over bytes, mapping into a Vec | Each ASCII small letter becomes its capital and every other byte stays.
+- `squares` | for over a range, building a Vec | The result has length n and holds i*i at each index i.
+- `factorial` | for over a range | For n up to 20 the result is n factorial.
+- `sum_to` | for over a range | Twice the result is n times n+1.
+- `checked_power` | for over a range, with an early return | Some(base^exp) if it fits in 64 bits, else None.
+- `is_sorted` | index while | The result is true exactly when no element is larger than the next.
+- `index_of_max` | index while, maximum | The result is the first index of a largest element, or None for an empty list.
+- `is_palindrome` | index while from both ends | The result is true exactly when the bytes read the same backwards.
+- `starts_with` | index while, all | The result is true exactly when the text begins with the prefix.
+- `binary_search` | index while, halving | In a sorted list the result is an index that holds the key, or None if none does.
+- `fill` | index while, writing through &mut | Afterwards the slice has its old length and every element is the given value.
+- `gcd` | while on the values (Euclid) | The result divides both numbers and every common divisor of them divides it.
+- `digits` | two while loops, building a Vec | The result is the decimal digits of n, most significant first, with no leading zero.
+- `abs_diff` | none | The result is the distance between the two numbers.
+- `median_of_three` | none | The result is the middle one of three numbers.
+- `grade` | none, enum | The letter for a score from 0 to 100 by the limits 90, 75 and 50, and None above 100.
+- `div_rem` | none, Option of a pair | None for a zero divisor, else the quotient and the remainder.
+- `midpoint` | none | The result is the mean of low and high rounded down.
+- `round_up` | none | The smallest multiple of step that is at least value, or None for step 0 or overflow.
+- `page_count` | none | The result is the number of pages needed for the items.
+- `last_element` | none | None for an empty list, else its last element.
+- `area` | none, struct | The result is width times height.
+- `hit_test` | none, struct | The result is true exactly when the point is inside the half-open rectangle.
+- `withdraw` | none, struct through &mut | Takes the amount from the balance if it is there and counts the withdrawal, else changes nothing.
+- `next_light` | none, enum | Red is followed by green, green by yellow and yellow by red.
+- `max_present` | none, two Options | The larger of the values that are there, or None if neither is.
+- `check_age` | none, Result | Ok(age) for 0 to 150, else an error that says which limit was broken.
+- `sort_pair` | none, two &mut | Afterwards the two places hold the same two numbers, smaller first.
+- `hex_value` | none, byte ranges | The value of a hexadecimal digit in either case, or None.

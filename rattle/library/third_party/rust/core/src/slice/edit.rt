@@ -54,7 +54,8 @@ impl<'a, T> MutSlice<'a, T> {
     {
         let len = source.len();
         if self.len() != len {
-            crate::panicking::abort("the slices' lengths differ");
+            crate::panicking::abort_bounds("copy_from_slice: source slice length (", len,
+                ") does not match destination slice length (", self.len(), ")");
         }
         if len > 0 {
             copy_all(self, source);

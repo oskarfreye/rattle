@@ -1,7 +1,7 @@
 # Does `cargo-rattle prove` work from the download? Takes the newest published Rattle package for Linux, with no checkout of the
-# repository anywhere on the path, and runs `cargo-rattle prove` on three new packages: a true one (it must be proved), one whose
-# contract its code does not keep (it must be refused, with exit status 101 and the goal named) and one with an open `?` hole (the
-# same). Started by hand and once a week. Not on a pull request: it tests what was published, not the change.
+# repository anywhere on the path, and compares the answers of `cargo-rattle prove` with the ones they must be: for a true package,
+# for false contracts, for an open `?` hole and for a damaged proof kit (docs/ci.md has the table). Started by hand and once a week.
+# Not on a pull request: it tests what was published, not the change.
 #
 # It changes nothing and publishes nothing. No secret: the token that GitHub gives every run reads the public release list, and the
 # job has `contents: read` and nothing more. The script is the only file taken from the repository (a sparse checkout), and it is run
@@ -46,16 +46,24 @@ jobs:
           rm -rf .github
           python3 -B "$RUNNER_TEMP/tools/prove_package.py" fetch "$RUNNER_TEMP/package" --repo "$REPO" | tee "$RUNNER_TEMP/fetch.txt"
           { echo "### The package"; echo; echo '```'; cat "$RUNNER_TEMP/fetch.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Prove the three packages
+      - name: Prove, refuse, and stop at a damaged kit
         working-directory: ${{ runner.temp }}
         run: python3 -B tools/prove_package.py run package/rattle-x86_64-linux
-      # The check has to be able to fail: each of these breaks one of the three on purpose, and the check must say so.
+      # The check has to be able to fail: each of these breaks one of the cases on purpose, and the check must say so.
       - name: Planted faults, each of which the check must refuse
         working-directory: ${{ runner.temp }}
         run: |
-          for plant in true-refused false-accepted hole-closed; do
+          for pair in true-refused:proved false-accepted:false again-refused:again new-accepted:new hole-closed:hole byte-kept:byte file-kept:missing; do
+            plant=${pair%:*} case=${pair#*:}
             if python3 -B tools/prove_package.py run package/rattle-x86_64-linux --plant "$plant" > "plant-$plant.txt" 2>&1; then
               echo "the check did not notice the planted fault $plant"; cat "plant-$plant.txt"; exit 1
+            fi
+            cases=$(sed -nE 's/^(FAILED|ok) +([a-z]+): .*/\2/p' "plant-$plant.txt" | xargs)
+            if [ "$cases" != "proved false again new hole byte missing" ]; then
+              echo "the run with the planted fault $plant did not answer each case once: $cases"; cat "plant-$plant.txt"; exit 1
+            fi
+            if [ "$(grep '^FAILED' "plant-$plant.txt" | cut -d: -f1)" != "FAILED  $case" ]; then
+              echo "the planted fault $plant did not fail the case $case alone"; cat "plant-$plant.txt"; exit 1
             fi
             echo "planted fault $plant: the check failed, as it must"; grep -E '^(FAILED|ok)' "plant-$plant.txt"
           done

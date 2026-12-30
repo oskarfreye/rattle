@@ -83,10 +83,14 @@ pub fn uint(b: &[u8], pos: &mut usize) -> u64 {
     let mut x = byte(b, pos) as u64;
     let (mut sum, mut scale) = (0u64, 1u64);
     while x >= 128 {
+        // (each byte past the first adds seven bits: 128^9 is 2^63, so nothing more fits)
+        want(scale < 1 << 63, NO_FRAME);
         sum += (x - 128) * scale;
         scale *= 128;
         x = byte(b, pos) as u64;
     }
+    // (at 2^63 only bit 63 is left for the last byte)
+    want(scale < 1 << 63 || x <= 1, NO_FRAME);
     sum + x * scale
 }
 
@@ -478,5 +482,37 @@ pub fn part(known: &Names, b: &[u8], pos: &mut usize, told: &mut Told) -> Part {
         }
         8 => bare(uint(b, pos), Body::NoGift),
         _ => no!(NO_FRAME),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::advice::Stop;
+    use std::panic::catch_unwind;
+
+    /// What a number does to the reader: its value, or the kind that the refusal carries.
+    fn read(frame: &[u8]) -> Result<u64, Option<u8>> {
+        catch_unwind(|| uint(frame, &mut 0)).map_err(|why| match why.downcast_ref::<Stop>() {
+            Some(&Stop::No(kind)) => Some(kind),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_number_that_fits_64_bits_is_read() {
+        let top = [&[0xff; 9][..], &[0x01]].concat();
+        assert_eq!(read(&top), Ok(u64::MAX));
+        assert_eq!(read(&[0x80, 0x01]), Ok(128));
+    }
+
+    /// An overlong number is refused as no frame. Overflowing instead is a panic of another kind,
+    /// which the door then takes for a broken kernel.
+    #[test]
+    fn a_number_past_64_bits_is_no_frame() {
+        let past = [&[0xff; 9][..], &[0x02]].concat();
+        assert_eq!(read(&past), Err(Some(NO_FRAME)));
+        let long = [&[0x80; 10][..], &[0x01]].concat();
+        assert_eq!(read(&long), Err(Some(NO_FRAME)));
     }
 }

@@ -12,13 +12,18 @@
 //! odd-numbered streams exist. A closed stream is forgotten: one numbered at
 //! or below the highest stream the client opened reads as closed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::frame::{ErrorCode, Frame, FrameError, MAX_WINDOW};
 
 /// The initial size of every window until SETTINGS change it, and of the
 /// connection windows for good (section 6.9.2).
 pub const DEFAULT_WINDOW: u32 = 65_535;
+
+/// How many of the streams that the server reset are remembered, the latest ones. What the client had sent on
+/// one before it saw the RST_STREAM is dropped; one leaves the list when its END_STREAM has come. Past this
+/// many, the oldest is forgotten and a late HEADERS on it ends the connection, as on any closed stream.
+const REMEMBERED_RESETS: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -81,6 +86,8 @@ pub struct Streams {
     recv: Window,
     /// Bytes received on the connection and not yet given back.
     unreleased: u32,
+    /// The latest streams that the server reset, oldest first.
+    reset: VecDeque<u32>,
 }
 
 impl Streams {
@@ -96,6 +103,7 @@ impl Streams {
             send: Window(DEFAULT_WINDOW as i64),
             recv: Window(DEFAULT_WINDOW as i64),
             unreleased: 0,
+            reset: VecDeque::new(),
         }
     }
 
@@ -121,7 +129,7 @@ impl Streams {
     /// Closes `id` and returns the stream error the caller answers with
     /// RST_STREAM.
     fn fail(&mut self, id: u32, code: ErrorCode) -> FrameError {
-        self.streams.remove(&id);
+        self.send_reset(id);
         FrameError::Stream(id, code)
     }
 
@@ -143,6 +151,7 @@ impl Streams {
             // Opening `id` closes every idle stream below it.
             self.last_peer = id;
             if self.streams.len() as u64 >= self.max_concurrent as u64 {
+                self.remember_reset(id);
                 return Err(FrameError::Stream(id, ErrorCode::REFUSED_STREAM));
             }
             let state = if end_stream { State::HalfClosedRemote } else { State::Open };
@@ -332,6 +341,28 @@ impl Streams {
 
     /// The server resets `id` (after a stream error of its own).
     pub fn send_reset(&mut self, id: u32) {
-        self.streams.remove(&id);
+        // Only a stream that was live: one that had ended gets no late frames from a client that behaves, and
+        // none is listed twice.
+        if self.streams.remove(&id).is_some() {
+            self.remember_reset(id);
+        }
+    }
+
+    fn remember_reset(&mut self, id: u32) {
+        if self.reset.len() == REMEMBERED_RESETS {
+            self.reset.pop_front();
+        }
+        self.reset.push_back(id);
+    }
+
+    /// Whether the server reset `id` a short while ago: the client may have sent
+    /// more on it before it saw the RST_STREAM (section 5.1, "closed").
+    pub fn was_reset(&self, id: u32) -> bool {
+        self.reset.contains(&id)
+    }
+
+    /// The client has ended `id`, which the server had reset: nothing more is on its way.
+    pub fn end_reset(&mut self, id: u32) {
+        self.reset.retain(|&other| other != id);
     }
 }

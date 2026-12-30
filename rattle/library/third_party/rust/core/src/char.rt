@@ -48,7 +48,7 @@ impl char {
     pub const REPLACEMENT_CHARACTER: char = '\u{fffd}';
 
     /// The version of the tables in `third_party/unicode`.
-    pub const UNICODE_VERSION: (u8, u8, u8) = (17, 0, 0);
+    pub const UNICODE_VERSION: (u8, u8, u8) = (18, 0, 0);
 
     /// The most bytes that `encode_utf8` writes.
     pub const MAX_LEN_UTF8: usize = 4;
@@ -159,6 +159,9 @@ impl char {
 
     pub fn encode_utf8(self, buffer: &mut [u8]) -> &str
         ensures { result.now ≡ specs.utf8.encode self }
+        ensures buffer {
+            buffer.new ≡ specs.utf8.encode self ++ drop (length (specs.utf8.encode self)) buffer.old
+        }
         panics_only_if { length buffer.old < min 4 (length (specs.utf8.encode self)) }
     {
         let (bytes, len, mut index) = (encode(self as u32), self.len_utf8(), 0);

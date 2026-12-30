@@ -1,0 +1,21 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// The average of some readings, rounded down.
+///
+/// The contract in words: the caller gives fewer than 2^32 numbers. An empty list gives `None`. Otherwise the answer is the sum divided by the count, rounded down.
+#[total]
+pub fn average(values: &[u32]) -> Option<u64>
+    requires { length values.now < 2 ^ 32 }
+    ensures empty { result ≡ None ↔ values.now ≡ [] }
+    ensures mean { (m : ℕ) → result ≡ Some m → (m * length values.now ≤ specs.sum values.now) × (specs.sum values.now < (m + 1) * length values.now) }
+{
+    if values.is_empty() {
+        return None;
+    }
+    let mut total: u64 = 0;
+    for &value in values {
+        total += value as u64;
+    }
+    Some(total / values.len() as u64)
+}

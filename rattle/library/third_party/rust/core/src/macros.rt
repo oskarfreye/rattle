@@ -87,6 +87,19 @@ macro_rules! pin_temporary {
     ($value:expr $(,)?) => { builtin # pin };
 }
 
+/// This is `try!`, which a crate of a later edition writes `r#try!`.
+#[macro_export]
+macro_rules! r#try {
+    ($value:expr $(,)?) => {
+        match $value {
+            $crate::result::Result::Ok(value) => value,
+            $crate::result::Result::Err(error) => {
+                return $crate::result::Result::Err($crate::convert::From::from(error))
+            }
+        }
+    };
+}
+
 /// This is `task::ready!`.
 #[macro_export]
 macro_rules! ready_or_return {

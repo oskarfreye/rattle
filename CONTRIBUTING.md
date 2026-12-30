@@ -13,6 +13,7 @@ For a small fix, read "How a change lands", "The rules" and "Checks to run befor
 | To propose a big design | [An RFC](rfcs/README.md), as in Rust |
 | To ask a question or say what you're working on | [Discord](https://discord.gg/AAUDYuWYb2), or comment on the issue |
 | To learn AnTT first | [Your first proof](antt/docs/first-proof.md), then [the primer](antt/docs/primer.md) |
+| To report any other bug | [Report a bug](docs/bugs.md), which also shows how to make a faulty program small |
 | To report a soundness or security bug | [SECURITY.md](SECURITY.md): privately, not in an issue |
 
 ## How a change lands
@@ -48,7 +49,7 @@ Labels let you filter for what suits you:
 | `tracking` | A goal with several parts; the work happens in issues of their own |
 | `after the core` | Welcome, and it comes after the compiler, the language, the proofs and the library |
 
-To take an issue, comment `/claim` on it. A bot gives it to you within a minute if it is free, says who has it if not, and warns you when somebody else is working on the same files. Tracking issues can't be taken: take one of their sub-issues, or `/split` a large issue into parts. A claim stays yours for as long as there is news; after 7 quiet days you get a reminder, and 3 days later it is free again. [docs/tasks.md](docs/tasks.md) has all the commands. `python3 tools/tasks/free.py` lists what is free. After a first small issue we point you to a real one in the same area, so that you do not stay with beginner issues.
+To take an issue, comment `/claim` on it. A bot gives it to you within a minute if it is free, says who has it if not, and warns you when somebody else is working on the same files. If somebody has it, `/join the tests` puts you on it with the part you name. Tracking issues can't be taken: take one of their sub-issues, or `/split` a large issue into parts. A claim stays yours for as long as there is news; after 7 quiet days you get a reminder, and 3 days later it is free again. [docs/tasks.md](docs/tasks.md) has all the commands. `python3 tools/tasks/free.py` lists what is free. After a first small issue we point you to a real one in the same area, so that you do not stay with beginner issues.
 
 Who reviews what is in [MAINTAINERS](MAINTAINERS), in the Linux kernel's format. Areas marked `Orphan` or `Planned` have nobody working on them: contribute there for a while and the core team can add you (see [GOVERNANCE.md](GOVERNANCE.md)).
 
@@ -114,7 +115,7 @@ Proofs are checked by AnTT, so a generated proof that passes is fine. A generate
 
 ## Checks to run before a PR
 
-A pull request has one required check, `ci-ok`, and the description check. `ci-ok` is green only when every job that had to run did run and passed. First comes a stage of about six minutes: the repository's scripts and their tests, links, names, Windows paths, formatting, workflow lint, and the tests of the crates your change can reach. `python3 tools/check.py` runs that stage on your machine. Only then do the heavy jobs start, and only for the paths you touched: AnTT's release build and the proofs of its standard library, AnTT's test shards, `stack/` and its planted bugs. The longest AnTT tests and the landing gate (`devloop.sh --landing`) do not run on a pull request: if you changed AnTT, say in the PR whether you ran the gate, and if you did not, a maintainer runs it before the merge. The Rattle compiler, its library and their proofs do not run in CI yet: what you changed there you run yourself, as in the table, and you say in the PR what you ran and what you did not.
+A pull request has three required checks: `ci-ok`, `description`, which reads the text of the pull request, and `contracts`. That one reads the `.rt`, `.antt` and `BUILD.bazel` files of the change, and fails when it sees there that a contract gets weaker or goes, an axiom comes in, a proof is turned off or a test is removed, and the text has no `## Contracts` section that names it ([what it reads, and what it cannot see](.github/scripts/contracts.md)). `ci-ok` is green only when every job that had to run did run and passed. First comes a stage of about six minutes: the repository's scripts and their tests, links, names, Windows paths, formatting, workflow lint, and the tests of the crates your change can reach. `python3 tools/check.py` runs that stage on your machine. Only then do the heavy jobs start, and only for the paths you touched: AnTT's release build and the proofs of its standard library, AnTT's test shards, `stack/` and its planted bugs, and the tests and proofs of Rattle's compiler and library that your change can reach. Some proofs wait for the nightly run, and `ci-ok` is green without them: Rattle's proofs when only a change to `antt/` or `x86-model/` reaches them, and those of `stack/http` and `stack/crypto`. The summary of the run names them. The longest AnTT tests and the landing gate (`devloop.sh --landing`) do not run on a pull request: if you changed AnTT, say in the PR whether you ran the gate, and if you did not, a maintainer runs it before the merge. On a draft only the first stage runs, so mark the pull request ready to have the rest. Say in the PR what you ran yourself and what you did not. [How CI works](docs/ci.md) has each job.
 
 | Change | Run |
 |---|---|
@@ -138,9 +139,10 @@ Building the Rattle compiler takes hours, and most first changes don't need it. 
 
 [THREAT_MODEL.md](rattle/docs/THREAT_MODEL.md) and [AnTT's README](antt/README.md#trusted-base) say what is trusted. [CODEOWNERS](.github/CODEOWNERS) lists the paths, and it is the one list. Changes to them need the approval of a core team member who did not write them, and the PR description needs a `## Soundness` section saying why the change is sound. The `trusted-base` check fails without it. The paths are:
 
-- AnTT's kernels, core, elaborator, terms, formats and native extensions, its library (`antt/lib`), its tools and `devloop.sh`, `Cargo.lock` and the Rust toolchain pin
-- Rattle's program logic, standard library contracts, compiler front end and driver, bootstrap, Bazel rules and reference
+- AnTT's kernels, core, elaborator, terms, formats and native extensions with the crates that these are built on, its libraries (`antt/lib`, `antt/port`), its tools and `devloop.sh`, `Cargo.toml`, `Cargo.lock`, every Rust toolchain pin and every `.cargo` folder
+- Rattle's program logic, standard library contracts, compiler front end and driver, bootstrap, Bazel rules and settings, and reference
 - The x86 and Linux models, their Lake file and every `lean-toolchain` pin
+- The cryptography (`stack/crypto`, `stack/tls`, `stack/x509`, `stack/https`, `stack/http3`) and `stack/controls.py`
 - All `third_party` folders, CI (`.github/`), `tools/`, the agent rules and the project's own rules (`GOVERNANCE.md`, `MAINTAINERS`, `SECURITY.md`, `LICENSE`, `NOTICE`)
 
 ## Conduct

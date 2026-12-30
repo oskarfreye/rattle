@@ -1,0 +1,335 @@
+# SP alignment closed, 25 Dec 2026: run.sh OUT --count 1500 --seed 4 on the model with `spFault`, same DeepMind commit.
+#   207000 cases, 138 forms: 197574 agree. Values that differ: 0.
+#   ldr_sp, str_sp, ldp_sp_post/off/pre, stp_sp_post/off/pre: 1500 of 1500 agree each (before: 531 to 1130 of 1500).
+#   Still different, in whether an instruction runs: logical immediates with immr above the element size (3196 cases;
+#   with immr cut, 3196 of 3196 agree), ldar/stlr/atomics at an unaligned address (about 230 cases), unmapped or
+#   straddling memory (6000 cases). Nothing new.
+# plant.py --only nosp --count 300 --seed 5:
+FOUND  nosp: the SP alignment check of a load or store is taken out again
+         forms with differences: {'ldp_sp_off': 163, 'ldp_sp_post': 70, 'ldp_sp_pre': 164, 'ldr_sp': 191, 'stp_sp_off': 185, 'stp_sp_post': 73, 'stp_sp_pre': 159, 'str_sp': 196}
+1 of 1 planted bugs found
+#
+# First run (before the check):
+# run.sh OUT --count 1500 --seed 4, 25 Dec 2026, DeepMind commit af5086ea93b3b41e989462d01991333ff78d5553
+# plant.py:
+FOUND  carry: the carry flag of ADDS and SUBS misses a sum of exactly 2^64
+         forms with differences: {'adcs': 25, 'adds_imm': 25, 'adds_reg': 18, 'sbcs': 24, 'subs_ext': 2, 'subs_imm': 31, 'subs_reg': 29}
+         DIFFERENCE in adcs (NZCV): adcs x17, x10, x2   word ba020151
+FOUND  shift63: LSL by a register takes the amount modulo 63 where it is 64
+         forms with differences: {'lslv': 127}
+         DIFFERENCE in lslv (x11): lsl x11, x16, x3   word 9ac3220b
+FOUND  sxtw: SXTW in an extended register is a zero extension
+         forms with differences: {'add_ext': 9, 'add_ext_spd': 15, 'adds_ext': 9, 'sub_ext': 8, 'sub_ext_spd': 10, 'subs_ext': 10}
+         DIFFERENCE in add_ext (x20): add x20, x15, x14, sxtw #4   word 8b2ed1f4
+FOUND  ldp8: LDP reads its second register 4 bytes after the first, not 8
+         forms with differences: {'ldp_off': 292, 'ldp_post': 284, 'ldp_pre': 291, 'ldp_sp_off': 296, 'ldp_sp_post': 294, 'ldp_sp_pre': 293}
+         DIFFERENCE in ldp_off (x10): ldp x2, x10, [x23, #0]   word a9402ae2
+FOUND  fmin0: FMIN of +0 and -0 gives +0 where the manual says -0
+         forms with differences: {'fmin': 1}
+         DIFFERENCE in fmin (v14): fmin d14, 31, 9   word 1e695bee
+5 of 5 planted bugs found
+
+DIFFERENCE in and_imm (status/ok-undecoded): and x22, x25, #bitmask(N=0, immr=34, imms=2)   word 92220b36
+   before: nzcv 1001 sp 0x6cad24819c7fdf60 x0=0x3f x1=0xf6013f06d9fd45ed x2=0xfa44f92cbf574898 x3=0x2
+   ours : ok A64.Instr.andImm 22 25 0 34 2
+   theirs: undecoded
+   differs in: status: ours ok, theirs undecoded
+DIFFERENCE in orr_imm (status/ok-undecoded): orr x23, x13, #bitmask(N=0, immr=39, imms=39)   word b2279db7
+   before: nzcv 1111 sp 0x100000f0 x0=0x154bfb57291acf x1=0xc9fd421 x2=0xae37d2da43e08680 x3=0x9db5c8cdc153f667
+   ours : ok A64.Instr.orrImm 23 13 0 39 39
+   theirs: undecoded
+   differs in: status: ours ok, theirs undecoded
+DIFFERENCE in eor_imm (status/ok-undecoded): eor x3, x7, #bitmask(N=0, immr=46, imms=60)   word d22ef0e3
+   before: nzcv 0100 sp 0x54f2d50606b43030 x0=0x18482d087e x1=0x7fffffffffffffff x2=0x100000000 x3=0x5c67
+   ours : ok A64.Instr.eorImm 3 7 0 46 60
+   theirs: undecoded
+   differs in: status: ours ok, theirs undecoded
+DIFFERENCE in ands_imm (status/ok-undecoded): ands x12, x13, #bitmask(N=0, immr=57, imms=15)   word f2393dac
+   before: nzcv 0010 sp 0xfffffffffffffff0 x0=0x100000000 x1=0x2 x2=0x40 x3=0xef836dd922bae007
+   ours : ok A64.Instr.andsImm 12 13 0 57 15
+   theirs: undecoded
+   differs in: status: ours ok, theirs undecoded
+DIFFERENCE in and_imm_spd (status/ok-undecoded): and x9, x4, #bitmask(N=0, immr=28, imms=37)   word 921c9489
+   before: nzcv 0110 sp 0x100000f0 x0=0xec0579aecb34ec2c x1=0xcd6cbc410be50546 x2=0x1 x3=0x8000000000000001
+   ours : ok A64.Instr.andImm 9 4 0 28 37
+   theirs: undecoded
+   differs in: status: ours ok, theirs undecoded
+DIFFERENCE in orr_imm_spd (status/ok-undecoded): orr x8, x25, #bitmask(N=0, immr=12, imms=52)   word b20cd328
+   before: nzcv 0010 sp 0x100000f0 x0=0x3fbeb8b166d3f52a x1=0xe2382985bb x3=0x5eb54b90f4586ac4
+   ours : ok A64.Instr.orrImm 8 25 0 12 52
+   theirs: undecoded
+   differs in: status: ours ok, theirs undecoded
+DIFFERENCE in eor_imm_spd (status/ok-undecoded): eor x2, x2, #bitmask(N=0, immr=32, imms=6)   word d2201842
+   before: nzcv 0011 sp 0x100000f0 x0=0x3555 x1=0xffffffffffffffff x2=0x7fffffffffffffff x3=0x5c611a
+   ours : ok A64.Instr.eorImm 2 2 0 32 6
+   theirs: undecoded
+   differs in: status: ours ok, theirs undecoded
+DIFFERENCE in ldr_sp (status/ok-stop): ldr x3, [sp, #8]   word f94007e3
+   before: nzcv 0000 sp 0xfffffff x0=0x84ed28e257cd2df0 x1=0x2e x2=0x30a9980badd213c7 x3=0xf021e3d4a5b154df
+   ours : ok A64.Instr.ldr 3 31 1
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in str_sp (status/ok-stop): str x27, [sp, #248]   word f9007ffb
+   before: nzcv 0000 sp 0xfffff0f x0=0xd21d35b80d676ef8 x1=0x11fe4b73888 x2=0x12f8fc73e x3=0x100000000
+   ours : ok A64.Instr.str 27 31 31
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldp_sp_post (status/ok-stop): ldp x4, x21, [sp...]   word a8c1d7e4
+   before: nzcv 1110 sp 0x10000008 x0=0x80 x1=0x9917a3d267c6e6a1 x2=0x53edb691 x3=0x8000000000000000
+   ours : ok A64.Instr.ldp 4 21 31 1 3
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in stp_sp_post (status/ok-stop): stp x23, x6, [sp...]   word a8be1bf7
+   before: nzcv 1001 sp 0x10000008 x0=0x8000000000000001 x1=0xffffffff x2=0x2cede41c79da38a1 x3=0x630
+   ours : ok A64.Instr.stp 23 6 31 1 124
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldp_sp_off (status/ok-stop): ldp x2, xzr, [sp...]   word a97e7fe2
+   before: nzcv 0011 sp 0x10000028 x0=0x382c0e8 x1=0x59 x2=0xfffffffffffffffe
+   ours : ok A64.Instr.ldp 2 31 31 2 124
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in stp_sp_off (status/ok-stop): stp x14, x0, [sp...]   word a93f83ee
+   before: nzcv 1011 sp 0x10000018 x0=0x100000000 x1=0x2934 x2=0x38508deeafdac382 x3=0xffffffff
+   ours : ok A64.Instr.stp 14 0 31 2 127
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldp_sp_pre (status/ok-stop): ldp x6, x13, [sp...]   word a9fdb7e6
+   before: nzcv 1000 sp 0x10000038 x0=0x60a77 x1=0x7f x2=0xd600aa991a4 x3=0x80000000
+   ours : ok A64.Instr.ldp 6 13 31 3 123
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in stp_sp_pre (status/ok-stop): stp x24, x14, [sp...]   word a980bbf8
+   before: nzcv 0100 sp 0x10000008 x0=0x4b3ea36be0e923e7 x1=0x35b11b54bc28a90d x2=0x51815d247e5 x3=0xf4ddb4c12c9d7a04
+   ours : ok A64.Instr.stp 24 14 31 3 1
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldar (status/ok-stop): ldar size=1 x13, [x0]   word 48dffc0d
+   before: nzcv 1010 sp 0xfffffffffffffff0 x0=0x10000057 x1=0xf2181c70ab6f1991 x2=0x4baf3ff232285ac1 x3=0x38584e756d206d42
+   ours : ok A64.Instr.ldar 1 13 0
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in stlr (status/ok-stop): stlr size=2 x15, [x19]   word 889ffe6f
+   before: nzcv 0111 sp 0xfffffffffffffff0 x0=0xdb870adbeff57d61 x1=0x1 x2=0x14c13b14f3a4f5fd x3=0x8000000000000001
+   ours : ok A64.Instr.stlr 2 15 19
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldaddal (status/ok-stop): ldaddal size=3 x20, x11, [x2]   word f8f4004b
+   before: nzcv 1011 sp 0x10000080 x0=0xa84 x1=0xb8cc06c603255ad1 x2=0x10000033 x3=0x1
+   ours : ok A64.Instr.ldaddal 3 20 11 2
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldclral (status/ok-stop): ldclral size=2 xzr, x24, [x17]   word b8ff1238
+   before: nzcv 0001 sp 0x0 x0=0xe2b76334c65d6707 x1=0x3f7 x2=0xb0a9a00b44a77 x3=0xfffffffffffffffe
+   ours : ok A64.Instr.ldclral 2 31 24 17
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldeoral (status/ok-stop): ldeoral size=3 x12, x13, [x17]   word f8ec222d
+   before: nzcv 0111 sp 0xe6469d12492d69e0 x0=0x3f x1=0x80 x2=0xffffffff x3=0xb3eee9d14dc525aa
+   ours : ok A64.Instr.ldeoral 3 12 13 17
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldsetal (status/ok-stop): ldsetal size=3 x0, x16, [x12]   word f8e03190
+   before: nzcv 1100 sp 0xc3d8bb7fa3131360 x0=0xa970b26b x1=0x2b95819837 x2=0xf0220941eaf383d0
+   ours : ok A64.Instr.ldsetal 3 0 16 12
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldsmaxal (status/ok-stop): ldsmaxal size=2 x17, x26, [x1]   word b8f1403a
+   before: nzcv 0001 sp 0x10000008 x0=0x5cff8228dde4e8d6 x1=0x100000b9 x2=0x1 x3=0x66c8f77eb09
+   ours : ok A64.Instr.ldsmaxal 2 17 26 1
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldsminal (status/ok-stop): ldsminal size=1 xzr, x23, [x2]   word 78ff5057
+   before: nzcv 0101 sp 0x10000008 x0=0xa16af573e187e0ac x1=0xffffffffffffffff x2=0x100000c7 x3=0x1be435ad0d6b7823
+   ours : ok A64.Instr.ldsminal 1 31 23 2
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldumaxal (status/ok-stop): ldumaxal size=2 x0, x11, [x26]   word b8e0634b
+   before: nzcv 0111 sp 0x10000080 x0=0xf939902eed36fc51 x1=0xe7c3c x2=0xffffffff x3=0x80
+   ours : ok A64.Instr.ldumaxal 2 0 11 26
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in lduminal (status/ok-stop): lduminal size=1 x28, x3, [x4]   word 78fc7083
+   before: nzcv 0101 sp 0x8000000000000000 x0=0xfffffffffffffffe x1=0x3 x2=0x3 x3=0xff
+   ours : ok A64.Instr.lduminal 1 28 3 4
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in swpal (status/ok-stop): swpal size=3 x22, x6, [x26]   word f8f68346
+   before: nzcv 1001 sp 0x100000f0 x0=0x8ec575fc7d x1=0x5912e3559c x2=0x80000000 x3=0x3
+   ours : ok A64.Instr.swpal 3 22 6 26
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in casal (status/ok-stop): casal size=2 x14, x24, [x21]   word 88eefeb8
+   before: nzcv 1101 sp 0x100000f0 x0=0xffffffff x1=0x80000000 x2=0x8000000000000000 x3=0xb82ebf2d70
+   ours : ok A64.Instr.casal 2 14 24 21
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldr_unmapped (status/ok-stop): ldr x0, [x14]   word f94001c0
+   before: nzcv 1000 sp 0x10000080 x0=0xe4fe73f060521fb6 x1=0x7fffffffffffffff x2=0x33e392dece408ce2 x3=0xffffffffffffffff
+   ours : ok A64.Instr.ldr 0 14 0
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in str_unmapped (status/ok-stop): str x15, [x14]   word f90001cf
+   before: nzcv 0111 sp 0x8000000000000000 x0=0x7f x1=0x7fffffffffffffff x2=0x1 x3=0x1b70473384a48bd5
+   ours : ok A64.Instr.str 15 14 0
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in ldr_straddle (status/ok-stop): ldr x17, [x29]   word f94003b1
+   before: nzcv 0100 sp 0x8000000000000000 x0=0x3f x1=0xffffffff x2=0xa3b6074508ec3eb2 x3=0x243d9382f960e46c
+   ours : ok A64.Instr.ldr 17 29 0
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+DIFFERENCE in str_straddle (status/ok-stop): str x24, [x28]   word f9000398
+   before: nzcv 1110 sp 0x100000f0 x0=0x3 x1=0xde4c562bee2615a4 x2=0x619609b8697a46c8 x3=0x16000c1fdce48ea
+   ours : ok A64.Instr.str 24 28 0
+   theirs: stop
+   differs in: status: ours ok, theirs stop
+191695 of 207000 cases agree
+  add_imm        1500 agree
+  add_reg        1500 agree
+  add_ext        1500 agree
+  adds_imm       1500 agree
+  adds_reg       1500 agree
+  adds_ext       1500 agree
+  sub_imm        1500 agree
+  sub_reg        1500 agree
+  sub_ext        1500 agree
+  subs_imm       1500 agree
+  subs_reg       1500 agree
+  subs_ext       1500 agree
+  and_reg        1500 agree
+  and_imm        1063 agree, 437 differ
+  orr_reg        1500 agree
+  orr_imm        1020 agree, 480 differ
+  eor_reg        1500 agree
+  eor_imm        1060 agree, 440 differ
+  ands_reg       1500 agree
+  ands_imm       1018 agree, 482 differ
+  movz           1500 agree
+  movk           1500 agree
+  ldr            1500 agree
+  str            1500 agree
+  ldp_post       1500 agree
+  stp_post       1500 agree
+  ldp_off        1500 agree
+  stp_off        1500 agree
+  ldp_pre        1500 agree
+  stp_pre        1500 agree
+  b              1500 agree
+  bl             1500 agree
+  ret            1500 agree
+  b_cond         1500 agree
+  cbz            1500 agree
+  cbnz           1500 agree
+  tbz            1500 agree
+  tbnz           1500 agree
+  adc            1500 agree
+  adcs           1500 agree
+  sbc            1500 agree
+  sbcs           1500 agree
+  udiv           1500 agree
+  sdiv           1500 agree
+  umulh          1500 agree
+  smulh          1500 agree
+  lslv           1500 agree
+  lsrv           1500 agree
+  asrv           1500 agree
+  rorv           1500 agree
+  rorvW          1500 agree
+  rbit           1500 agree
+  rev            1500 agree
+  clz            1500 agree
+  rev16W         1500 agree
+  revW           1500 agree
+  ornReg         1500 agree
+  madd           1500 agree
+  msub           1500 agree
+  ubfm           1500 agree
+  sbfm           1500 agree
+  csel           1500 agree
+  csinc          1500 agree
+  movN           1500 agree
+  adr            1500 agree
+  addImmHigh     1500 agree
+  subImmHigh     1500 agree
+  add_imm_spd    1500 agree
+  add_ext_spd    1500 agree
+  sub_imm_spd    1500 agree
+  sub_ext_spd    1500 agree
+  and_imm_spd    1065 agree, 435 differ
+  orr_imm_spd    1053 agree, 447 differ
+  eor_imm_spd    1025 agree, 475 differ
+  ldr_sp          531 agree, 969 differ
+  str_sp          559 agree, 941 differ
+  ldp_sp_post    1122 agree, 378 differ
+  stp_sp_post    1130 agree, 370 differ
+  ldp_sp_off      694 agree, 806 differ
+  stp_sp_off      698 agree, 802 differ
+  ldp_sp_pre      687 agree, 813 differ
+  stp_sp_pre      700 agree, 800 differ
+  ldrPart        1500 agree
+  strPart        1500 agree
+  ldur           1500 agree
+  stur           1500 agree
+  ldar           1481 agree, 19 differ
+  stlr           1478 agree, 22 differ
+  ldaddal        1482 agree, 18 differ
+  ldclral        1481 agree, 19 differ
+  ldeoral        1485 agree, 15 differ
+  ldsetal        1479 agree, 21 differ
+  ldsmaxal       1483 agree, 17 differ
+  ldsminal       1480 agree, 20 differ
+  ldumaxal       1483 agree, 17 differ
+  lduminal       1481 agree, 19 differ
+  swpal          1484 agree, 16 differ
+  casal          1473 agree, 27 differ
+  br             1500 agree
+  blr            1500 agree
+  nop            1500 agree
+  yield          1500 agree
+  dmbIsh         1500 agree
+  ldr_unmapped      0 agree, 1500 differ
+  str_unmapped      0 agree, 1500 differ
+  ldr_straddle      0 agree, 1500 differ
+  str_straddle      0 agree, 1500 differ
+  fadd           1500 agree
+  fsub           1500 agree
+  fmul           1500 agree
+  fdiv           1500 agree
+  fmax           1500 agree
+  fmin           1500 agree
+  fmaxnm         1500 agree
+  fminnm         1500 agree
+  fabs           1500 agree
+  fneg           1500 agree
+  fsqrt          1500 agree
+  frintn         1500 agree
+  frintp         1500 agree
+  frintm         1500 agree
+  frintz         1500 agree
+  frinta         1500 agree
+  fmadd          1500 agree
+  fcmp           1500 agree
+  fcvt_s2d       1500 agree
+  fcvt_d2s       1500 agree
+  fmovTo_d       1500 agree
+  fmovTo_s       1500 agree
+  fmovFrom_d     1500 agree
+  fmovFrom_s     1500 agree
+  fcvtzs         1500 agree
+  fcvtzu         1500 agree
+  scvtf          1500 agree
+  ucvtf          1500 agree
+  cnt            1500 agree
+  addv           1500 agree
+  umov           1500 agree
+3196 logical immediates with an immr above the element size
+-- same words with immr cut to the element size, theirs against our result for the original word:
+3196 of 3196 cases agree
+  and_imm         437 agree
+  orr_imm         480 agree
+  eor_imm         440 agree
+  ands_imm        482 agree
+  and_imm_spd     435 agree
+  orr_imm_spd     447 agree
+  eor_imm_spd     475 agree

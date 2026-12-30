@@ -1,4 +1,4 @@
-use super::{BadForm, Form, MAX_PARTS};
+use super::{find, BadForm, Form, MAX_PARTS};
 use crate::{mount, Error, HttpTransport, Transport};
 use http::request::Request;
 use http::response::Response;
@@ -154,6 +154,18 @@ fn header<'r>(response: &'r Response, name: &str) -> Option<&'r str> {
 }
 
 #[test]
+fn a_page_path_with_a_backslash_goes_home() {
+    const FORM: &str = "application/x-www-form-urlencoded";
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let host = ("host", "shop.test");
+    // A client reads a backslash as a slash, so `/\evil.test` is another host's page.
+    for referer in ["http://shop.test/\\evil.test/x", "http://shop.test/a\\b?c=d", "http://shop.test/?next=\\\\evil.test"] {
+        let done = post(&[host, ("content-type", FORM), ("referer", referer)], b"name=x");
+        assert_eq!((done.status, header(&done, "location")), (303, Some("/")), "{referer}");
+    }
+}
+
+#[test]
 fn a_plain_post_goes_back_and_a_form_from_elsewhere_never_runs() {
     const FORM: &str = "application/x-www-form-urlencoded";
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -298,4 +310,60 @@ fn forms_read_as_browsers_write_them() {
     assert_eq!((form.get("tag"), form.all("tag").collect::<Vec<_>>(), form.get("none")), (Some("rust"), vec!["rust", "web"], None));
     assert_eq!(form.file("picture").map(|f| f.name.as_str()), Some("me \"1\".png"));
     assert!(form.file("name").is_none());
+}
+
+#[test]
+fn a_form_full_of_boundaries_is_written_in_one_pass() {
+    let value: String = (0..20_000).map(|n| format!("rattle-form-{n:016x}")).collect();
+    let form = Form::new().with("a", &value).with("b", "rattle-form-0000000000004e20 RATTLE-FORM-0000000000004e21");
+    let started = std::time::Instant::now();
+    let (content_type, body) = form.to_multipart();
+    // Trying each boundary in turn reads half a megabyte 20,000 times; one pass takes milliseconds.
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    assert_eq!(content_type, "multipart/form-data; boundary=rattle-form-0000000000004e21");
+    assert_eq!(Form::read(&content_type, &body), Ok(form));
+}
+
+#[test]
+fn over_tls_a_form_takes_no_plain_http_origin() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let status = |origin: &str, over_tls: bool| {
+        let headers = [("host", "shop.test"), ("content-type", "application/x-www-form-urlencoded"), ("origin", origin)];
+        let request = Request {
+            method: "POST".to_string(),
+            path: save_profile::action(),
+            query: None,
+            version: (1, 1),
+            headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
+        };
+        let mut route = save_profile::route();
+        if over_tls {
+            route.state = std::sync::Arc::new(crate::State::new().with(crate::OverTls));
+        }
+        route.answer(&Call { request: &request, params: Vec::new(), body: b"name=x", peer: None }).status
+    };
+    assert_eq!(status("http://shop.test", true), 403);
+    assert_eq!(status("https://shop.test", true), 303);
+    assert_eq!(status("http://shop.test", false), 303);
+}
+
+#[test]
+fn a_boundary_is_found_wherever_it_starts() {
+    // Needles that repeat their own bytes, at every place and after every kind of neighbour: there a search that moves
+    // on too far would pass one by. What it finds is what a search at each byte finds.
+    for needle in [&b"\r\n\r\n"[..], b"\r\n--abab", b"\r\n--aaaa", b"\r\n--x\r\n--y", b"x"] {
+        for before in 0..40 {
+            for filler in [&b"a"[..], b"b", b"\r\n", b"\r\n--ab", b"-"] {
+                let mut hay: Vec<u8> = filler.iter().copied().cycle().take(before).collect();
+                hay.extend_from_slice(needle);
+                hay.extend_from_slice(b"ab\r\n");
+                for from in [0, before / 2, before, before + 1] {
+                    let each = hay[from..].windows(needle.len()).position(|w| w == needle).map(|i| i + from);
+                    assert_eq!(find(&hay, needle, from), each, "{needle:?} in {hay:?} from {from}");
+                }
+            }
+        }
+    }
+    assert_eq!(find(b"ab", b"abc", 0), None);
+    assert_eq!(find(b"ab", b"a", 3), None);
 }

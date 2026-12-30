@@ -27,7 +27,7 @@ class Only(test_prove.ProveBase):
         self.assertEqual((self.mine / "sub/p2.txt").read_text(), "mine too", err)
 
     def test_clean_of_a_named_folder_with_a_file_of_the_person_deletes_nothing(self):
-        status, out, err = self.run_in(self.folder, "clean", "--target-dir", str(self.mine))
+        status, out, err = self.clean(self.folder, "--target-dir", str(self.mine))
         self.assertEqual(status, 1, out + err)
         self.assertIn("precious.txt", err)
         self.assertNotIn("Traceback", err)
@@ -41,7 +41,7 @@ class Only(test_prove.ProveBase):
         write(self.mine / "prove/record.json", "{}")
         write(self.mine / "prove.lock", "")
         (self.mine / "release").mkdir()  # an empty folder may go
-        status, out, err = self.run_in(self.folder, "clean", "--target-dir", str(self.mine))
+        status, out, err = self.clean(self.folder, "--target-dir", str(self.mine))
         self.assertEqual(status, 0, out + err)
         self.assertFalse((self.mine / "debug").exists())
 
@@ -52,7 +52,7 @@ class Only(test_prove.ProveBase):
                 write(self.mine / "debug/mine.txt", "mine")
                 if name == "(beside ours)":
                     write(self.mine / "release/.fingerprint/x", "1")
-                status, out, err = self.run_in(self.folder, "clean", "--target-dir", str(self.mine))
+                status, out, err = self.clean(self.folder, "--target-dir", str(self.mine))
                 self.assertEqual(status, 1, out + err)
                 self.assertIn("debug", err)
                 self.assertEqual((self.mine / "debug/mine.txt").read_text(), "mine", err)
@@ -68,12 +68,12 @@ class Only(test_prove.ProveBase):
         (self.mine / "precious.txt").unlink()
         (self.mine / "sub/p2.txt").unlink()
         (self.mine / "sub").rmdir()
-        status, out, err = self.run_in(self.folder, "clean", "--target-dir", str(self.mine))
+        status, out, err = self.clean(self.folder, "--target-dir", str(self.mine))
         self.assertEqual(status, 0, out + err)
 
     def test_clean_release_of_a_named_folder_with_a_release_folder_of_the_person_deletes_nothing(self):
         write(self.mine / "release/precious.txt", "mine")
-        status, out, err = self.run_in(self.folder, "clean", "--release", "--target-dir", str(self.mine))
+        status, out, err = self.clean(self.folder, "--release", "--target-dir", str(self.mine))
         self.assertEqual(status, 1, out + err)
         self.assertEqual((self.mine / "release/precious.txt").read_text(), "mine", err)
 
@@ -112,7 +112,7 @@ class Only(test_prove.ProveBase):
         write(self.mine / "packages/http-1.2.0.zip", "1")
         write(self.mine / "rattle-try/01-my-demo-lib-my_demo/src/lib.rs", "1")
         write(self.mine / "prove/recheck/a", "1")  # a `prove --recheck` that was stopped leaves only this
-        status, out, err = self.run_in(self.folder, "clean", "--target-dir", str(self.mine))
+        status, out, err = self.clean(self.folder, "--target-dir", str(self.mine))
         self.assertEqual(status, 0, out + err)
         self.assertFalse(self.mine.exists())
 
@@ -121,7 +121,7 @@ class Only(test_prove.ProveBase):
         for rel in ("packages/mine.txt", "packages/http/a", "rattle-try/notes/a", "rattle-try/01-demo.txt"):
             with self.subTest(rel):
                 write(self.mine / rel, "mine")
-                status, out, err = self.run_in(self.folder, "clean", "--target-dir", str(self.mine))
+                status, out, err = self.clean(self.folder, "--target-dir", str(self.mine))
                 self.assertEqual(status, 1, out + err)
                 self.assertEqual((self.mine / rel).read_text(), "mine", err)
                 shutil.rmtree(self.mine / rel.split("/")[0])
@@ -129,7 +129,7 @@ class Only(test_prove.ProveBase):
     def test_a_release_folder_that_cargo_made_is_not_deleted(self):
         write(self.mine / "release/.fingerprint/demo-0123/lib-demo", "1")
         write(self.mine / "release/.cargo-lock", "")
-        status, out, err = self.run_in(self.folder, "clean", "--release", "--target-dir", str(self.mine))
+        status, out, err = self.clean(self.folder, "--release", "--target-dir", str(self.mine))
         self.assertEqual(status, 1, out + err)
         self.assertTrue((self.mine / "release/.cargo-lock").exists(), err)
 

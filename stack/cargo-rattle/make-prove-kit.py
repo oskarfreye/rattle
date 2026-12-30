@@ -106,6 +106,26 @@ def check_compiler(root, compiler):
             % (compiler, ran))
 
 
+def check_cache_off(root):
+    """A kit for a release holds only results that were made now. A disk or remote cache can hand it a kept one, and nothing
+    here tells the two apart. This only catches a cache that is still switched on in the two rc files it reads at packing
+    time (rattle/user.bazelrc and common.bazelrc); a cache in ~/.bazelrc, in rattle/.bazelrc or on the command line is out of
+    its sight, and a kit turned off after the build is accepted with kept results in it. The clean build without a cache is
+    the real condition: make the kit after `bazel clean` with no disk or remote cache (turn tools/cache.py off if you turned it on)."""
+    for name in ("user.bazelrc", "common.bazelrc"):
+        path = os.path.join(root, name)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("#"):
+                    continue
+                if "--disk_cache" in line or "--remote_cache" in line:
+                    die("%s sets a cache: %s\nMake the kit of a release after `bazel clean` with no disk or remote cache "
+                        "(turn tools/cache.py off if you turned it on)." % (name, line))
+
+
 def check_fresh(root, steps, allow_newer):
     """No result is older than a text that its step read: a source edited since Bazel built is not in them."""
     for step in steps:
@@ -132,10 +152,14 @@ def step_of(query, action):
             copy_from = line.split()[2].removesuffix("/.")
         args = args[args.index("logic"):]
     else:
+        # step_cache.sh, which removes antt's cache after the step, runs the compiler for the rules:
+        # bash -c 'exec bash STEP_CACHE RATTLE "$@"' '' ARGS...
+        if len(args) > 4 and args[1] == "-c" and re.fullmatch(r'exec bash \S+/step_cache\.sh \S+/rattle "\$@"', args[2]):
+            args = [args[2].split()[3]] + args[4:]
         if not args[0].endswith("/rattle"):
             die("an action does not start with the compiler: %s" % args[:3])
         args = args[1:]
-    reads = [p for p in query.inputs(action) if not p.endswith("/rattle") and p != "bazel-out/k8-fastbuild/bin/rattle"]
+    reads = [p for p in query.inputs(action) if not p.endswith(("/rattle", "bazel/step_cache.sh"))]
     return {
         "label": query.targets[action["targetId"]],
         "mnemonic": action["mnemonic"],
@@ -196,6 +220,42 @@ def copy_tree(source, target):
             copy_file(os.path.join(base, name), os.path.join(target, os.path.relpath(base, source), name))
 
 
+def copy_results(bin_dir, out):
+    """What the steps made in BIN_DIR, as far as `cargo rattle prove` reads it, into the kit OUT."""
+    pre = os.path.join(out, "prebuilt")
+    for name in ("checked_logic", "checked_linux_logic"):
+        copy_tree(os.path.join(bin_dir, "bazel", name), os.path.join(pre, name))
+    for crate in LIBRARY:
+        for ext in KEPT:
+            name = "%s/%s.%s" % (crate, crate, ext)
+            copy_file(os.path.join(bin_dir, "library", name), os.path.join(pre, "library", name))
+
+
+def seal(out, compiler_sha256, commit):
+    """Writes KIT.json of the kit OUT: the hash of the compiler whose results it holds, and each file with its size and hash."""
+    files = {}
+    paths = []
+    for base, _, names in os.walk(out):
+        for name in names:
+            paths.append(os.path.join(base, name))
+    paths.sort()
+    with ThreadPoolExecutor(8) as pool:
+        sums = list(pool.map(sha256_of, paths))
+    for path, digest in zip(paths, sums):
+        files[os.path.relpath(path, out).replace(os.sep, "/")] = [os.path.getsize(path), digest]
+    kit = {
+        "format": FORMAT,
+        "compiler_sha256": compiler_sha256,
+        "commit": commit,
+        "library": LIBRARY,
+        "files": files,
+    }
+    with open(os.path.join(out, "KIT.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(kit, f, indent=1, sort_keys=True)
+        f.write("\n")
+    print("%d files, %d bytes" % (len(files), sum(v[0] for v in files.values())))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--execroot", required=True)
@@ -211,6 +271,7 @@ def main():
     root, out = os.path.abspath(args.execroot), os.path.abspath(args.out)
     if os.path.exists(out):
         die("%s is there already" % out)
+    check_cache_off(root)
     query = Query(args.aquery)
     steps = order([step_of(query, a) for a in query.actions])
     print("%d steps" % len(steps))
@@ -232,40 +293,13 @@ def main():
     for name in ("logic.hashes", "linux_logic.hashes"):
         copy_file(os.path.join(root, BIN + "bazel", name), os.path.join(out, name))
 
-    pre = os.path.join(out, "prebuilt")
-    copy_tree(os.path.join(root, BIN + "bazel/checked_logic"), os.path.join(pre, "checked_logic"))
-    copy_tree(os.path.join(root, BIN + "bazel/checked_linux_logic"), os.path.join(pre, "checked_linux_logic"))
-    for crate in LIBRARY:
-        for ext in KEPT:
-            name = "%s/%s.%s" % (crate, crate, ext)
-            copy_file(os.path.join(root, BIN + "library", name), os.path.join(pre, "library", name))
+    copy_results(os.path.join(root, BIN), out)
 
     recipe = [{k: v for k, v in s.items() if k not in ("reads",)} for s in steps]
     with open(os.path.join(out, "recipe.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(recipe, f, indent=1)
         f.write("\n")
-
-    files = {}
-    paths = []
-    for base, _, names in os.walk(out):
-        for name in names:
-            paths.append(os.path.join(base, name))
-    paths.sort()
-    with ThreadPoolExecutor(8) as pool:
-        sums = list(pool.map(sha256_of, paths))
-    for path, digest in zip(paths, sums):
-        files[os.path.relpath(path, out).replace(os.sep, "/")] = [os.path.getsize(path), digest]
-    kit = {
-        "format": FORMAT,
-        "compiler_sha256": sha256_of(args.compiler),
-        "commit": args.commit,
-        "library": LIBRARY,
-        "files": files,
-    }
-    with open(os.path.join(out, "KIT.json"), "w", encoding="utf-8", newline="\n") as f:
-        json.dump(kit, f, indent=1, sort_keys=True)
-        f.write("\n")
-    print("%d files, %d bytes" % (len(files), sum(v[0] for v in files.values())))
+    seal(out, sha256_of(args.compiler), args.commit)
 
 
 if __name__ == "__main__":

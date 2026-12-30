@@ -50,6 +50,7 @@ fn main() {
     udp();
     clocks();
     waiting();
+    own_calls();
 }
 
 fn names() {
@@ -225,9 +226,13 @@ fn connecting() {
     println!("# connecting");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     say("bind to a port in use", TcpListener::bind(listener.local_addr().unwrap()));
-    // The near end of a connection that stays open: nothing listens there, and no other program can get the port.
-    let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    // The accepted end of a connection whose listener is gone: nothing listens there, and no other program can get
+    // the port. (A call that is given the near end's port would reach itself.)
+    let quiet = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _calling = TcpStream::connect(quiet.local_addr().unwrap()).unwrap();
+    let held = quiet.accept().unwrap().0;
     let address = held.local_addr().unwrap();
+    drop(quiet);
     say("connect to a closed port", TcpStream::connect(address));
     say("connect_timeout to a closed port, 300 ms", TcpStream::connect_timeout(&address, Duration::from_millis(300)));
     say("connect_timeout of 0", TcpStream::connect_timeout(&address, Duration::ZERO));
@@ -325,4 +330,34 @@ fn waiting() {
         "a thread with a stack of 1 byte: {}",
         thread::Builder::new().stack_size(1).spawn(|| 5).unwrap().join().unwrap()
     );
+}
+
+unsafe extern "system" {
+    fn GetFileAttributesW(name: *const u16) -> u32;
+    fn WSASocketW(family: i32, kind: i32, protocol: i32, info: *const u8, group: u32, flags: u32) -> usize;
+    fn connect(socket: usize, address: *const u8, length: i32) -> i32;
+    fn closesocket(socket: usize) -> i32;
+}
+
+/// What `last_os_error` says of calls that the program makes itself. Its number differs, and its kind doesn't.
+fn own_calls() {
+    println!("# calls of Windows that fail");
+    let failed = |what: &str, did_fail: bool| {
+        let why = io::Error::last_os_error();
+        println!("{what}: {:?}, {:?}", did_fail.then(|| why.kind()), why.raw_os_error());
+    };
+    let name: Vec<u16> = "C:\\no such file\0".encode_utf16().collect();
+    let attributes = unsafe { GetFileAttributesW(name.as_ptr()) };
+    failed("the attributes of a missing file", attributes == u32::MAX);
+    // (the port of a client is taken, and nobody listens on it. std starts Winsock for its first socket)
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let port = client.local_addr().unwrap().port().to_be_bytes();
+    let address = [2, 0, port[0], port[1], 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    let socket = unsafe { WSASocketW(2, 1, 6, std::ptr::null(), 0, 0) };
+    let connected = unsafe { connect(socket, address.as_ptr(), 16) };
+    failed("connect where nobody listens", connected != 0);
+    unsafe { closesocket(socket) };
+    let closed = unsafe { closesocket(socket) };
+    failed("close a socket twice", closed != 0);
 }

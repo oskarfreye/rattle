@@ -248,5 +248,24 @@ class Reading(unittest.TestCase):
         self.assertGreater(len(S.load_controls(ROOT / "stack/controls.py")), 2000)
 
 
+class ChainedTargets(unittest.TestCase):
+    """A statement that does more than hold the list is code: every control runs."""
+
+    ROWS = [("log", "log/src/lib.rs", "a", "b", "t1")]
+
+    def test_a_second_target_runs_everything(self):
+        before = controls_text(self.ROWS)
+        for to in ("CONTROLS = run = [", "run = CONTROLS = [", "CONTROLS, run = [", "CONTROLS = run.hook = ["):
+            with self.subTest(to=to):
+                self.assertIsNone(S.changed_rows(before, before.replace("CONTROLS = [", to), GRAPH))
+                self.assertIsNone(S.changed_rows(before.replace("CONTROLS = [", to), before.replace("CONTROLS = [", to), GRAPH))
+
+    def test_a_list_that_moved_past_code_runs_everything(self):
+        before = controls_text(self.ROWS)
+        code, rows = before.split("CONTROLS = [")
+        after = code.replace("def run", "CONTROLS = [" + rows + "def run", 1)
+        self.assertIsNone(S.changed_rows(before, after, GRAPH))
+
+
 if __name__ == "__main__":
     unittest.main()

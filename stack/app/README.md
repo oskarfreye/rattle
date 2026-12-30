@@ -31,15 +31,17 @@ An app's folder has its pages at the top (`index.html` and any other
   listens on `/__app/changes`; the server looks at the folder four times a
   second. A changed style sheet is swapped in place, a changed page patches
   only the text and attributes that changed (so what your scripts did stays),
-  and any other change, or a file that comes or goes, reloads the page. Dot
-  files and `dist/` are not watched.
+  and any other change, or a file that comes or goes, reloads the page. So does
+  a style sheet that the page doesn't link itself, such as one that another
+  sheet imports. Dot files and `dist/` are not watched.
 - `bundle` writes `assets/` under hashed names, its style sheets and scripts
   minified (`assets --minify-css --minify-js`), then each page with its
-  `src` and `href` to `assets/...` pointed at the hashed files, and an import
-  map before its first script so a module's own imports find them too. A
-  page that names a missing asset stops the bundle before any page is
-  written. The bundle expects the site at the root of its host, as the
-  import map names `/assets/`.
+  `src`, `href`, `srcset`, `imagesrcset`, `poster` and `url(...)` in a `style`
+  to `assets/...` pointed at the hashed files, and an import map before its
+  first script so a module's own imports find them too. `.`, `..` and `%XX`
+  in such a name are followed, as a browser does. A page that names a missing
+  asset stops the bundle before any page is written. The bundle expects the
+  site at the root of its host, as the import map names `/assets/`.
 - `completions bash|zsh|fish` prints a script that completes the
   commands, their options, folders and the shells' names. For bash, add
   `eval "$(app completions bash)"` to `~/.bashrc`. For zsh, add

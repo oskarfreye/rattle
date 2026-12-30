@@ -1,0 +1,100 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The case excluded by the room premise in Main42Theorem. Stop before the
+-- destination of the branch runs. The destination need not be mapped.
+-- As in the ordinary path, X28 is supplied by the caller. Here its
+-- sign bit must be clear so that it is a nonnegative signed limit.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, beq, false, not, true
+from native.Bool use ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from std.Option use some
+from std.Path use refl, ◌≡◌, ap, ◌∙◌
+from a64.Word use msb, shl, wnot, wrap
+from a64.State use State
+from a64.Decode use decode
+from a64.Exec use condHolds
+from a64.Proof use stepAt, runN
+from a64.Step use step
+from a64.Main42Run use E0, E2, upd, low, cmpFlags, msb-false, msb-true, pc2, step1, step2
+from a64.Main42Mac use macMainBase, macMainWords
+from a64.Main42 use mainBase, mainWords
+from a64.Replay use nth
+
+-- No wrap in SP minus 176. The comparison subtracts a larger user address.
+above : (s : State) → 176 ≤ s.sp → s.sp < s.regs 28 + 176 → s.regs 28 < 9223372036854775808 → condHolds (cmpFlags s) 10 ≡ false
+above s lo gap lim = rw (mx, my, mr) refl
+  where
+    mx : msb (low s) ≡ false
+    mx = msb-false _ omega
+    my : msb (wnot (shl (s.regs 28) 0)) ≡ true
+    my = msb-true _ omega omega
+    mr : msb (wrap (low s + wnot (shl (s.regs 28) 0) + 1)) ≡ true
+    mr = msb-true _ omega omega
+
+-- When SP is below 176, X9 wraps to a negative number. The other
+-- summand in the comparison is also negative. Whether or not the
+-- subtraction overflows, N and V differ.
+different : (n : Bool) → beq n (not (beq n true)) ≡ false
+different false = refl
+different true = refl
+
+below : (s : State) → s.sp < 176 → s.regs 28 < 9223372036854775808 → condHolds (cmpFlags s) 10 ≡ false
+below s small lim = rw (mx, my) (different (msb (wrap (low s + wnot (shl (s.regs 28) 0) + 1))))
+  where
+    mx : msb (low s) ≡ true
+    mx = msb-true _ omega omega
+    my : msb (wnot (shl (s.regs 28) 0)) ≡ true
+    my = msb-true _ omega omega
+
+short : (s : State) → s.sp < s.regs 28 + 176 → s.regs 28 < 9223372036854775808 → condHolds (cmpFlags s) 10 ≡ false
+short s gap lim = split (ltb s.sp 176) refl
+  where
+    split : (b : Bool) → ltb s.sp 176 ≡ b → condHolds (cmpFlags s) 10 ≡ false
+    split true h = below s ((ltb-eq-true_iff _ _).0 h) lim
+    split false h = above s ((ltb-eq-false_iff _ _).0 h) gap lim
+
+-- Only X9, the flags and PC change. In particular the stack pointer
+-- and the memory function are exactly the ones in the input state.
+abbrev pub shortState : ℕ → State → State
+shortState pc s = record s { regs = upd s.regs 9 (low s); flags = cmpFlags s; pc = pc }
+
+fall : (b : ℕ) (s : State) → b + 48 < 18446744073709551616 → s.sp < s.regs 28 + 176 → s.regs 28 < 9223372036854775808 →
+  s.code (b + 8) ≡ some 0x5400004a → step (E2 b s) ≡ some (shortState (b + 12) s)
+unfolding decode
+fall b s fits gap lim h = stepAt (E2 b s) (b + 8) 0x5400004a (pc2 b fits) h refl ∙ rw (short s gap lim) (ap (λ x. some (shortState x s)) omega)
+
+-- The first three words agree. The fourth word and its destination
+-- belong to the individual image.
+prefix : (b target : ℕ) (s : State) → s.pc ≡ b → b + 48 < 18446744073709551616 →
+  s.sp < s.regs 28 + 176 → s.regs 28 < 9223372036854775808 →
+  s.code (b + 0) ≡ some 0xd102c3e9 → s.code (b + 4) ≡ some 0xeb1c013f →
+  s.code (b + 8) ≡ some 0x5400004a → step (shortState (b + 12) s) ≡ some (shortState target s) →
+  runN 4 s ≡ some (shortState target s)
+prefix b target s pc fits gap lim h0 h1 h2 last =
+  ap (λ t. runN 4 t) (ap (λ x. record s { pc = x }) pc) ∙ chain
+  where
+    chain : runN 4 (E0 b s) ≡ some (shortState target s)
+    chain = rw (step1 b s fits h0, step2 b s fits h1, fall b s fits gap lim h2, last) refl
+
+-- The Mac image. No assumption on the other words or on stack memory.
+pub shortMac : (s : State) → s.pc ≡ macMainBase →
+  s.sp < s.regs 28 + 176 → s.regs 28 < 9223372036854775808 →
+  ((i : ℕ) → i < 4 → s.code (macMainBase + 4 * i) ≡ some (nth macMainWords i)) →
+  runN 4 s ≡ some (shortState 0x10000c27c s)
+unfolding decode
+shortMac s pc gap lim m = prefix macMainBase 0x10000c27c s pc omega gap lim (m 0 omega) (m 1 omega) (m 2 omega) last
+  where
+    last : step (shortState (macMainBase + 12) s) ≡ some (shortState 0x10000c27c s)
+    last = stepAt (shortState (macMainBase + 12) s) (macMainBase + 12) (nth macMainWords 3) refl (m 3 omega) refl ∙ refl
+
+-- The Linux image. No assumption on the other words or on stack memory.
+pub shortLinux : (s : State) → s.pc ≡ mainBase →
+  s.sp < s.regs 28 + 176 → s.regs 28 < 9223372036854775808 →
+  ((i : ℕ) → i < 4 → s.code (mainBase + 4 * i) ≡ some (nth mainWords i)) →
+  runN 4 s ≡ some (shortState 0x102c4 s)
+unfolding decode
+shortLinux s pc gap lim m = prefix mainBase 0x102c4 s pc omega gap lim (m 0 omega) (m 1 omega) (m 2 omega) last
+  where
+    last : step (shortState (mainBase + 12) s) ≡ some (shortState 0x102c4 s)
+    last = stepAt (shortState (mainBase + 12) s) (mainBase + 12) (nth mainWords 3) refl (m 3 omega) refl ∙ refl

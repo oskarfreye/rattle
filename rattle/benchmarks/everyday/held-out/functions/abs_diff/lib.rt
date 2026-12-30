@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// How far two numbers are apart.
+///
+/// The contract in words: the answer added to the smaller number gives the larger one.
+#[total]
+pub fn abs_diff(a: u32, b: u32) -> u32
+    ensures up { a ≤ b → a + result ≡ b }
+    ensures down { b ≤ a → b + result ≡ a }
+{
+    if a > b {
+        a - b
+    } else {
+        b - a
+    }
+}

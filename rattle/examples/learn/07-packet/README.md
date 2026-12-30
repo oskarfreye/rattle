@@ -2,7 +2,7 @@
 
 [`src/main.rt`](src/main.rt) reads the length field of a packet: a version byte, a length in two bytes, and then that many bytes.
 
-**What it promises.** For any bytes at all, `payload_length` does not panic. If it says `Some n`, the packet has the 3 header bytes and `n` more, and `n` is what the two length bytes say. A packet with fewer than 3 bytes gives `None`. It does not promise a `Some` for each good packet.
+**What it promises.** For any bytes at all, `payload_length` does not panic. If it says `Some n`, the packet has the 3 header bytes and `n` more, and `n` is what the two length bytes say. A packet with fewer than 3 bytes gives `None`. `good` promises the other direction: a packet with room for what its length says does not give `None`.
 
 **Why the proof needs what it needs.** Each `packet[1]` carries a goal: the index is in range. The first `if` proves it. The clause `fits` is the check that parsers forget. A length field comes from outside and may lie, so the second `if` compares it with the bytes that are there.
 
@@ -12,10 +12,10 @@
 ```console
 $ cargo rattle prove
 error: `payload_length` has goals that its tactic doesn't prove
-    goal returns-clause-fits, line 21 : ⟦(n : ℕ) → result ≡ Some n → 3 + n ≤ length packet.now⟧ where packet = args.packet, result = option-Option-make-Some ℕ length.result
+    goal returns-clause-fits, line 25 : ⟦(n : ℕ) → result ≡ Some n → 3 + n ≤ length packet.now⟧ where packet = args.packet, result = option-Option-make-Some ℕ length.result
 ```
 
-**Exercise.** Refuse a packet whose version byte is not 1. Promise it.
+**Exercise.** Refuse a packet whose version byte is not 1. Promise it. `good` is then true only for version 1, so say that there.
 
 <!-- solution: solutions/07-packet -->
 [Solution](../solutions/07-packet/src/main.rt)

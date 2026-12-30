@@ -1,0 +1,24 @@
+{
+  "name": "rpc",
+  "version": "0.1.0",
+  "crates": {
+    "rpc": {"path": ".", "deps": ["std", "http", "json", "ws", "server", "client", "session"]}
+  },
+  "packages": {
+    "http": {"version": "0.1.0", "path": "../http"},
+    "json": {"version": "0.1.0", "path": "../json"},
+    "ws": {"version": "0.1.0", "path": "../ws"},
+    "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
+    "client": {"version": "0.1.0", "path": "../client"},
+    "session": {"version": "0.1.0", "path": "../session"},
+    "compress": {"version": "0.2.0", "path": "../compress"},
+    "http2": {"version": "0.1.0", "path": "../http2"},
+    "runtime": {"version": "0.1.0", "path": "../runtime"},
+    "tls": {"version": "0.1.0", "path": "../tls"},
+    "x509": {"version": "0.1.0", "path": "../x509"},
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "no_panic": {"version": "0.1.0", "path": "../no-panic"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"}
+  }
+}

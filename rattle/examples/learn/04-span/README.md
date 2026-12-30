@@ -14,7 +14,7 @@ $ cargo rattle prove
 error: `impl-Span-new` has goals that its tactic doesn't prove
     goal invariant_of-result, line 22 : Span-invariant-Span-as-written args.start args.end
       -- the invariant of `Span` is ⟦ordered : start ≤ end⟧
-      -- at `known.args.start` = `1`, `known.args.end` = `0`
+      -- Take `known.args.start` = `1`, `known.args.end` = `0`: the hypotheses hold, and the goal fails…
     goal returns-clause-refused, line 22 : ⟦end < start → result ≡ None⟧…
 ```
 

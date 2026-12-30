@@ -28,7 +28,9 @@ from std.Path use ◌≡◌
 abbrev pub char-impl-char-encode_utf8 : asked_for.char-impl-char-encode_utf8-given
 char-impl-char-encode_utf8 = record {
   loop-index =
-      λ now. now.index ≤ now.len × (take now.index now.buffer.old ≡ take now.index now.bytes);
+      λ now.
+        now.index ≤ now.len × (take now.index now.buffer.old ≡ take now.index now.bytes)
+          × (drop now.len now.buffer.old ≡ drop now.len now.args.buffer.old);
   loop-index-measure = λ now. now.len - now.index;
 }
 

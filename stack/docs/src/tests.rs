@@ -10,10 +10,21 @@ use crate::run;
 use crate::search;
 use crate::source::{self, Item, Module};
 
+/// A new folder that only this user can look into. One that is there already, which may be anyone's, is
+/// never used or emptied: the next name is tried.
 fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("docs-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut new = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+    let dir = (0..)
+        .map(|number| std::env::temp_dir().join(format!("docs-{}-{name}-{number}", std::process::id())))
+        .find(|dir| match new.create(dir) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => panic!("{}: {error}", dir.display()),
+        })
+        .unwrap();
     dir
 }
 
@@ -95,6 +106,34 @@ fn public_items_are_listed_with_their_docs_and_declarations() {
 }
 
 #[test]
+fn an_attribute_may_take_several_lines_or_share_one_with_its_item() {
+    let text = r##"/// Over several lines.
+#[derive(
+    Clone,
+    /// Inside.
+    Debug,
+)]
+pub struct Wide;
+
+/// On one line.
+#[inline] #[must_use = "a ] in a string"] pub fn near(a: [u8; 2]) -> u8 { a[0] }
+
+/// Not for the next one.
+#[cfg(test)] use std::fmt;
+pub fn bare() {}
+
+#[cfg_attr(any(), custom(cr#"a" ] pub mod absent; "b"#))]
+pub fn last() {}
+"##;
+    let module = source::parse(text);
+    assert_eq!(names(&module.items), ["struct Wide", "fn near", "fn bare", "fn last"]);
+    assert_eq!(module.items[0].doc, "Over several lines.");
+    assert_eq!(module.items[1].doc, "On one line.");
+    assert_eq!(module.items[1].signature, "pub fn near(a: [u8; 2]) -> u8");
+    assert_eq!(module.items[2].doc, "");
+}
+
+#[test]
 fn braces_in_comments_strings_and_chars_are_not_code() {
     let text = r##"pub fn tricky() {
     let a = "}{ \" }";
@@ -102,6 +141,7 @@ fn braces_in_comments_strings_and_chars_are_not_code() {
     let c = '\'';
     let d = r#"} " }"#;
     let e = br"}\";
+    let g = cr#"} " }"#;
     /* } /* } */ } */
     // }
     let f: &'static str = "x";
@@ -120,6 +160,47 @@ pub fn last() {}
 "##;
     let module = source::parse(text);
     assert_eq!(names(&module.items), ["fn tricky", "fn after", "fn multi", "fn last"]);
+}
+
+#[test]
+fn the_header_of_an_impl_may_take_several_lines() {
+    let text = r#"impl<T> Shelf<T>
+where
+    T: Clone, // { not a body
+{
+    /// Takes one.
+    pub fn take(&self) {}
+}
+
+impl<
+    F: Fn(u8) -> bool,
+> Filter<F> {
+    pub fn keep(&self) {}
+}
+
+impl<T> From<T> for Shelf<T>
+where
+    T: Clone,
+{
+    fn from(_: T) -> Self { Shelf }
+}
+
+impl self::Thing
+{
+    pub fn make() {}
+}
+
+impl r#type {
+    pub fn new() {}
+}
+
+impl Empty {}
+
+pub fn after() {}
+"#;
+    let module = source::parse(text);
+    assert_eq!(names(&module.items), ["fn Shelf::take", "fn Filter::keep", "fn Thing::make", "fn type::new", "fn after"]);
+    assert_eq!(module.items[0].doc, "Takes one.");
 }
 
 #[test]
@@ -155,6 +236,23 @@ fn each_public_module_gets_a_page_linked_from_its_parent() {
     let a = fs::read_to_string(out.join("my_crate.a.html")).unwrap();
     assert!(a.contains("<a href=\"my_crate.a.b.html\">b</a>") && a.contains("<section id=\"fn.f\">") && a.contains("<p>F.</p>"), "{a}");
     assert!(fs::read_to_string(out.join("my_crate.a.b.html")).unwrap().contains("<p>B.</p>"));
+}
+
+#[test]
+fn the_name_of_an_item_is_none_of_the_words_before_it() {
+    let text = r##"pub const unsafe fn both() {}
+pub const extern "C" fn c() {}
+pub async unsafe fn waits() {}
+pub const FN: u8 = 1;
+pub static mut COUNT: u32 = 0;
+pub static PLAIN: u32 = 0;
+pub fn r#type() {}
+pub mod r#match;
+"##;
+    let module = source::parse(text);
+    let all = ["fn both", "fn c", "fn waits", "const FN", "static COUNT", "static PLAIN", "fn type", "mod match"];
+    assert_eq!(names(&module.items), all);
+    assert_eq!(module.items[4].signature, "pub static mut COUNT: u32");
 }
 
 #[test]
@@ -386,4 +484,49 @@ fn a_text_of_a_million_open_brackets_is_not_read_a_million_times() {
     });
     let html = receiver.recv_timeout(std::time::Duration::from_secs(20)).expect("it went on for twenty seconds");
     assert!(html.ends_with("and <a href=\"index.html#struct.Top\"><code>Top</code></a></p>\n"), "{}", &html[html.len() - 100..]);
+}
+
+#[test]
+fn a_raw_string_with_very_many_marks_is_read_at_once() {
+    let text = format!("const A: &str = r{}\"{};\n", "#".repeat(200_000), "\"".repeat(200_000));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(source::parse(&text).items.len()));
+    assert!(receiver.recv_timeout(std::time::Duration::from_secs(20)).is_ok());
+}
+
+#[test]
+fn a_way_with_dot_dot_is_judged_by_where_it_leads() {
+    let dir = folder("dot-dot").join("krate");
+    let mine = dir.with_file_name("mine");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir(&mine).unwrap();
+    fs::write(dir.join("src/lib.rs"), "//! Root.\n").unwrap();
+    link(&mine, &dir.join("doc"));
+    let around = dir.with_file_name("new").join("..").join("krate");
+    let error = run::generate(&dir, &around.join("doc")).unwrap_err();
+    assert!(error.contains("is a link"), "{error}");
+    let error = run::generate(&dir, &dir.join("new/../src/pages")).unwrap_err();
+    assert!(error.contains("inside the crate's src"), "{error}");
+    assert_eq!(fs::read_dir(&mine).unwrap().count(), 0);
+    assert!(!dir.join("src/pages").exists());
+}
+
+#[test]
+fn a_module_that_is_declared_twice_is_read_once() {
+    let dir = folder("twice");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src/lib.rs"), "pub mod a;\n".repeat(500)).unwrap();
+    fs::write(dir.join("src/a.rs"), "//! A.\n").unwrap();
+    assert_eq!(run::read_crate(&dir).unwrap().len(), 2);
+}
+
+#[test]
+fn a_folder_that_is_there_is_left_alone() {
+    let first = folder("taken");
+    std::fs::write(first.join("theirs"), "x").unwrap();
+    let second = folder("taken");
+    assert_ne!(first, second);
+    assert!(first.join("theirs").is_file() && !second.join("theirs").exists());
+    std::fs::remove_dir_all(&first).unwrap();
+    std::fs::remove_dir_all(&second).unwrap();
 }

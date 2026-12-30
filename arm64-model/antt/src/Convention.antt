@@ -1,0 +1,17 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- THE CALLING CONVENTION that a compiled function has to keep (AAPCS64, as the Rattle compiler uses it): when a function returns, it is back at the
+-- address that was in x30; x19 to x28 and x29 hold what they held at the call; sp is as before. x30 itself is free (the function may call and
+-- overwrite it), and so are x0 to x18. This is a statement about a pair of states, `s` at the call and `r` at the return, and it names no program:
+-- the same record is proved for one compiled file and refused for another. The proofs of it start from a state whose SP is a multiple of 16 (the
+-- `align` field of their `Start`): a load or store through SP stops the model otherwise (`spFault`), and the statement says nothing about such a start.
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.Path use ◌≡◌
+from a64.State use State
+
+pub record Convention (s r : State) : Type 0 where
+  pub returns : r.pc ≡ s.regs 30
+  pub stack : r.sp ≡ s.sp
+  -- x19 to x29, that is the callee-saved registers and the frame pointer
+  pub kept : (i : ℕ) → 19 ≤ i → i ≤ 29 → r.regs i ≡ s.regs i

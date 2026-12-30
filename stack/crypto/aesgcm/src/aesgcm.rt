@@ -5,6 +5,8 @@
 
 use core::marker::Model;
 use aead::aead::Error;
+
+ghost { from Rattle.aead.types use TooShort, TooLong, Forged };
 use aes::aes::Aes;
 use gcm::gcm::{Gcm, NONCE_LEN, TAG_LEN};
 
@@ -87,6 +89,15 @@ impl Aes128Gcm {
             (specs.max_aad < length aad.now) ⊎ (specs.max_plaintext + 16 < length buf.old) →
                 (specs.is_ok result ≡ false) × (buf.new ≡ buf.old)
         }
+        ensures too_short { length buf.old < 16 → result ≡ Err TooShort }
+        ensures too_long {
+            16 ≤ length buf.old → (specs.max_plaintext < length buf.old - 16) ⊎ (specs.max_aad < length aad.now) →
+                result ≡ Err TooLong
+        }
+        ensures forged_tag {
+            16 ≤ length buf.old → length buf.old - 16 ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad →
+                specs.gcm_open self.now nonce.now aad.now buf.old ≡ None → result ≡ Err Forged
+        }
     {
         self.gcm.open_in_place(nonce, aad, buf)
     }
@@ -103,6 +114,15 @@ impl Aes128Gcm {
         ensures refused {
             (specs.max_aad < length aad.now) ⊎ (specs.max_plaintext + 16 < length sealed.now) →
                 specs.is_ok result ≡ false
+        }
+        ensures too_short { length sealed.now < 16 → result ≡ Err TooShort }
+        ensures too_long {
+            16 ≤ length sealed.now → (specs.max_plaintext < length sealed.now - 16) ⊎ (specs.max_aad < length aad.now) →
+                result ≡ Err TooLong
+        }
+        ensures forged_tag {
+            16 ≤ length sealed.now → length sealed.now - 16 ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad →
+                specs.gcm_open self.now nonce.now aad.now sealed.now ≡ None → result ≡ Err Forged
         }
     {
         let mut buf = sealed.to_vec();
@@ -192,6 +212,15 @@ impl Aes256Gcm {
             (specs.max_aad < length aad.now) ⊎ (specs.max_plaintext + 16 < length buf.old) →
                 (specs.is_ok result ≡ false) × (buf.new ≡ buf.old)
         }
+        ensures too_short { length buf.old < 16 → result ≡ Err TooShort }
+        ensures too_long {
+            16 ≤ length buf.old → (specs.max_plaintext < length buf.old - 16) ⊎ (specs.max_aad < length aad.now) →
+                result ≡ Err TooLong
+        }
+        ensures forged_tag {
+            16 ≤ length buf.old → length buf.old - 16 ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad →
+                specs.gcm_open self.now nonce.now aad.now buf.old ≡ None → result ≡ Err Forged
+        }
     {
         self.gcm.open_in_place(nonce, aad, buf)
     }
@@ -208,6 +237,15 @@ impl Aes256Gcm {
         ensures refused {
             (specs.max_aad < length aad.now) ⊎ (specs.max_plaintext + 16 < length sealed.now) →
                 specs.is_ok result ≡ false
+        }
+        ensures too_short { length sealed.now < 16 → result ≡ Err TooShort }
+        ensures too_long {
+            16 ≤ length sealed.now → (specs.max_plaintext < length sealed.now - 16) ⊎ (specs.max_aad < length aad.now) →
+                result ≡ Err TooLong
+        }
+        ensures forged_tag {
+            16 ≤ length sealed.now → length sealed.now - 16 ≤ specs.max_plaintext → length aad.now ≤ specs.max_aad →
+                specs.gcm_open self.now nonce.now aad.now sealed.now ≡ None → result ≡ Err Forged
         }
     {
         let mut buf = sealed.to_vec();

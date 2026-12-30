@@ -117,7 +117,7 @@ pub(crate) fn read<R>(mut at: usize, mut input: &[u8], then: impl FnOnce(Event<'
         let dropped = file_list(rows(4), &text);
         let data = text.get(2 * dropped.len()..).unwrap_or(&[]).chunks_exact(2);
         let all = dropped.into_iter().fold(Transfer::new().allow(&allowed), Transfer::file);
-        transfer = data.fold(all, |all, pair| all.with(pair[0], pair[1]));
+        transfer = all.with_all(data.map(|pair| (pair[0], pair[1])));
         Event::Drag(kind, Drag { x: n[1], y: n[2], transfer: &transfer, modifiers })
     } else if let Some(kind) = pick(MediaKind::ALL, &mut at) {
         Event::Media(kind, Media {

@@ -34,6 +34,13 @@ impl<'src> Checker<'src> {
         if self.has_method_for_unsized(pointee, name) {
             return self.reject_type(span, last, Error::UnsizedArgument);
         }
+        if let Some(owner) = self.passed_over(pointee, name, in_scope) {
+            let error = Error::PassedOver {
+                receiver: pointee,
+                owner,
+            };
+            return self.reject_type(span, last, error);
+        }
 
         let unmet = match self.unmet_bound(pointee, in_scope) {
             None => self.unmet_bound(last, in_scope),

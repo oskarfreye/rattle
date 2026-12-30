@@ -1,0 +1,12 @@
+#[inline(never)]
+fn sum(n: u64) -> u64 {
+    let mut i: u64 = 0;
+    let mut s: u64 = 0;
+    while i < n {
+        i = i.wrapping_add(1);
+        s = s.wrapping_add(i);
+    }
+    s
+}
+
+fn main() -> u8 { sum(10) as u8 }

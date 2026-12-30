@@ -11,6 +11,9 @@ import random
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 TOK = re.compile(r"(\s+|[(){}.;,])")
 
 
@@ -843,6 +846,9 @@ def main():
         int(sys.argv[3]),
         int(sys.argv[4]),
     )
+    refuse_links(out)
+    if os.path.islink(out.rstrip("/") + ".meta.json"):
+        sys.exit(f"{out}.meta.json is a symbolic link")
     want = {}
     for a in sys.argv[5:]:
         x, y = a.split(":")

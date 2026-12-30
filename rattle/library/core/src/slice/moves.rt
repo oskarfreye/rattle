@@ -63,7 +63,7 @@ impl<'a, T> MutSlice<'a, T> {
         let picked = range(source, ..len);
         let count = picked.end - picked.start;
         if target > len - count {
-            crate::panicking::abort("range out of bounds");
+            crate::panicking::abort("dest is out of bounds");
         }
         copy_run(self, picked.start, target, count);
     }
@@ -77,7 +77,7 @@ impl<'a, T> MutSlice<'a, T> {
         panics_only_if { ¬ (length self.old ≡ length source.now) ⊎ bounds-panic }
     {
         if self.len() != source.len() {
-            crate::panicking::abort("the slices' lengths differ");
+            crate::panicking::abort("destination and source slices have different lengths");
         }
         if LEAST_IN_BULK <= source.len() && clones_in_bulk::<T>() {
             clone_over(self, source)
@@ -108,7 +108,7 @@ impl<'a, T> MutSlice<'a, T> {
         panics_only_if { ¬ (length self.old ≡ length other.old) }
     {
         if other.len() != self.len() {
-            crate::panicking::abort("the slices' lengths differ");
+            crate::panicking::abort("destination and source slices have different lengths");
         }
         self.swap_each_with(other)
     }
@@ -126,10 +126,15 @@ impl<'a, T> MutSlice<'a, T> {
         }
     }
 
-    #[partial]
     pub fn fill_with<F: FnMut() -> T + Unconditional + Drop>(self, mut make: F)
     where
         T: Drop,
+        ensures len { length self.new ≡ length self.old }
+        ensures elements {
+            (last : F) × specs.array.StepsTo
+                (λ before old made after. F-FnMut.post before tt made after × T-Drop.dropped old)
+                make self.old self.new last × F-Drop.dropped last
+        }
     {
         for item in self {
             *item = make();

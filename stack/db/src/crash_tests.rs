@@ -277,6 +277,21 @@ fn a_statement_that_changes_nothing_writes_over_the_file_when_the_disk_is_back()
     folder.heal();
     db.execute("DROP TABLE IF EXISTS nothing", &[]).unwrap();
     assert_eq!(in_the_file(&folder), Vec::<i64>::new());
+    // The same for an UPDATE whose SET leaves the row as it was: the engine says that nothing differs in memory, and
+    // the file is written all the same while it may hold tables that this handle does not.
+    {
+        let (folder, mut db) = with_table("update-healed");
+        db.execute("INSERT INTO a VALUES (1)", &[]).unwrap();
+        if !folder.stop() {
+            return;
+        }
+        // The file has the row 2 by now, and this handle has not.
+        not_durable(db.execute("INSERT INTO a VALUES (2)", &[]));
+        folder.heal();
+        // The row is read and put back as it was, so nothing differs here, and the file is put right all the same.
+        assert_eq!(db.execute("UPDATE a SET x = x", &[]).unwrap().changed, 1);
+        assert_eq!(in_the_file(&folder), vec![1]);
+    }
 }
 
 /// ROLLBACK forgets every change since BEGIN, also the one that the file has.

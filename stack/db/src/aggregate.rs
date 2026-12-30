@@ -26,6 +26,7 @@
 //! column is an error whatever rows it holds. Any other argument is checked
 //! as its values are folded.
 
+use crate::engine::within_depth;
 use crate::parse::{Agg, ColumnDef, Expr, Op};
 use crate::value::{Type, Value};
 
@@ -94,12 +95,17 @@ pub fn fold(agg: Agg, values: impl Iterator<Item = Result<Value, String>>) -> Re
 
 /// Whether `expr` calls an aggregate anywhere in it.
 pub fn has_agg(expr: &Expr) -> bool {
-    match expr {
-        Expr::Agg(_, _) | Expr::Count(_) => true,
-        Expr::Not(inner) | Expr::Neg(inner) | Expr::IsNull(inner, _) => has_agg(inner),
-        Expr::Binary(_, a, b) => has_agg(a) || has_agg(b),
-        _ => false,
+    // With a stack of its own: a caller may have built a tree of any depth.
+    let mut stack = vec![expr];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            Expr::Agg(_, _) | Expr::Count(_) => return true,
+            Expr::Not(inner) | Expr::Neg(inner) | Expr::IsNull(inner, _) => stack.push(inner),
+            Expr::Binary(_, a, b) => stack.extend([&**b, &**a]),
+            _ => {}
+        }
     }
+    false
 }
 
 /// In a grouped query, whether `expr` may be evaluated over a group: every
@@ -107,6 +113,8 @@ pub fn has_agg(expr: &Expr) -> bool {
 /// whole expression must be one of the GROUP BY expressions, so that all
 /// rows of a group agree on it.
 pub fn check_grouped(expr: &Expr, group: &[Expr]) -> Result<(), String> {
+    within_depth(expr)?;
+    group.iter().try_for_each(within_depth)?;
     fn outside<'a>(expr: &'a Expr, in_agg: bool, named: &mut Vec<&'a str>) {
         match expr {
             Expr::Agg(_, inner) => outside(inner, true, named),
@@ -141,6 +149,12 @@ pub fn check_grouped(expr: &Expr, group: &[Expr]) -> Result<(), String> {
 /// of another one: SQL refuses that, and the error has to come before any
 /// row of the group is read, not in the middle of evaluating it.
 pub fn check_nested(expr: &Expr) -> Result<(), String> {
+    within_depth(expr)?;
+    walk_nested(expr)
+}
+
+/// `check_nested` once the depth is known to be in bounds.
+fn walk_nested(expr: &Expr) -> Result<(), String> {
     match expr {
         Expr::Agg(_, inner) => {
             if has_agg(inner) {
@@ -154,10 +168,10 @@ pub fn check_nested(expr: &Expr) -> Result<(), String> {
             }
             Ok(())
         }
-        Expr::Not(inner) | Expr::Neg(inner) | Expr::IsNull(inner, _) => check_nested(inner),
+        Expr::Not(inner) | Expr::Neg(inner) | Expr::IsNull(inner, _) => walk_nested(inner),
         Expr::Binary(_, a, b) => {
-            check_nested(a)?;
-            check_nested(b)
+            walk_nested(a)?;
+            walk_nested(b)
         }
         _ => Ok(()),
     }
@@ -191,18 +205,24 @@ fn known_type(expr: &Expr, columns: &[ColumnDef]) -> Option<Type> {
 /// is refused here, before any row is read, so the error does not depend on
 /// what the group holds.
 pub fn check_types(expr: &Expr, columns: &[ColumnDef]) -> Result<(), String> {
+    within_depth(expr)?;
+    walk_types(expr, columns)
+}
+
+/// `check_types` once the depth is known to be in bounds.
+fn walk_types(expr: &Expr, columns: &[ColumnDef]) -> Result<(), String> {
     match expr {
         Expr::Agg(agg, inner) => {
             if matches!(*agg, Agg::Sum | Agg::Avg) && known_type(inner, columns) == Some(Type::Text) {
                 return Err(format!("{} can't take text", word(*agg)));
             }
-            check_types(inner, columns)
+            walk_types(inner, columns)
         }
-        Expr::Count(Some(inner)) => check_types(inner, columns),
-        Expr::Not(inner) | Expr::Neg(inner) | Expr::IsNull(inner, _) => check_types(inner, columns),
+        Expr::Count(Some(inner)) => walk_types(inner, columns),
+        Expr::Not(inner) | Expr::Neg(inner) | Expr::IsNull(inner, _) => walk_types(inner, columns),
         Expr::Binary(_, a, b) => {
-            check_types(a, columns)?;
-            check_types(b, columns)
+            walk_types(a, columns)?;
+            walk_types(b, columns)
         }
         _ => Ok(()),
     }
@@ -212,6 +232,12 @@ pub fn check_types(expr: &Expr, columns: &[ColumnDef]) -> Result<(), String> {
 /// table, wherever it sits — inside an aggregate argument too — so an unknown
 /// column is an error whatever rows the table holds, as in SQL.
 pub fn check_columns(expr: &Expr, columns: &[ColumnDef]) -> Result<(), String> {
+    within_depth(expr)?;
+    walk_columns(expr, columns)
+}
+
+/// `check_columns` once the depth is known to be in bounds.
+fn walk_columns(expr: &Expr, columns: &[ColumnDef]) -> Result<(), String> {
     match expr {
         Expr::Column(name) => {
             if columns.iter().any(|c| &c.name == name) {
@@ -220,12 +246,12 @@ pub fn check_columns(expr: &Expr, columns: &[ColumnDef]) -> Result<(), String> {
                 Err(format!("no column {name}"))
             }
         }
-        Expr::Agg(_, inner) => check_columns(inner, columns),
-        Expr::Count(Some(inner)) => check_columns(inner, columns),
-        Expr::Not(inner) | Expr::Neg(inner) | Expr::IsNull(inner, _) => check_columns(inner, columns),
+        Expr::Agg(_, inner) => walk_columns(inner, columns),
+        Expr::Count(Some(inner)) => walk_columns(inner, columns),
+        Expr::Not(inner) | Expr::Neg(inner) | Expr::IsNull(inner, _) => walk_columns(inner, columns),
         Expr::Binary(_, a, b) => {
-            check_columns(a, columns)?;
-            check_columns(b, columns)
+            walk_columns(a, columns)?;
+            walk_columns(b, columns)
         }
         _ => Ok(()),
     }

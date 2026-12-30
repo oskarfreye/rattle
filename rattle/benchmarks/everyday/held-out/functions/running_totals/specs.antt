@@ -1,0 +1,9 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub totals_from : (before : ℕ) (values : List ℕ) → List ℕ
+totals_from _ [] = []
+totals_from before (x ∷ rest) = (before + x) ∷ totals_from (before + x) rest

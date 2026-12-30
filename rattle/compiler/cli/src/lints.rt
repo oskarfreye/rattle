@@ -587,19 +587,19 @@ fn has_result(function: Function<'_>) -> bool {
 }
 
 // What follows reads the words of a clause's antt text. A word is a run of characters that are neither
-// white space nor a bracket, a `;` or a `,`; each of those is a word of its own; and `--` starts a comment.
+// white space nor a bracket, a `;` or a `,`; each of those is a word of its own. Comments are antt's, and left out.
 
 fn is_separator(it: char) -> bool {
     matches!(it, '(' | ')' | '[' | ']' | '{' | '}' | ';' | ',')
 }
 
 pub fn words_of(text: &str) -> Vec<String> {
+    let kept = syntax::antt_without_comments(text.as_bytes());
+
+    // A comment is made of whole characters, so this is always text.
+    let outside = String::from_utf8(kept).unwrap_or_else(|_| text.to_string());
     let mut words = Vec::new();
-    for line in text.lines() {
-        let line = match line.find("--") {
-            Some(at) => line.get(..at).unwrap_or(line),
-            None => line,
-        };
+    for line in outside.lines() {
         let mut current = String::new();
         for it in line.chars() {
             if it.is_whitespace() || is_separator(it) {

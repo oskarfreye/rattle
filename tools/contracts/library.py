@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright 2026 Open Rattle contributors
+# Modified by the Rattle Foundation contributors, 2026.
 # SPDX-License-Identifier: Apache-2.0
 """Lists what the contract of each public library function says of what the function gives back.
 
@@ -39,7 +40,13 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, ".github", "scripts"))
-from contracts import match_close, rt_tokens, use_leaves  # noqa: E402
+from contracts import (  # noqa: E402
+    match_close,
+    rt_tokens,
+    split_top,
+    strip_parens,
+    use_leaves,
+)
 
 LIBRARY = os.path.join(ROOT, "rattle", "library")
 SILENT = os.path.join(HERE, "silent.txt")
@@ -292,7 +299,68 @@ def read_items(toks):
     return out
 
 
+def after_attributes(toks):
+    i = 0
+    while i + 1 < len(toks) and toks[i][0] == "#" and toks[i + 1][0] == "[":
+        i = over(toks, i + 1)
+    return i
+
+
+def field_types(fields, variant=False):
+    """Variant fields are public. Struct and union fields need an unrestricted `pub`."""
+    named = fields[0][0] == "{"
+    for field in split(fields[1:-1]):
+        i = after_attributes(field)
+        if not variant:
+            if i >= len(field) or field[i][0] != "pub":
+                continue
+            i += 1
+            if i + 2 < len(field) and field[i][0] == "(":
+                scope = field[i + 1][0]
+                if scope == "in" or scope in ("crate", "super", "self") and field[i + 2][0] == ")":
+                    continue
+        if named:
+            i += 2  # name:
+        yield field[i:]
+
+
+def signature_types(item):
+    """Keep paths in distinct types separate. A parameter's name is not part of its type."""
+    head = item.head
+    if item.kind == "fn":
+        yield head
+        yield item.returns
+        for param in item.parameters:
+            for i, (word, _) in enumerate(param):
+                if word == ":":
+                    yield param[i + 1 :]
+                    break
+    elif item.kind in ("struct", "enum", "union") and head:
+        i = angle_end(head, 0) if head[0][0] == "<" else 0
+        if i < len(head) and head[i][0] == "where":
+            while i < len(head) and head[i][0] != "{":
+                i = over(head, i)
+        yield head[:i]
+        if i == len(head):
+            return
+        end = over(head, i)
+        if item.kind == "enum":
+            for variant in split(head[i + 1 : end - 1]):
+                start = after_attributes(variant) + 1
+                if start < len(variant) and variant[start][0] in ("(", "{"):
+                    yield from field_types(variant[start : over(variant, start)], variant=True)
+        else:
+            yield from field_types(head[i:end])
+        yield head[end:]
+    else:
+        yield head
+
+
 # ---------------------------------------------------------------- the crates
+
+MOST_MODULES = 5000      # the library has a few hundred; each declaration loads its file again, so two per file double it
+MOST_DEPTH = 40          # modules inside modules
+MOST_CHARS = 64 << 20    # characters read of the files of all modules together; the library has a few million
 
 def read_text(path):
     """A file's text. A checkout with no symbolic links has a link's target as the text, which is followed."""
@@ -310,6 +378,7 @@ class Library:
 
     def __init__(self, root, crates=CRATES):
         self.root, self.crates, self.modules = root, {}, []
+        self.chars = 0
         for name in crates:
             source = os.path.join(root, name, "src")
             if os.path.isfile(os.path.join(source, "lib.rt")):
@@ -320,10 +389,16 @@ class Library:
         self.reach_signatures()
 
     def load(self, path, folder, name, parent):
-        return self.fill(Module(name, parent), read_items(rt_tokens(read_text(path))), path, folder)
+        text = read_text(path)
+        self.chars += len(text)
+        if self.chars > MOST_CHARS:
+            raise ValueError("the library's modules hold more than %d characters together" % MOST_CHARS)
+        return self.fill(Module(name, parent), read_items(rt_tokens(text)), path, folder)
 
     def fill(self, module, items, path, folder):
         self.modules.append(module)
+        if len(self.modules) > MOST_MODULES or len(module.path) > MOST_DEPTH:
+            raise ValueError("%s: more than %d modules, or modules %d deep" % ("::".join(module.path), MOST_MODULES, MOST_DEPTH))
         for item in items:
             item.module, item.file = module, os.path.relpath(path, self.root).replace(os.sep, "/")
             for inner in item.items:
@@ -434,19 +509,20 @@ class Library:
                         self.reach_types(module, part)
 
     def reach_types(self, module, part):
-        toks = part.head + (part.returns + [t for p in part.parameters for t in p] if part.kind == "fn" else [])
-        path, is_open = [], True
-        for t, _ in toks + [(";", 0)]:
-            if is_name(t) and is_open:
-                path.append(t)
-                is_open = False
-            elif t == ":" and path:
-                is_open = True
-            else:
-                found = self.resolve(module, path) if path else None
+        for toks in signature_types(part):
+            i = 0
+            while i < len(toks):
+                word = toks[i][0]
+                i += 1
+                if not is_name(word):
+                    continue
+                path = [word]
+                while i + 2 < len(toks) and toks[i][0] == toks[i + 1][0] == ":" and is_name(toks[i + 2][0]):
+                    path.append(toks[i + 2][0])
+                    i += 3
+                found = self.resolve(module, path)
                 if isinstance(found, Item) and found.vis == "pub" and found.kind in TYPES:
                     self.reachable.add(id(found))
-                path, is_open = [t] if is_name(t) else [], not is_name(t)
 
     def public_parts(self, item):
         """The item if it can be named from outside, and those in it that can."""
@@ -556,11 +632,16 @@ def text_of(toks):
 
 
 def is_vacuous(value):
-    """Whether a ghost member's value is `⊤` or `Unit` under any number of `λ`s."""
-    toks = list(value or [])
+    """Whether a ghost member promises only `⊤` or `Unit`, under any number of `λ`s."""
+    toks = strip_parens(value or [])
     while toks and toks[0] == "λ" and "." in toks:
-        toks = toks[toks.index(".") + 1 :]
-    return bool(toks) and toks[0] in VACUOUS and (len(toks) == 1 or toks[1] == "{" and toks[-1] == "}")
+        toks = strip_parens(toks[toks.index(".") + 1 :])
+    if not toks:
+        return False
+    return all(
+        p[0] in VACUOUS and (len(p) == 1 or p[1] == "{" and p[-1] == "}" and p.index("}") == len(p) - 1)
+        for p in conjuncts(toks)
+    )
 
 
 def outputs_of(fn):
@@ -587,14 +668,17 @@ def outputs_of(fn):
 
 
 def conjuncts(toks):
-    """The parts of a clause that a `×` joins, at its top level."""
-    parts, depth, start = [], 0, 0
-    for i, t in enumerate(toks):
-        depth += (t in OPEN) - (t in CLOSE)
-        if t == "×" and depth == 0:
-            parts.append(toks[start:i])
-            start = i + 1
-    return [p for p in parts + [toks[start:]] if p]
+    """A × (B × C) has three parts. Keep products inside a function's arguments together."""
+    pending = [toks]
+    while pending:
+        part = strip_parens(pending.pop())
+        if part and "×" in part:
+            pieces = split_top(part, ("×",))
+            if len(pieces) > 1:
+                pending.extend(reversed(pieces))
+                continue
+        if part:
+            yield part
 
 
 def ends_lambda(toks, i):
@@ -619,7 +703,9 @@ def speaks_of(toks, name):
 def says(fn, empty=()):
     """Each output of a function, with whether an `ensures` speaks of it. What starts with one of the ghost members
     in `empty` says nothing."""
-    parts = [p for word, _, toks in fn.clauses if word in ("ensures", "spec") for p in conjuncts(toks) if p[0] not in empty]
+    parts = [toks for word, _, toks in fn.clauses if word in ("ensures", "spec")]
+    if empty:
+        parts = [p for toks in parts for p in conjuncts(toks) if p[0] not in empty]
     return {name: any(speaks_of(p, name) for p in parts) for name in outputs_of(fn)}
 
 

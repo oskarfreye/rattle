@@ -164,7 +164,7 @@ fn excerpt_of(
     bytes: u32,
     note: Option<&str>,
 ) -> String {
-    let text = printable(text);
+    let (path, text) = (printable(path), printable(text));
     let margin = " ".repeat(line.to_string().len());
     let lead = match note {
         Some(words) => format!("note: {words} at"),
@@ -179,13 +179,15 @@ fn excerpt_of(
     )
 }
 
-/// A terminal would act on a control character, so each becomes a space of as many bytes.
+/// A terminal would act on a control character, and one of direction changes how a line reads, so each becomes
+/// a space of as many bytes.
 pub fn printable(line: &str) -> String {
     let mut text = String::with_capacity(line.len());
     for it in line.chars() {
         text.push(match it as u32 {
             0..=0x1f | 0x7f => ' ',
-            0x80..=0x9f => '\u{a0}',
+            0x80..=0x9f | 0x61c => '\u{a0}',
+            0x200e | 0x200f | 0x2028..=0x202e | 0x2066..=0x2069 => '\u{2000}',
             _ => it,
         });
     }

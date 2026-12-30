@@ -18,7 +18,7 @@
 #  * the standard streams, the clocks, random bytes and exit are bound to `streams`, the calls of the part `files`
 #    (`openat`, `close`, `read`, `write`, `lseek`, `pread64`, `pwrite64`, the vector calls, the status calls and the
 #    control calls) to `files`, and `nanosleep` to `threads`, and a part with another signature is refused;
-#  * `wide.rt`, `error.rt`, `consts.rt`, `files/pure.rt`, `files/status.rt`, `paths/pure.rt`, `net/pure.rt` and
+#  * `wide.rt`, `error.rt`, `kinds.rt`, `consts.rt`, `files/pure.rt`, `files/status.rt`, `paths/pure.rt`, `net/pure.rt` and
 #    `net/descriptor.rt`, which are plain code, run here, in a program that has them as modules (the UTF-8 and UTF-16
 #    conversions, the table of errors, Linux's `open` flags as Windows' arguments, the shape of names, the time and mode
 #    conversions of the status calls, the families, flags and poll events of sockets, which descriptors are sockets),
@@ -46,7 +46,9 @@
 #    `std_windows/process_helpers/`, with a `kernel32` of the program's own too;
 #  * `streams.rt` (what `is_terminal` asks: a console, or a pipe that is the window of a terminal) runs here in
 #    `std_windows/terminal/`, with a `kernel32` of the program's own too;
+#  * `io.rt` (the `SOCKET` that `as_raw_socket` gives) runs here in `std_windows/raw_sockets/`, over the types of `std::net`;
 #  * the programs of `std_windows/windows/` (which need a Windows machine to run) compile for Windows;
+#  * `#[link(..)]` for Windows accepts and refuses what `std_windows/link/` says;
 #  * the closed list of Windows functions that a program may import (`compiler/backend/windows`) is what the
 #    `extern "win64"` blocks of `os/windows/` declare, so a new declaration without its row in the list fails here;
 #  * `library/std/windows-sdk/check.py` can read all of `os/windows/` that it compares with the Windows SDK, and has the
@@ -306,7 +308,7 @@ done
 rm -rf helpers
 cp -r "$here/std_windows/helpers" helpers
 mkdir -p helpers/os/windows/files helpers/os/windows/net helpers/os/windows/paths
-for module in wide error consts handle; do cp "$library/std/src/os/windows/$module.rt" helpers/os/windows/; done
+for module in wide error consts handle kinds; do cp "$library/std/src/os/windows/$module.rt" helpers/os/windows/; done
 cp "$library/std/src/os/windows/files/pure.rt" "$library/std/src/os/windows/files/status.rt" helpers/os/windows/files/
 cp "$library/std/src/os/windows/paths/pure.rt" helpers/os/windows/paths/
 cp "$library/std/src/os/windows/net/descriptor.rt" "$library/std/src/os/windows/net/names.rt" "$library/std/src/os/windows/net/pure.rt" helpers/os/windows/net/
@@ -460,6 +462,21 @@ status=0
 [[ $status == 0 ]] || { echo "terminal.exe exits with $status, the number of the check that failed"; cat terminal.out; exit 1; }
 grep -qx 'terminal: 15 checks passed' terminal.out || { echo "terminal.exe did not run 15 checks"; cat terminal.out; exit 1; }
 
+# So does `as_raw_socket`, over the types of `std::net`.
+rm -rf raw_sockets
+cp -r "$here/std_windows/raw_sockets" raw_sockets
+mkdir -p raw_sockets/os/windows/net
+for module in consts io net/descriptor; do
+    cp "$library/std/src/os/windows/$module.rt" "raw_sockets/os/windows/$module.rt"
+done
+app linux raw_sockets main.rt
+"$rattle" link --unproved --library-crates "$list" --crate-name app --output raw_sockets.exe app.linux "${objects[@]}"
+chmod +x raw_sockets.exe
+status=0
+./raw_sockets.exe > raw_sockets.out || status=$?
+[[ $status == 0 ]] || { echo "raw_sockets.exe exits with $status, the number of the check that failed"; cat raw_sockets.out; exit 1; }
+grep -qx 'raw_sockets: 15 checks passed' raw_sockets.out || { echo "raw_sockets.exe did not run 15 checks"; cat raw_sockets.out; exit 1; }
+
 # The conversions of the standard streams and the clock arithmetic (`streams/pure.rt`) are plain code, so they run
 # here too.
 rm -rf text
@@ -487,11 +504,19 @@ status=0
 [[ $status == 0 ]] || { echo "sleep.exe exits with $status, the number of the check that failed"; exit 1; }
 
 # The programs that run on a Windows machine (`std_windows/windows/`) compile for Windows.
-for program in args/argprint env/environment env/exitcode env/paths extensions net/calls net/inherit net/join net/names net/options net/tcp \
-    streams/stdin; do
+for program in args/argprint env/environment env/exitcode env/paths extensions net/calls net/inherit net/join net/names net/options \
+    net/raw_numbers net/tcp raw_sockets streams/stdin; do
     rm -rf program
     mkdir -p program
     cp "$here/std_windows/windows/$program.rt" program/app.rt
     app windows program app.rt --target x86_64-windows || { echo "$program.rt does not compile for Windows"; exit 1; }
 done
+
+# `#[link(..)]` in a build for Windows: a name that the closed list of imports can't keep is refused.
+rm -rf link
+mkdir link
+cp "$here/std_windows/link/"* link/
+app windows link accepted.rt --target x86_64-windows || { echo "link/accepted.rt does not compile for Windows"; exit 1; }
+if app windows link refused.rt --target x86_64-windows 2> link/refused.log; then echo "link/refused.rt compiles for Windows"; exit 1; fi
+diff "$here/std_windows/link/refused.stderr" link/refused.log || { echo "link/refused.rt is refused for another reason"; exit 1; }
 echo "std: Linux is unchanged, Windows compiles, the plain code of its parts runs ($ran checks of the helpers, $positional_checks of the positional helpers)"

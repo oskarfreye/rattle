@@ -595,6 +595,15 @@ impl Inference {
         })
     }
 
+    /// A part of a function's type, with the lifetimes that the function binds left to be inferred.
+    pub fn unbound(&mut self, part: Ty) -> Ty
+        requires { Has self.old.table part }
+        ensures known { AddsNothing self.old.table self.new.table }
+        ensures has { Has self.new.table result }
+    {
+        self.replace_outer_lifetimes(part, |_, _| Lifetime::Inferred)
+    }
+
     /// A copy of a type in which each elided lifetime is bound, counting on from `count`.
     pub fn bind_elided(&mut self, ty: Ty, count: &mut u32) -> Ty
         requires { Has self.old.table ty }

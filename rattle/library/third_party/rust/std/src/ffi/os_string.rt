@@ -416,6 +416,8 @@ impl FromStr for OsString {
 impl<'a> DerefUnsized<'a> for OsString {
     type Ref = RefOsStr<'a>;
 
+    ghost lends = { λ it lent. lent.bytes.now ≡ it };
+
     #[inline]
     fn deref(&'a self) -> RefOsStr<'a> {
         self.as_os_str()

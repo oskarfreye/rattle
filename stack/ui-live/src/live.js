@@ -19,28 +19,35 @@ export function connect(host, url, {retry = 1000} = {}) {
     let socket = null;
     let waiting = false;
     let stopped = false;
+    let timer = null;
     let edited = null;
     const queue = [];
     const encoder = new TextEncoder();
 
     function open() {
+        timer = null;
+        if (stopped) return;
         socket = new WebSocket(url);
         socket.binaryType = "arraybuffer";
         socket.onopen = () => socket.send(JSON.stringify(session ? {session} : {}));
         socket.onmessage = message => receive(JSON.parse(message.data));
         socket.onclose = () => {
             waiting = false;
-            if (!stopped) setTimeout(open, retry);
+            if (!stopped) timer = setTimeout(open, retry);
         };
     }
 
     function receive(frame) {
         if (frame.session) session = frame.session;
         seq = frame.seq;
+        // A field with an edit still to be sent keeps its draft: the answer's view of it is
+        // older than what the user has typed since.
+        const pending = new Set(queue.filter(queued => queued.type === "input").map(queued => queued.target));
         if (frame.tree !== undefined) host.replaceChildren(build(host.ownerDocument, frame.tree, childSpace(host)));
-        else for (const change of frame.patches) apply(host, change);
-        // A refused edit can leave the model unchanged with no patches.
-        if (edited && host.contains(edited) && !queue.some(queued => queued.target === edited)) syncField(edited);
+        else for (const change of frame.patches) apply(host, change, pending);
+        // A refused edit can leave the model unchanged with no patches, so restore
+        // the field unless a newer input for it is still waiting to be sent.
+        if (edited && host.contains(edited) && !pending.has(edited)) syncField(edited);
         edited = null;
         waiting = false;
         next();
@@ -99,6 +106,8 @@ export function connect(host, url, {retry = 1000} = {}) {
     open();
     return function stop() {
         stopped = true;
+        clearTimeout(timer);
+        timer = null;
         for (const type of KINDS) host.removeEventListener(type, handle);
         socket.close();
     };

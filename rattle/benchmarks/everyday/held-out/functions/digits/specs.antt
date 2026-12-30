@@ -1,0 +1,9 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub read : (before : ℕ) (digits : List ℕ) → ℕ
+read before [] = before
+read before (d ∷ rest) = read (before * 10 + d) rest

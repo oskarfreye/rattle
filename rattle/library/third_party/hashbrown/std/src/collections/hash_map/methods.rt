@@ -46,6 +46,12 @@ pub struct ExtractIf<'a, K, V, F> {
 impl<K, V, F: FnMut(&K, &mut V) -> bool + Unconditional> Iterator for ExtractIf<'_, K, V, F> {
     type Item = (K, V);
 
+    ghost next_gives = {
+        λ before item after.
+            specs.visiting.Seeks F-FnMut.post (specs.raw.progress before.map.old before.slot before.test) item
+              (specs.raw.progress after.map.old after.slot after.test)
+    };
+
     #[partial]
     #[never_panics]
     fn next(&mut self) -> Option<(K, V)> {

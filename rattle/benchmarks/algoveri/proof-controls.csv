@@ -1,0 +1,64 @@
+exercise,supplied_proofs,original,auto,grind
+bfs,yes,proved,safety,safety
+binary_search,yes,proved,loop,loop
+bipartite_check,yes,proved,loop,loop
+bracket_matching,yes,proved,loop,loop
+bst_delete,yes,proved,termination,termination
+bst_insert,yes,proved,termination,termination
+bst_search,yes,proved,termination,termination
+bst_zig,yes,proved,termination,termination
+bst_zigzag,yes,proved,termination,termination
+bst_zigzig,yes,proved,termination,termination
+bubble_sort,yes,proved,loop,loop
+coin_change,yes,proved,loop,loop
+cycle_detection,yes,proved,loop,loop
+dfs,yes,proved,loop,loop
+fast_exponential,yes,proved,loop,loop
+gcd,yes,proved,loop,loop
+house_robber,yes,proved,loop,loop
+insertion_sort,yes,proved,loop,loop
+integer_exponential,yes,proved,loop,loop
+jump_game,yes,proved,safety,safety
+k_smallest,yes,proved,loop,loop
+kmp,yes,proved,other obligation,proof file
+knapsack_01,yes,proved,safety,safety
+knapsack_unbounded,yes,proved,loop,loop
+lca,yes,proved,termination,termination
+linear_search,yes,proved,loop,loop
+llrbt_flipcolor,no,proved,proved,proof file
+llrbt_insert,yes,proved,loop,loop
+llrbt_rotateleft,yes,proved,postcondition,proof file
+llrbt_rotateright,yes,proved,postcondition,proof file
+longest_common_subsequence,yes,proved,other obligation,other obligation
+longest_increasing_subsequence,yes,proved,loop,loop
+longest_palindrome_substring,yes,proved,safety,safety
+matrix_multiplication,yes,proved,loop,loop
+maxheap_popmax,yes,proved,safety,safety
+maxheap_push,yes,proved,safety,safety
+maximum_subarray_sum,yes,proved,loop,loop
+merge_sort,yes,proved,termination,termination
+polymul_naive,yes,proved,safety,proof file
+queue_dequeue,no,proved,proved,proved
+queue_enqueue,no,proved,proved,proved
+quick_sort,yes,proved,termination,termination
+ringbuffer_dequeue,yes,proved,postcondition,proof file
+ringbuffer_enqueue,yes,proved,postcondition,proof file
+rod_cutting,yes,proved,loop,loop
+segmenttree_build,yes,proved,termination,termination
+segmenttree_modify,yes,proved,termination,termination
+segmenttree_query,yes,proved,termination,termination
+sieve_method,yes,proved,loop,loop
+splaytree_splay,yes,proved,termination,termination
+stack_pop,no,proved,proved,proved
+stack_push,no,proved,proved,proved
+string_search_naive,yes,proved,loop,loop
+ternarysearchtree_delete,yes,proved,termination,termination
+ternarysearchtree_insert,yes,proved,termination,termination
+ternarysearchtree_search,yes,proved,termination,termination
+trial_division_naive,yes,proved,postcondition,postcondition
+trial_division_optimized,yes,proved,postcondition,postcondition
+trie_delete,yes,proved,termination,termination
+trie_insert,yes,proved,termination,termination
+trie_search,yes,proved,termination,termination
+unionfind_find,yes,proved,termination,termination
+unionfind_linkroots,yes,proved,safety,safety

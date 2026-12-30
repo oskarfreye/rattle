@@ -1,0 +1,29 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// The decimal digits of a number, to draw it digit by digit.
+///
+/// The contract in words: each entry is below 10, read from the front they spell the number, and there is no leading zero. The number 0 is the one digit 0.
+#[total]
+pub fn digits(n: u32) -> Vec<u8>
+    ensures spells { specs.read 0 result ≡ n }
+    ensures small { (i d : ℕ) → get_elem? result i ≡ Some d → d < 10 }
+    ensures nonempty { result ≢ [] }
+    ensures no_leading_zero { 0 < n → get_elem? result 0 ≢ Some 0 }
+    ensures zero { n ≡ 0 → result ≡ [ 0 ] }
+{
+    let mut rest = n;
+    let mut reversed = Vec::new();
+    while rest >= 10 {
+        reversed.push((rest % 10) as u8);
+        rest /= 10;
+    }
+    reversed.push(rest as u8);
+    let mut digits = Vec::new();
+    while let Some(digit) = reversed.pop() {
+        digits.push(digit);
+    }
+    digits
+}

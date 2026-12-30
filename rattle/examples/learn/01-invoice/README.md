@@ -13,7 +13,7 @@
 $ cargo rattle prove
 error: `total_cents` has goals that its tactic doesn't prove
     goal overflow_mul-result, line 8 : (args.price * args.quantity) < (2 ^ 32)
-error: the theorem of `invoice` failed, so nothing is proved
+error: the proof of `invoice` failed, so nothing is proved
 ```
 
 The goal names the line and the claim. Now the product can reach 2^32 and more.

@@ -11,7 +11,7 @@ export const CODECS = {
     // Reporting saved timings only needs the levels, not the local CPU.
     get builds() {
       const processor = fs.readFileSync("/proc/cpuinfo");
-      const features = ["vl", "vbmi", "_vbmi2", "_vnni", "_vpopcntdq"];
+      const features = ["vl", "ifma", "vbmi", "_vbmi2", "_vnni", "_vpopcntdq"];
       return features.every(feature => processor.includes("avx512" + feature)) ? [""] : [];
     },
     first: 1,

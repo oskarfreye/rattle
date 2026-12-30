@@ -7,6 +7,8 @@
 set -eu
 H=$(cd "$(dirname "$0")" && pwd); ROOT=${ROOT:?the folder that holds the sets}
 L=$1; B=$2; shift 2
+# (the redirections below follow a link, so the workspace may hold none)
+[[ -z "$(find "$ROOT/" -type l -print -quit)" ]] || { echo "$ROOT holds a symbolic link" >&2; exit 1; }
 read -r -a ALL <<< "${SETS:?the names of the sets}"
 CSV=$(echo "${ALL[@]}" | tr ' ' ,)
 if [[ -n "${REUSE:-}" ]]; then RECORD_ONLY=1 python3 "$H"/run.py "$ROOT" "$CSV" "$L" "$B" "$@"; else python3 "$H"/run.py "$ROOT" "$CSV" "$L" "$B" "$@" > "$ROOT"/run1-"$L".txt; fi

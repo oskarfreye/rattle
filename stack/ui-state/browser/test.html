@@ -5,6 +5,9 @@
 <script type="module">
 import {browserHistory} from "./history.js";
 
+// Read at once: the test rewrites the address.
+const run = location.hash.slice(1);
+
 async function test() {
     const response = await fetch("./pages.wasm");
     const {instance: {exports: app}} = await WebAssembly.instantiate(await response.arrayBuffer());
@@ -80,7 +83,8 @@ async function test() {
     }
 }
 // An address of its own: the test sets another base for relative ones.
-const report = location.origin + "/result";
+// The run's token is after the `#` of the address it was opened with.
+const report = location.origin + "/result" + run;
 try {
     await test();
     await fetch(report, {method: "POST", body: "passed"});

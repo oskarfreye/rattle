@@ -1,0 +1,28 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Where the best score stands.
+///
+/// The contract in words: an empty list gives `None`, and only an empty one. Otherwise the answer is a place of the list whose number no other is larger than, and every earlier number is smaller.
+#[total]
+pub fn index_of_max(values: &[u32]) -> Option<usize>
+    ensures empty { result ≡ None ↔ values.now ≡ [] }
+    ensures inside { (b : ℕ) → result ≡ Some b → b < length values.now }
+    ensures largest { (b i top x : ℕ) → result ≡ Some b → get_elem? values.now b ≡ Some top → get_elem? values.now i ≡ Some x → x ≤ top }
+    ensures first { (b i top x : ℕ) → result ≡ Some b → i < b → get_elem? values.now b ≡ Some top → get_elem? values.now i ≡ Some x → x < top }
+{
+    if values.is_empty() {
+        return None;
+    }
+    let mut best = 0;
+    let mut i = 1;
+    while i < values.len() {
+        if values[i] > values[best] {
+            best = i;
+        }
+        i += 1;
+    }
+    Some(best)
+}

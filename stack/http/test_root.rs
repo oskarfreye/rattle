@@ -11,6 +11,8 @@
 pub mod chunked;
 #[path = "src/negotiate.rs"]
 pub mod negotiate;
+#[path = "src/origin.rs"]
+pub mod origin;
 #[path = "src/head.rs"]
 mod head;
 #[path = "src/request.rs"]

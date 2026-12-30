@@ -6,7 +6,7 @@ A proof about a Rattle function holds on every target that its crate allows. A p
 
 ## How far a proof reaches
 
-Each target row says how far its proofs reach.
+The aim on each processor target is a proof about the machine code (A3 or A2). Each target row says the level aimed at, not what holds today: today the compiler's verdict reaches the machine code on Linux x86-64 and on no other target (`arm64-model/` has theorems about a few small ARM64 programs, which say nothing about the compiler).
 
 | Level | What is proved | Reachable for |
 |---|---|---|
@@ -23,9 +23,9 @@ Borrowed from Rust's target tiers: a tier is a promise about what CI checks.
 
 | Tier | Promise | Today |
 |---|---|---|
-| 1 | Every PR runs the full gate on it; a red result blocks the merge | None. The Linux landing gate is a job for a merge queue, which this project does not use yet, so a maintainer runs it by hand ([#23](https://github.com/rattle-foundation/rattle/issues/23)) |
-| 2 | Every PR that changes `antt/` builds it first; tests may lag | macOS arm64 (AnTT release build) and Linux ARM64 (AnTT build, not required) |
-| 3 | Someone is working on it; CI may not build it | Everything else below |
+| 1 | Every PR is tested on it, and a red `ci-ok` blocks the merge | Linux x86-64: the checks that the change reaches (`ci.yml`). The full landing gate and the macOS release build run only in a merge queue, which this project does not use yet ([#23](https://github.com/rattle-foundation/rattle/issues/23)) |
+| 2 | Built by CI, on a schedule or when certain paths change; a red run blocks no PR | AnTT release build on Linux ARM64 and macOS arm64, nightly when `main` has changed (`platforms.yml`): a red one opens an issue. On Windows x86-64 and ARM64 the same, marked experimental, without an issue. The ARM64 model against a processor, on PRs and pushes to `main` that change `arm64-model/` (`arm64-oracle.yml`). The AnTT WebAssembly module, on PRs that change `antt/` and nightly (`wasm.yml`). The Windows compiler package, weekly (`windows-package.yml`) |
+| 3 | May work; CI does not test it | Everything else below |
 
 ## Targets
 
@@ -41,11 +41,19 @@ Borrowed from Rust's target tiers: a tier is a promise about what CI checks.
 | Python and PyTorch: proved Rattle code in wheels and custom operators | A1 | [#43](https://github.com/rattle-foundation/rattle/issues/43) |
 | Browser: JS and DOM calls, a UI library | A1: browser and system calls are trusted | [#38](https://github.com/rattle-foundation/rattle/issues/38) |
 
-macOS, Windows, iOS and Android have no stable system-call ABI, so their models describe library calls (`libSystem`, `ntdll`, `kernel32`). That is why they stop at A2.
+macOS, Windows, iOS and Android have no stable system-call ABI, so their models describe library calls (`libSystem`, `ntdll`, `kernel32`). That is why A2 is as far as they go: the machine code is proved, and what those library calls do is assumed.
+
+## Linux distributions
+
+The x86-64 package of Preview 2 was installed and tried on 25 December 2026 in containers of Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Fedora, openSUSE Leap 15.6 and 16.1, Arch, AlmaLinux 8 and 9, Amazon Linux 2023, Alpine and NixOS. In each of them `cargo-rattle new`, `build`, `run`, `check` and `prove` worked on a new package, with no C compiler and no git.
+
+- `rattle` and `rattle_format` are static programs, so they need no particular C library.
+- `antt` and `antt-core`, in that package and in `antt-x86_64-linux.tar.gz`, need glibc 2.34 or newer. They don't start on Debian 11, Ubuntu 20.04, RHEL 8, Alpine or NixOS. `cargo-rattle prove` does not use them.
+- The installer needs `curl` or GNU Wget, `tar`, `sed`, `awk`, `grep` and Python 3.11 or newer. Some container images lack `tar` or `python3`, and on NixOS all of these have to be installed first.
 
 ## GPUs and AI chips
 
-No free runner has a GPU, so none of this can be tested in CI yet beyond CPU Vulkan (lavapipe) and the StableHLO reference interpreter.
+No free runner has a GPU, so CI runs nothing on a GPU or an AI chip. For StableHLO, CI compiles the modules of [`stack/stablehlo`](../stack/stablehlo/README.md) with XLA on a CPU and compares each result with the crate's reference evaluator (`stablehlo-xla.yml`, on PRs and pushes to `main` that change `stack/stablehlo/`). For SPIR-V, no workflow installs a Vulkan driver, not even a CPU one such as lavapipe.
 
 | Output | Reaches | Tracking |
 |---|---|---|
@@ -56,7 +64,7 @@ No free runner has a GPU, so none of this can be tested in CI yet beyond CPU Vul
 
 All of these are A1 at best: the GPU or accelerator compiler is trusted.
 
-PTX is the one that runs today: `emit_ptx` writes the kernels of a crate, [`stack/gpu`](../stack/gpu/README.md) launches them, and [`run_stack.sh`](../rattle/tests/ptx/run_stack.sh) compares their results with the CPU's on an NVIDIA GPU. It is run by hand, since CI has no GPU.
+PTX runs on a GPU today: `emit_ptx` writes the kernels of a crate, [`stack/gpu`](../stack/gpu/README.md) launches them, and [`run_stack.sh`](../rattle/tests/ptx/run_stack.sh) compares their results with the CPU's on an NVIDIA GPU. It is run by hand, since CI has no GPU. [`stack/vulkan`](../stack/vulkan/README.md) also translates a subset of that PTX to SPIR-V; two such kernels have been run by hand, on one GPU.
 
 ## How the platform work fits together
 

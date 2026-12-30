@@ -24,12 +24,19 @@ rm -rf build/stage{1..5}
 [ "$given" ] || rm -f build/rattle
 mkdir -p build/stage{1..5}
 
+# The image of stage 2 may be a kept one, and every compiler below is linked with it. The trace that
+# release.sh refuses is left from the start: a run that stops below the last stage leaves the build/rattle
+# of the run before, which may carry a kept image, and the trace must still be there for it.
+if [ -n "${RATTLE_IMAGE_CACHE:-}" ]; then
+  : > build/rattle.kept-image
+fi
+
 # antt trusts its cache, and two builds that share one overwrite each other's modules.
 export ANTT_CACHE_DIR=$PWD/build/stage1/antt-cache
 
 echo "Stage 0"
 # With a compiler given, antt has little to do, so it isn't worth optimizing fully.
-build_antt ${given:+--config profile.release.lto=false --config profile.release.codegen-units=16}
+build_antt antt ${given:+--config profile.release.lto=false --config profile.release.codegen-units=16}
 generate_sources
 bootstrap/mounts/generate.sh
 
@@ -58,5 +65,10 @@ done
 
 diff --recursive --brief build/stage4 build/stage5
 install build/stage5/rattle build/rattle
+# The compiler of a run without the switch is made fresh, and the trace goes only now, after it is in
+# place; a run with the switch leaves the trace, whatever its end, until a fresh run removes it.
+if [ -z "${RATTLE_IMAGE_CACHE:-}" ]; then
+  rm -f build/rattle.kept-image
+fi
 echo "Stages 4 and 5 are equal. The compiler is build/rattle, and no theorem covers it."
 sha256sum build/rattle

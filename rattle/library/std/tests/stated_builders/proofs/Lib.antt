@@ -1,0 +1,21 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.stated_builders.crate.needs use nothing_is_kept-returns-goal
+from RattleGenerated.Prelude use length, ℕ, ◌≡◌, []
+from native.List use Perm-length-eq
+from std.Path use ap, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+-- `retain` keeps some of the elements, in any order: of none it keeps none.
+pub nothing_is_kept-returns {𝓁} : nothing_is_kept-returns-goal {𝓁}
+nothing_is_kept-returns known =
+    let (kept, retains, same) = known.retain.ensures.value in
+    let none : kept ≡ [] = (rw known.requires at retains).lower in
+    let lengths : length known.args.heap.new ≡ length kept = Perm-length-eq same in
+    lengths ∙ ap length none

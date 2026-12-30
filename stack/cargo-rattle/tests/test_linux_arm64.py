@@ -3,7 +3,10 @@
 
 """`cargo rattle` on ARM64 Linux: programs are built for the machine, and `prove` stays with x86_64-linux."""
 
+import argparse
+import io
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +14,7 @@ from unittest import mock
 
 from test_cargo_rattle import _cwd, cargo_rattle as m, run_cargo_rattle
 from test_prove import ProveBase
+from test_toolchain import deny_access
 
 
 @mock.patch.dict(os.environ, RATTLE_STD="")
@@ -96,6 +100,23 @@ class LinuxArm64Tests(unittest.TestCase):
                         self.assertIn("has no standard library for ARM64 Linux", err)
                         self.assertEqual("only `prove` takes that here" in err, x86)
 
+    @unittest.skipIf(os.name == "nt", "no folder there refuses a search by its mode")
+    def test_a_folder_that_refuses_is_named_and_ends_in_no_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve() / "package"
+            (folder / "library/std/src").mkdir(parents=True)
+            for name in ("rattle", "library/std/src/lib.rt"):
+                (folder / name).write_bytes(b"")
+            self.assertEqual(m._compiler_in(folder).system, "ARM64 Linux")
+            os.chmod(folder, stat.S_IRUSR | stat.S_IWUSR)
+            try:
+                with deny_access(folder):
+                    self.assertIsNone(m._compiler_in(folder))
+                    for problem in (m._named_problem(folder), m._compiler_problem(folder)):
+                        self.assertEqual(problem, "`%s` cannot be searched, so what it holds cannot be read" % folder)
+            finally:
+                os.chmod(folder, stat.S_IRWXU)
+
     def test_prove_stays_with_x86_64_linux(self):
         """It takes an x86-64 package as before, whose kit is the next thing it asks for, and no ARM64 one."""
         with tempfile.TemporaryDirectory() as tmp, _cwd(Path(tmp)):
@@ -142,11 +163,12 @@ class LinuxArm64Tests(unittest.TestCase):
             run_cargo_rattle("new", "both", "--lib")
             (Path(tmp) / "both" / "Cargo.toml").write_text('[package]\nname = "both"\nversion = "0.1.0"\n', encoding="utf-8")
             with _cwd(Path(tmp) / "both"):
-                for command in ("build", "contracts", "try"):
+                for command, says in (("build", "is unavailable on ARM64 Linux"), ("contracts", "is unavailable on ARM64 Linux"),
+                                      ("try", "is unavailable on ARM64 Linux"), ("test", "on ARM64 Linux yet")):
                     with self.subTest(command=command):
                         code, out, err = run_cargo_rattle(command, "--compiler", str(package))
                         self.assertNotEqual(code, 0)
-                        self.assertIn("is unavailable on ARM64 Linux", err)
+                        self.assertIn(says, err)
             x86 = Path(tmp) / "x86" / "std"
             x86.mkdir(parents=True)
             for name in ("core", "alloc", "std"):
@@ -183,6 +205,18 @@ class ProofsOnLinuxArm64(ProveBase):
                 code, out, err = self.prove(self.app)
                 self.assertEqual(code, 0, out + err)
                 self.assertEqual(note in err, says)
+
+    def test_the_language_server_starts_the_antt_of_the_package_that_proves(self):
+        seen = []
+
+        def start(command, **options):
+            seen.append(command)
+            raise OSError("not here")
+
+        editor = m._ProofEditor(argparse.Namespace(compiler=None), io.BytesIO())
+        with _cwd(self.app), mock.patch.object(m.subprocess, "run", start), self.assertRaises(OSError):
+            editor.receive({"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {}})
+        self.assertEqual(seen, [[self.compiler / "antt", "lsp"]])
 
     def test_what_reads_a_proof_takes_the_package_that_made_it(self):
         for words, says in ((("prove",), "Proved `app`"), (("prove", "--check-kit"), "the proof kit in %s" % self.kit),

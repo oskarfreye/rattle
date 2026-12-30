@@ -1,0 +1,121 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Generated from A64/Insn.lean by tools/lean2antt_insn.py: do not edit by hand.
+-- A field `Fin n` of the Lean type is a native number below `n` here; `decode` makes only such numbers.
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool
+
+pub data Instr : Type 0 where
+  addImm : ℕ → ℕ → ℕ → Instr
+  subImm : ℕ → ℕ → ℕ → Instr
+  addReg : ℕ → ℕ → ℕ → ℕ → Instr
+  subReg : ℕ → ℕ → ℕ → ℕ → Instr
+  movZ : ℕ → ℕ → ℕ → Instr
+  movK : ℕ → ℕ → ℕ → Instr
+  ldr : ℕ → ℕ → ℕ → Instr
+  str : ℕ → ℕ → ℕ → Instr
+  b : ℕ → Instr
+  bl : ℕ → Instr
+  ret : ℕ → Instr
+  addsImm : ℕ → ℕ → ℕ → Instr
+  subsImm : ℕ → ℕ → ℕ → Instr
+  addsReg : ℕ → ℕ → ℕ → ℕ → Instr
+  subsReg : ℕ → ℕ → ℕ → ℕ → Instr
+  andReg : ℕ → ℕ → ℕ → ℕ → Instr
+  orrReg : ℕ → ℕ → ℕ → ℕ → Instr
+  eorReg : ℕ → ℕ → ℕ → ℕ → Instr
+  andsReg : ℕ → ℕ → ℕ → ℕ → Instr
+  bCond : ℕ → ℕ → Instr
+  cbz : ℕ → ℕ → Instr
+  cbnz : ℕ → ℕ → Instr
+  addExt : ℕ → ℕ → ℕ → ℕ → ℕ → Instr
+  subExt : ℕ → ℕ → ℕ → ℕ → ℕ → Instr
+  addsExt : ℕ → ℕ → ℕ → ℕ → ℕ → Instr
+  subsExt : ℕ → ℕ → ℕ → ℕ → ℕ → Instr
+  tbz : ℕ → ℕ → ℕ → Instr
+  tbnz : ℕ → ℕ → ℕ → Instr
+  andImm : ℕ → ℕ → ℕ → ℕ → ℕ → Instr
+  orrImm : ℕ → ℕ → ℕ → ℕ → ℕ → Instr
+  eorImm : ℕ → ℕ → ℕ → ℕ → ℕ → Instr
+  andsImm : ℕ → ℕ → ℕ → ℕ → ℕ → Instr
+  stp : ℕ → ℕ → ℕ → ℕ → ℕ → Instr
+  ldp : ℕ → ℕ → ℕ → ℕ → ℕ → Instr
+  movN : ℕ → ℕ → ℕ → Instr
+  addImmHigh : ℕ → ℕ → ℕ → Instr
+  subImmHigh : ℕ → ℕ → ℕ → Instr
+  adr : ℕ → ℕ → Instr
+  adc : ℕ → ℕ → ℕ → Instr
+  adcs : ℕ → ℕ → ℕ → Instr
+  sbc : ℕ → ℕ → ℕ → Instr
+  sbcs : ℕ → ℕ → ℕ → Instr
+  ornReg : ℕ → ℕ → ℕ → ℕ → Instr
+  lslv : ℕ → ℕ → ℕ → Instr
+  lsrv : ℕ → ℕ → ℕ → Instr
+  asrv : ℕ → ℕ → ℕ → Instr
+  rorv : ℕ → ℕ → ℕ → Instr
+  rorvW : ℕ → ℕ → ℕ → Instr
+  ubfm : ℕ → ℕ → ℕ → ℕ → Instr
+  sbfm : ℕ → ℕ → ℕ → ℕ → Instr
+  madd : ℕ → ℕ → ℕ → ℕ → Instr
+  msub : ℕ → ℕ → ℕ → ℕ → Instr
+  umulh : ℕ → ℕ → ℕ → Instr
+  smulh : ℕ → ℕ → ℕ → Instr
+  udiv : ℕ → ℕ → ℕ → Instr
+  sdiv : ℕ → ℕ → ℕ → Instr
+  clz : ℕ → ℕ → Instr
+  rbit : ℕ → ℕ → Instr
+  rev : ℕ → ℕ → Instr
+  revW : ℕ → ℕ → Instr
+  rev16W : ℕ → ℕ → Instr
+  csel : ℕ → ℕ → ℕ → ℕ → Instr
+  csinc : ℕ → ℕ → ℕ → ℕ → Instr
+  ldrPart : ℕ → ℕ → ℕ → ℕ → Instr
+  strPart : ℕ → ℕ → ℕ → ℕ → Instr
+  ldur : ℕ → ℕ → ℕ → ℕ → Instr
+  stur : ℕ → ℕ → ℕ → ℕ → Instr
+  ldar : ℕ → ℕ → ℕ → Instr
+  stlr : ℕ → ℕ → ℕ → Instr
+  swpal : ℕ → ℕ → ℕ → ℕ → Instr
+  ldaddal : ℕ → ℕ → ℕ → ℕ → Instr
+  ldclral : ℕ → ℕ → ℕ → ℕ → Instr
+  ldeoral : ℕ → ℕ → ℕ → ℕ → Instr
+  ldsetal : ℕ → ℕ → ℕ → ℕ → Instr
+  ldsmaxal : ℕ → ℕ → ℕ → ℕ → Instr
+  ldsminal : ℕ → ℕ → ℕ → ℕ → Instr
+  ldumaxal : ℕ → ℕ → ℕ → ℕ → Instr
+  lduminal : ℕ → ℕ → ℕ → ℕ → Instr
+  casal : ℕ → ℕ → ℕ → ℕ → Instr
+  br : ℕ → Instr
+  blr : ℕ → Instr
+  nop : Instr
+  yield : Instr
+  dmbIsh : Instr
+  fadd : Bool → ℕ → ℕ → ℕ → Instr
+  fsub : Bool → ℕ → ℕ → ℕ → Instr
+  fmul : Bool → ℕ → ℕ → ℕ → Instr
+  fdiv : Bool → ℕ → ℕ → ℕ → Instr
+  fmax : Bool → ℕ → ℕ → ℕ → Instr
+  fmin : Bool → ℕ → ℕ → ℕ → Instr
+  fmaxnm : Bool → ℕ → ℕ → ℕ → Instr
+  fminnm : Bool → ℕ → ℕ → ℕ → Instr
+  fmadd : Bool → ℕ → ℕ → ℕ → ℕ → Instr
+  fabs : Bool → ℕ → ℕ → Instr
+  fneg : Bool → ℕ → ℕ → Instr
+  fsqrt : Bool → ℕ → ℕ → Instr
+  frintn : Bool → ℕ → ℕ → Instr
+  frintp : Bool → ℕ → ℕ → Instr
+  frintm : Bool → ℕ → ℕ → Instr
+  frintz : Bool → ℕ → ℕ → Instr
+  frinta : Bool → ℕ → ℕ → Instr
+  fcmp : Bool → ℕ → ℕ → Instr
+  fcvt : Bool → ℕ → ℕ → Instr
+  fmovTo : Bool → ℕ → ℕ → Instr
+  fmovFrom : Bool → ℕ → ℕ → Instr
+  fcvtzs : Bool → Bool → ℕ → ℕ → Instr
+  fcvtzu : Bool → Bool → ℕ → ℕ → Instr
+  scvtf : Bool → Bool → ℕ → ℕ → Instr
+  ucvtf : Bool → Bool → ℕ → ℕ → Instr
+  cnt : ℕ → ℕ → Instr
+  addv : ℕ → ℕ → Instr
+  umov : ℕ → ℕ → Instr

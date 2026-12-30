@@ -18,6 +18,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from .mkconv import (
@@ -105,6 +108,7 @@ def balanced(s):
 
 def main():
     root, label = sys.argv[1:3]
+    refuse_links(root)
     for s in sys.argv[3:] or SETS:
         res, bad = load(root, s, label)
         by = collections.defaultdict(list)

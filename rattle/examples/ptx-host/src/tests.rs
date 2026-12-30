@@ -811,9 +811,8 @@ fn cuda_hardware_smoke_vector_add() {
     use crate::cuda_driver::{CudaContext, DeviceBuffer};
 
     let ctx = CudaContext::new(0).expect("CUDA GPU context");
-    let module = ctx
-        .load_ptx(&emit_vector_add(TARGET_SM_70))
-        .expect("load sm_70 PTX");
+    // SAFETY: the crate's own emitted PTX.
+    let module = unsafe { ctx.load_ptx(&emit_vector_add(TARGET_SM_70)) }.expect("load sm_70 PTX");
     let func = module.function("vector_add").expect("vector_add symbol");
 
     let a_host = [1.5_f32, -0.0, 3.25, -7.5];

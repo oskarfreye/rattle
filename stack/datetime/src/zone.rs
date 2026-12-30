@@ -180,12 +180,25 @@ impl Rule {
     fn at(&self, t: i64) -> Local {
         let Some((daylight, start, end)) = &self.daylight else { return self.standard.clone() };
         let standard = i64::from(self.standard.offset.0);
-        let year = Date::from_days((t + standard).div_euclid(86_400)).year();
+        // Work in the year of t's local standard time. A rule whose daylight
+        // time spans New Year has a change in the year before or after that
+        // one, so pair each start with its own end across all three years.
+        // Checked arithmetic keeps an extreme t from overflowing here.
+        let Some(local) = t.checked_add(standard) else { return self.standard.clone() };
+        let year = Date::from_days(local.div_euclid(86_400)).year();
         // Each change is at a local time: the start in standard time, the end in daylight time.
-        let instant = |change: &Change, offset: i64| change.day.days(year) * 86_400 + i64::from(change.at) - offset;
-        let starts = instant(start, standard);
-        let ends = instant(end, i64::from(daylight.offset.0));
-        let in_daylight = if starts < ends { starts <= t && t < ends } else { !(ends <= t && t < starts) };
+        let instant = |year: i64, change: &Change, offset: i64| {
+            change.day.days(year).checked_mul(86_400)?.checked_add(i64::from(change.at))?.checked_sub(offset)
+        };
+        let daylight_offset = i64::from(daylight.offset.0);
+        let in_daylight = [year - 1, year, year + 1].into_iter().any(|year| {
+            let Some(starts) = instant(year, start, standard) else { return false };
+            // An end that is not after the start belongs to the next year.
+            let ends = instant(year, end, daylight_offset)
+                .filter(|&ends| ends > starts)
+                .or_else(|| instant(year + 1, end, daylight_offset));
+            starts <= t && ends.is_some_and(|ends| t < ends)
+        });
         if in_daylight { daylight.clone() } else { self.standard.clone() }
     }
 }
@@ -323,8 +336,9 @@ fn header(input: &mut Input) -> Result<(u8, Counts), ZoneError> {
 
 fn block_len(counts: Counts, width: usize) -> Result<usize, ZoneError> {
     let [isutc, isstd, leap, time, types, chars] = counts;
-    let parts = [time * width, time, types * 6, chars, leap * (width + 4), isstd, isutc];
-    parts.iter().try_fold(0usize, |sum, part| sum.checked_add(*part)).ok_or(ZoneError::Truncated)
+    // Checked: the counts are the file's, and `usize` may have 32 bits.
+    let parts = [time.checked_mul(width), Some(time), types.checked_mul(6), Some(chars), leap.checked_mul(width + 4), Some(isstd), Some(isutc)];
+    parts.iter().try_fold(0usize, |sum, part| sum.checked_add((*part)?)).ok_or(ZoneError::Truncated)
 }
 
 fn block(input: &mut Input, counts: Counts, width: usize) -> Result<Zone, ZoneError> {
@@ -332,7 +346,9 @@ fn block(input: &mut Input, counts: Counts, width: usize) -> Result<Zone, ZoneEr
     if leap > 0 {
         return Err(ZoneError::LeapSeconds);
     }
-    let fits = types >= 1 && chars >= 1 && (isstd == 0 || isstd == types) && (isutc == 0 || isutc == types);
+    // A change names its type in one byte, so more than 256 could not be used. With an abbreviation of 255 bytes
+    // at most, the copies made of them stay small, however many types point at the same bytes.
+    let fits = (1..=256).contains(&types) && chars >= 1 && (isstd == 0 || isstd == types) && (isutc == 0 || isutc == types);
     if !fits {
         return Err(ZoneError::Malformed);
     }
@@ -355,7 +371,7 @@ fn block(input: &mut Input, counts: Counts, width: usize) -> Result<Zone, ZoneEr
     let mut locals = Vec::new();
     for (offset, dst, at) in raw {
         let name = names.get(at..).ok_or(ZoneError::Malformed)?;
-        let end = name.iter().position(|&b| b == 0).ok_or(ZoneError::Malformed)?;
+        let end = name.iter().take(256).position(|&b| b == 0).ok_or(ZoneError::Malformed)?;
         let abbreviation = String::from_utf8(name[..end].to_vec()).map_err(|_| ZoneError::Malformed)?;
         let offset = Offset::east(offset).ok_or(ZoneError::Malformed)?;
         if dst > 1 {

@@ -15,13 +15,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 image=${IMAGE:-postgres:17}
-dir=$(mktemp -d)
+umask 077
+dir=$(mktemp -d)    # the certificates, and the server's key: the containers see this folder
+cas=$(mktemp -d)    # the keys of the two roots, which nothing else needs
 name=guide-pg-tls-$$
-trap 'docker rm -f "$name-pooler" "$name" > /dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+trap 'docker rm -f "$name-pooler" "$name" > /dev/null 2>&1 || true; rm -rf "$dir" "$cas"' EXIT
 
 root() { # root NAME: a self-signed CA key and certificate
-  openssl ecparam -name secp384r1 -genkey -noout -out "$dir/$1.key"
-  openssl req -new -x509 -key "$dir/$1.key" -sha384 -days 2 -subj "/CN=Guide Test $1" -out "$dir/$1.pem" \
+  openssl ecparam -name secp384r1 -genkey -noout -out "$cas/$1.key"
+  openssl req -new -x509 -key "$cas/$1.key" -sha384 -days 2 -subj "/CN=Guide Test $1" -out "$dir/$1.pem" \
     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign
 }
 root root
@@ -29,9 +31,11 @@ root other
 openssl ecparam -name secp384r1 -genkey -noout -out "$dir/server.key"
 openssl req -new -key "$dir/server.key" -subj "/CN=localhost" -out "$dir/server.csr"
 printf 'subjectAltName=DNS:localhost\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > "$dir/server.ext"
-openssl x509 -req -in "$dir/server.csr" -CA "$dir/root.pem" -CAkey "$dir/root.key" -CAcreateserial -sha384 -days 2 \
+openssl x509 -req -in "$dir/server.csr" -CA "$dir/root.pem" -CAkey "$cas/root.key" -CAcreateserial -sha384 -days 2 \
   -extfile "$dir/server.ext" -out "$dir/server.pem"
-chmod 755 "$dir"; chmod 644 "$dir"/*   # the folder too: the pooler runs as an unprivileged user
+# The certificates are for everybody (the test may run as another user); the server's key stays its owner's, and
+# each container copies it as root for the user that serves with it.
+chmod 755 "$dir"; chmod 644 "$dir"/*.pem
 
 free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 port=$(free_port)
@@ -53,11 +57,13 @@ done
 docker exec -e PGPASSWORD=secret "$name" psql "host=localhost port=5432 user=postgres dbname=guide sslmode=require" -At -c 'show ssl' | grep -qx on
 
 # the pooler shares the network of the database container, so it reaches it as 127.0.0.1
-docker run -d --name "$name-pooler" --network "container:$name" --cpus 0.5 --memory 256m -v "$dir:/certs:ro" \
+docker run -d --name "$name-pooler" --network "container:$name" --cpus 0.5 --memory 256m -v "$dir:/certs:ro" --user root --entrypoint sh \
   -e DB_HOST=127.0.0.1 -e DB_PORT=5432 -e DB_USER=postgres -e DB_PASSWORD=secret -e DB_NAME=guide \
   -e LISTEN_PORT=6432 -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 -e DEFAULT_POOL_SIZE=20 \
-  -e CLIENT_TLS_SSLMODE=require -e CLIENT_TLS_PROTOCOLS=tlsv1.3 -e CLIENT_TLS_KEY_FILE=/certs/server.key \
-  -e CLIENT_TLS_CERT_FILE=/certs/server.pem -e SERVER_TLS_SSLMODE=disable "${POOLER_IMAGE:-edoburu/pgbouncer}" > /dev/null
+  -e CLIENT_TLS_SSLMODE=require -e CLIENT_TLS_PROTOCOLS=tlsv1.3 -e CLIENT_TLS_KEY_FILE=/tmp/server.key \
+  -e CLIENT_TLS_CERT_FILE=/certs/server.pem -e SERVER_TLS_SSLMODE=disable "${POOLER_IMAGE:-edoburu/pgbouncer}" -c '
+    install -o postgres -m 600 /certs/server.key /tmp/server.key
+    exec su postgres -c "exec /entrypoint.sh /usr/bin/pgbouncer /etc/pgbouncer/pgbouncer.ini"' > /dev/null
 for _ in $(seq 30); do
   if docker exec -e PGPASSWORD=secret "$name" psql "host=localhost port=6432 user=postgres dbname=guide sslmode=require" -At -c 'select 1' 2> /dev/null | grep -qx 1; then
     break

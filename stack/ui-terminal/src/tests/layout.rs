@@ -235,3 +235,15 @@ fn a_caption_is_laid_out_once_at_each_level() {
     assert_eq!(text(&captions, 9), "x");
     assert!(as_fast_as(&cells, &captions, 9), "each level doubles the work");
 }
+
+#[test]
+fn columns_past_the_page_cost_nothing_for_each_line() {
+    let row = |more: usize| {
+        let mut parts = vec![el("pre", &[], vec![t(&"x\n".repeat(5000))])];
+        parts.extend((0..more).map(|_| el("span", &[], vec![t("y")])));
+        el("div", &[("style", "display: flex")], parts)
+    };
+    let (few, many) = (row(80), row(5000));
+    assert!(page(&many, 80).rows.iter().all(|row| row.len() <= 80));
+    assert!(as_fast_as(&few, &many, 80));
+}

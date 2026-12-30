@@ -21,7 +21,12 @@ _CORE = ["//library/core:core_files"]
         ("inputs", "medium", []),
         ("layers", "medium", []),
         ("lints", "medium", _CORE),
+<<<<<<< HEAD
         ("passed_over", "medium", []),
+||||||| 12ee6de17
+=======
+        ("long_text", "large", []),
+>>>>>>> f15bb4b430c8
         ("shared", "medium", _CORE),
         ("stale", "medium", []),
         ("trial", "medium", []),

@@ -13,7 +13,7 @@
 $ cargo rattle prove
 error: `round_trip` has goals that its tactic doesn't prove
     goal returns, line 38 : ⟦result ≡ byte⟧ where byte = args.byte, result = after-match.value
-      -- at `known.args.byte` = `18`…
+      -- Take `known.args.byte` = `18`, `known.after-match.value` = `33`…
 ```
 
 The byte 18 is 0x12. Swapped, it comes back as 0x21, which is 33.

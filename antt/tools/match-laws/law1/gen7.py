@@ -7,7 +7,11 @@ import os
 import random
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 OUT = sys.argv[1]
+refuse_links(OUT)
 PRE = r"""data ℕ : Type 0 where
   zero : ℕ
   suc : ℕ → ℕ

@@ -14,6 +14,9 @@ import re
 import shutil
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from .mkconv import read_defs, word
@@ -23,6 +26,7 @@ except ImportError:  # run by its path
     from sets import SETS
 
 root, label, out, n = sys.argv[1:5]
+refuse_links(root, out)
 n = int(n)
 rnd = random.Random(1111)
 cand = []
@@ -44,7 +48,8 @@ while len(pick) < n and any(by.values()):
         if by[s]:
             pick.append(by[s].pop())
 O = os.path.join(out, "plantm")
-shutil.rmtree(O, ignore_errors=True)
+if os.path.lexists(O):
+    shutil.rmtree(O)
 fold = collections.defaultdict(list)
 for s, g, first, k in pick:
     fold[(s, g.split("/")[0])].append((g, first, k))

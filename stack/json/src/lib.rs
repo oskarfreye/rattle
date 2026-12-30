@@ -2,8 +2,8 @@
 //!
 //! Owns: `Value`, `decode`, `encode`, `wire` (a program's own types as
 //! JSON: `Wire`, `record!`, `to_string`, `from_str`), `pointer` (JSON Pointer,
-//! RFC 6901), `patch` (JSON Patch, RFC 6902) and `schema` (a subset of JSON
-//! Schema draft 2020-12). Pure: no I/O.
+//! RFC 6901), `patch` (JSON Patch, RFC 6902), `merge` (JSON Merge Patch, RFC
+//! 7396) and `schema` (a subset of JSON Schema draft 2020-12). Pure: no I/O.
 //! The properties it keeps, tested in `tests.rs`: `decode(encode(v)) == v`
 //! for every value with finite numbers; `decode` accepts exactly RFC 8259
 //! JSON (no trailing commas, no leading zeros, no lone surrogates, nothing
@@ -11,7 +11,7 @@
 //! body cannot exhaust the stack; object keys keep their order, and a
 //! repeated key is refused rather than silently picking one.
 //!
-//! `pointer` and `patch` are tested in their own `tests.rs` files.
+//! `pointer`, `patch` and `merge` are tested in their own `tests.rs` files.
 //! `patch::operations` reads a patch document into operations, and
 //! `patch::apply` bounds the document it builds (`MAX_SIZE` nodes,
 //! `MAX_BYTES` bytes of strings and keys, `MAX_DEPTH` deep, before and
@@ -23,8 +23,10 @@
 
 mod decode;
 mod encode;
+pub mod merge;
 pub mod patch;
 pub mod pointer;
+mod run;
 pub mod schema;
 pub mod wire;
 

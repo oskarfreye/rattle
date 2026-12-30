@@ -100,9 +100,19 @@ impl Configuration {
         settings
     }
 
+    /// Whether a value that nothing decides may be `!`.
+    pub fn has_never_fallback(&self) -> bool {
+        self.edition >= 2024
+    }
+
     /// Whether some temporaries are dropped later.
     pub fn has_late_temporaries(&self) -> bool {
         self.edition < 2024
+    }
+
+    /// Whether closures capture whole variables.
+    pub fn has_whole_captures(&self) -> bool {
+        self.edition < 2021
     }
 
     /// The last value that was given counts.

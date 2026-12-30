@@ -1,0 +1,14 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: the swap writes one over the other before it is saved.
+#[total]
+pub fn sort_pair(first: &mut u32, second: &mut u32)
+    ensures low { first.new ≡ min first.old second.old }
+    ensures high { second.new ≡ max first.old second.old }
+{
+    if *first > *second {
+        *first = *second;
+        *second = *first;
+    }
+}

@@ -24,6 +24,10 @@ LEVEL = re.compile(r"(?<=\{)\d(?=\})|(?<=Type )\d")
 WORDS_OF_THE_LANGUAGE = {"Type", "let", "in", "the", "Path", "Sub", "Ext", "coe", "hcom", "inS", "outS", "V", "vin", "vproj", "Σ", "λ", "Υ", "I", "F"}
 
 
+# A library whose items can be mutated at all gives one long before this many draws fail in a row
+MOST_MISSES = 100_000
+
+
 def levels_of(block):
     found = re.match(r'"(?:[^"\\]|\\.)*" \{([^}]*)\} :', block)
     return len(found[1].split()) if found else 0
@@ -80,10 +84,16 @@ def main():
     names, made, by_levels = list(blocks), {}, {}
     for name in names:
         by_levels.setdefault(levels_of(blocks[name]), []).append(name)
+    misses = 0
     while len(made) < count:
         text = mutant(blocks, names, by_levels, rng, len(made))
         if text is not None:
             made[f"mutant.{len(made)}"] = text
+            misses = 0
+            continue
+        misses += 1
+        if misses == MOST_MISSES:
+            sys.exit(f"{misses} draws in a row made no mutant: the library has no item with a place for a fault")
     folder = Path(tempfile.mkdtemp(prefix="library-mutants-", dir=f.SCRATCH))
     paths = []
     for name, text in made.items():

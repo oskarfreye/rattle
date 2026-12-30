@@ -1,0 +1,22 @@
+// Copyright 2026 The Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// A trait method that takes the pinned pointer by value comes before `Pin::set`, which takes `&mut self`.
+use std::pin::Pin;
+
+trait ByValue {
+    fn set(self, value: u8);
+}
+
+impl ByValue for Pin<Box<u8>> {
+    fn set(self, value: u8) {
+        println!("by value {value}");
+    }
+}
+
+fn main() {
+    let pinned = Box::pin(0u8);
+    pinned.set(5);
+}

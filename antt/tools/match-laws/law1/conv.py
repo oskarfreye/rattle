@@ -24,6 +24,9 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from .sets import SETS
@@ -189,6 +192,7 @@ def tally(root, s, label, write=True):
 
 if __name__ == "__main__":
     root, label = sys.argv[1:3]
+    refuse_links(root)
     sets = sys.argv[3:] or SETS
     tot = collections.Counter()
     wh = collections.Counter()

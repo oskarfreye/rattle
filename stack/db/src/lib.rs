@@ -13,13 +13,13 @@
 //!
 //! Owns: the values (`value`), SQL text to a statement (`parse`), running
 //! it on the tables in memory (`engine`), the aggregates and GROUP BY
-//! (`aggregate`), joins and qualified names (`join`), the file's bytes (`file`), and the file on the disk with
-//! its commits (`store`). Never absorbs: a server or a network protocol
+//! (`aggregate`), joins and qualified names (`join`), what `ORDER BY` names (`order`), the file's bytes (`file`), the file on the disk with
+//! its commits (`store`), and what the program `db` writes (`print`). Never absorbs: a server or a network protocol
 //! (the `postgres` crate speaks to one).
 //!
 //! The properties it keeps, tested in `tests.rs`, `aggregate_tests.rs`,
-//! `analysis_tests.rs`, `having_tests.rs`, `expr_tests.rs`, `join/tests.rs` and
-//! `review_tests.rs`:
+//! `analysis_tests.rs`, `having_tests.rs`, `order_tests.rs`, `expr_tests.rs`, `join/tests.rs`,
+//! `review_tests.rs` and `shared_tests.rs`:
 //! - SQL is CREATE TABLE (INTEGER and TEXT columns, PRIMARY KEY, NOT
 //!   NULL), DROP TABLE, INSERT, SELECT (WHERE, GROUP BY, HAVING, ORDER
 //!   BY, LIMIT, OFFSET, `count(*)`, `count(expr)` and the aggregates
@@ -28,8 +28,10 @@
 //!   statement, is an error;
 //! - SELECT may `[INNER] JOIN ... ON` further tables, each known by its
 //!   alias or its name; a column may be written `t.col`, a plain name that
-//!   two tables have is an error even when no row is read, and the joins are
-//!   bounded in work (`MAX_JOIN_WORK`), width and rows;
+//!   two tables have is an error even when no row is read, except a name of
+//!   the answer in `ORDER BY`, and the joins are
+//!   bounded in work (`MAX_JOIN_WORK`), width, rows and bytes of text
+//!   (`MAX_JOIN_TEXT`);
 //! - values from the program go in only as `?` parameters, one for each,
 //!   and are data however they read;
 //! - typing is strict: a value that does not fit its column, a NULL in a
@@ -64,7 +66,9 @@ pub mod aggregate;
 pub mod engine;
 pub mod file;
 pub mod join;
+pub mod order;
 pub mod parse;
+pub mod print;
 pub mod store;
 pub mod value;
 #[cfg(test)]
@@ -78,9 +82,15 @@ mod depth_tests;
 #[cfg(test)]
 mod expr_tests;
 #[cfg(test)]
+mod filter_tests;
+#[cfg(test)]
 mod having_tests;
 #[cfg(test)]
+mod order_tests;
+#[cfg(test)]
 mod review_tests;
+#[cfg(test)]
+mod shared_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

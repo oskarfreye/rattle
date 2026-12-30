@@ -1,0 +1,11 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: it halves each first, which loses one when both are odd.
+#[total]
+pub fn midpoint(low: u32, high: u32) -> u32
+    requires { low ≤ high }
+    ensures { result ≡ (low + high) / 2 }
+{
+    low / 2 + high / 2
+}

@@ -10,6 +10,7 @@ Run: python3 -m unittest discover -s tests -v
 import json
 import os
 import re
+import shutil
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -66,9 +67,10 @@ def replayed(recipe):
     return steps
 
 
-@unittest.skipUnless(os.name == "posix", "`prove` is for Linux only")
 class Recheck(ProveBase):
     """`--recheck` trusts no result of the kit, so a recipe that does not make each of them again is refused."""
+
+    windows = os.name == "nt"  # so that no test here needs the right to make a link
 
     def setUp(self):
         super().setUp()
@@ -97,11 +99,60 @@ class Recheck(ProveBase):
     def step(self, recipe, crate, kind):
         return next(s for s in recipe if s["args"][0] == kind and s["label"].endswith(":" + crate))
 
+    def test_a_note_beside_the_proofs_is_left_out_as_in_any_proof(self):
+        pkg = self.package(self.work / "p", {"sift": ("lib", ["std"], {"proofs/AGENTS.md": "x", "specs/Later.antt.later": "x"})})
+        write(self.kit / "recipe.json", json.dumps(self.recipe))
+        seal(self.compiler)
+        self.exec.calls.clear()
+        status, _, err = self.prove(pkg, "--recheck")
+        self.assertEqual(status, 0, err)
+        self.assertIn("rechecked from its texts", err)
+        lines = [line for line in err.splitlines() if line.startswith("note: ") and ".antt file, so" in line]
+        self.assertEqual(len(lines), 1, err)
+        self.assertIn("Later.antt.later", lines[0])
+
     def test_a_recipe_with_every_step_is_replayed(self):
         status, _, err = self.recheck(self.recipe)
         self.assertEqual(status, 0, err)
         self.assertIn("rechecked from its texts", err)
         self.assertEqual(len(self.exec.calls), len(self.recipe) + 5)
+
+    @unittest.skipUnless(os.name == "nt", "the other systems let each account make a link")
+    def test_on_windows_the_sources_are_copied(self):
+        with mock.patch.object(os, "symlink", side_effect=OSError(1314, "A required privilege is not held by the client")):
+            self.test_a_recipe_with_every_step_is_replayed()
+
+    def test_a_copy_of_what_is_read_only_can_be_written_and_removed(self):
+        """Else a `--recheck` with a read-only kit leaves files that stop each later `prove`, also one that is killed after its first file."""
+        source, dest = self.work / "source", self.work / "copy"
+        write(source / "deep/lib.rt", "fn f() {}\n")
+        was = {path: path.stat().st_mode for path in (source / "deep/lib.rt", source / "deep", source)}
+        for path in was:
+            os.chmod(path, 0o555 if path.is_dir() else 0o444)
+        copied = []
+
+        def copy(was, now):
+            shutil_copyfile(was, now)
+            copied.append([path.stat().st_mode & 0o200 for path in (Path(now), *Path(now).parents) if dest in (path, *path.parents)])
+        shutil_copyfile = shutil.copyfile
+        try:
+            with mock.patch.object(shutil, "copyfile", copy):
+                cargo_rattle._copy_to_write(source, dest)
+        finally:
+            for path, mode in reversed(was.items()):
+                os.chmod(path, mode)
+        self.assertEqual(copied, [[0o200] * 3])
+        for path in (dest, dest / "deep", dest / "deep/lib.rt"):
+            self.assertTrue(path.stat().st_mode & 0o200, path)
+        self.assertEqual((dest / "deep/lib.rt").read_bytes(), (source / "deep/lib.rt").read_bytes())
+        shutil.rmtree(dest)
+        self.assertFalse(dest.exists())
+
+    def test_a_copy_that_would_lack_something_is_an_error(self):
+        write(self.work / "source/lib.rt", "fn f() {}\n")
+        for source in ("source/lib.rt", "gone"):
+            with self.subTest(source), self.assertRaises(OSError):
+                cargo_rattle._copy_to_write(self.work / source, self.work / "copy")
 
     def test_a_recipe_that_leaves_a_result_unchecked_is_refused_before_any_step(self):
         kept = "prebuilt/library/std/std.contracts"  # a file of the kit in the place of what a step makes

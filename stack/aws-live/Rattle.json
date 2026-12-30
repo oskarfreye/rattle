@@ -1,0 +1,27 @@
+{
+  "name": "aws_live",
+  "version": "0.1.0",
+  "crates": {
+    "aws_live": {"path": ".", "deps": ["std", "client", "json", "object_store", "secrets", "monitoring", "postgres", "datetime", "tls", "aws"]}
+  },
+  "packages": {
+    "client": {"version": "0.1.0", "path": "../client"},
+    "json": {"version": "0.1.0", "path": "../json"},
+    "object_store": {"version": "0.1.0", "path": "../object-store"},
+    "secrets": {"version": "0.1.0", "path": "../secrets"},
+    "monitoring": {"version": "0.1.0", "path": "../monitoring"},
+    "postgres": {"version": "0.1.0", "path": "../postgres"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
+    "tls": {"version": "0.1.0", "path": "../tls"},
+    "aws": {"version": "0.1.0", "path": "../aws"},
+    "http": {"version": "0.1.0", "path": "../http"},
+    "ws": {"version": "0.1.0", "path": "../ws"},
+    "server": {"version": "0.1.0", "path": "../server"},
+    "x509": {"version": "0.1.0", "path": "../x509"},
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "compress": {"version": "0.2.0", "path": "../compress"},
+    "http2": {"version": "0.1.0", "path": "../http2"},
+    "runtime": {"version": "0.1.0", "path": "../runtime"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"}
+  }
+}

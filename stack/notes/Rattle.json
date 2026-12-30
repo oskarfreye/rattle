@@ -1,0 +1,27 @@
+{
+  "name": "notes",
+  "version": "0.1.0",
+  "crates": {
+    "notes": {"path": ".", "deps": ["std", "ui", "http", "json", "server", "crypto", "session", "db", "auth", "middleware", "https", "no_panic"]}
+  },
+  "packages": {
+    "ui": {"version": "0.1.0", "path": "../ui"},
+    "http": {"version": "0.1.0", "path": "../http"},
+    "json": {"version": "0.1.0", "path": "../json"},
+    "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
+    "crypto": {"version": "0.1.0", "path": "../crypto"},
+    "session": {"version": "0.1.0", "path": "../session"},
+    "db": {"version": "0.1.0", "path": "../db"},
+    "auth": {"version": "0.1.0", "path": "../auth"},
+    "middleware": {"version": "0.1.0", "path": "../middleware"},
+    "https": {"version": "0.1.0", "path": "../https"},
+    "no_panic": {"version": "0.1.0", "path": "../no-panic"},
+    "http2": {"version": "0.1.0", "path": "../http2"},
+    "runtime": {"version": "0.1.0", "path": "../runtime"},
+    "foreign": {"version": "0.1.0", "path": "../foreign"},
+    "compress": {"version": "0.2.0", "path": "../compress"},
+    "tls": {"version": "0.1.0", "path": "../tls"},
+    "ws": {"version": "0.1.0", "path": "../ws"}
+  }
+}

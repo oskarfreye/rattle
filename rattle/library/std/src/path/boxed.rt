@@ -86,6 +86,8 @@ impl AsPath for BoxPath {
 impl<'a> DerefUnsized<'a> for BoxPath {
     type Ref = RefPath<'a>;
 
+    ghost lends = { λ it lent. lent.bytes.now ≡ it };
+
     #[inline]
     fn deref(&'a self) -> RefPath<'a> {
         RefPath::of(self.bytes())

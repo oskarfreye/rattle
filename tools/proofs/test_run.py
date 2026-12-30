@@ -72,6 +72,7 @@ class Plan(unittest.TestCase):
         self.assertTrue(all(w["reach"] == w["everything"] for w in pj["workspaces"]))
         self.assertTrue(pj["antt"])
         self.assertEqual(pj["workspaces"][0]["builds"], ["//compiler:verdicts"])
+        self.assertEqual(pj["workspaces"][0].get("crates"), run.reach.UNTESTED_CRATES)
 
 
 class Driver(unittest.TestCase):
@@ -95,6 +96,61 @@ class Driver(unittest.TestCase):
         driver.bazel = self.fake(7, "", "ERROR: no registry\n")
         with self.assertRaises(RuntimeError):
             driver.query("e", "/", [])
+
+
+class Crates(unittest.TestCase):
+    def test_a_crate_that_no_test_names_is_built_not_tested_so_that_its_build_is_its_result(self):
+        self.assertEqual(driver.selected_and_builds({"//t:a_test", "//l:crate"}, {"//l:crate", "//l:other"}, ["//compiler:verdicts"]),
+                         (["//t:a_test"], ["//compiler:verdicts", "//l:crate"]))
+
+    def test_rattle_has_a_query_for_its_crates_and_a_stack_workspace_none(self):
+        self.assertEqual(run.reach.crates_query("rattle"), run.reach.UNTESTED_CRATES)
+        self.assertIsNone(run.reach.crates_query("stack/http"))
+
+
+class Staging(unittest.TestCase):
+    """The names of the tree's folders reach the helper's shell as arguments, never as its script."""
+
+    def test_a_workspace_name_is_an_argument(self):
+        from unittest import mock
+
+        name = "stack/$(echo${IFS}x)"
+        calls = []
+
+        def dk(*args, **kw):
+            calls.append(args)
+            return "0123\n" if "rev-parse" in args else "7\n"
+
+        done = types.SimpleNamespace(returncode=0, stdout=b"0123", stderr=b"")
+        with mock.patch.dict(os.environ, {"PROOFS_VM_REPO": "/srv/repo.git"}), mock.patch.object(run, "dk", dk), \
+                mock.patch.object(run, "run", lambda *a, **kw: done):
+            run.stage("vol", "abc123", types.SimpleNamespace(workspaces=[name]), {})
+        args = calls[-1]
+        at = len(args) - 1 - args[::-1].index("-c")
+        script, rest = args[at + 1], args[at + 2:]
+        self.assertNotIn(name, script)
+        self.assertEqual(rest, ("stage", "abc123", "rattle", "antt", "x86-model", name))
+        self.assertIn('git archive --format=tar "$@"', script)
+
+    def test_priming_takes_a_workspace_name_as_an_argument(self):
+        from unittest import mock
+
+        name = "stack/$(echo${IFS}x)"
+        calls = []
+        plan = types.SimpleNamespace(workspaces=[name])
+        with mock.patch.object(run, "dk", lambda *a, **kw: calls.append(a) or ""), \
+                mock.patch.object(run, "git", lambda *a: "abc123\n"), \
+                mock.patch.object(run, "make_plan", lambda *a: (plan, [], [])), \
+                mock.patch.object(run, "plan_json", lambda *a: {}), \
+                mock.patch.object(run, "pinned", lambda: ("c0", None)), \
+                mock.patch.object(run, "stage", lambda *a: 0), \
+                mock.patch("builtins.print"):
+            run.prime(types.SimpleNamespace(commits=["x"]))
+        args = next(a for a in calls if "-c" in a)
+        at = len(args) - 1 - args[::-1].index("-c")
+        script, rest = args[at + 1], args[at + 2:]
+        self.assertNotIn(name, script)
+        self.assertEqual(rest, ("prime", name))
 
 
 if __name__ == "__main__":

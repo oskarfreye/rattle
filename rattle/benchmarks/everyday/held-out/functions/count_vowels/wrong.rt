@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: the capital vowels are forgotten.
+#[total]
+pub fn count_vowels(text: &str) -> usize
+    ensures { result ≡ specs.vowels text.now }
+{
+    let mut count = 0;
+    for byte in text.bytes() {
+        match byte {
+            b'a' | b'e' | b'i' | b'o' | b'u' => count += 1,
+            _ => {}
+        }
+    }
+    count
+}

@@ -1,0 +1,15 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Wrong on purpose: the two parts are the wrong way round.
+#[total]
+pub fn div_rem(number: u32, by: u32) -> Option<(u32, u32)>
+    ensures zero { result ≡ None ↔ by ≡ 0 }
+    ensures parts { (q r : ℕ) → result ≡ Some (q, r) → (q * by + r ≡ number) × (r < by) }
+{
+    if by == 0 {
+        None
+    } else {
+        Some((number % by, number / by))
+    }
+}

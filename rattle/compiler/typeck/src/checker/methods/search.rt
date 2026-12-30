@@ -14,7 +14,7 @@ use crate::checker::coercions::lent_as;
 use crate::{Expr, ExprKind};
 use base::Span;
 use resolve::Method;
-use types::{Access, LangItem, Receiver, Ty};
+use types::{Access, Head, LangItem, Receiver, Ty};
 
 impl<'src> Checker<'src> {
     /// A search whose pick is called, unless the body has an error.
@@ -62,7 +62,53 @@ impl<'src> Checker<'src> {
         } else if let Some(pick) = self.search_shim(place, name)? {
             return Ok(Some(pick));
         }
-        self.search_by_value(place, ty, is_pointer, name, in_scope)
+        match self.search_by_value(place, ty, is_pointer, name, in_scope)? {
+            Some(pick) => Ok(Some(pick)),
+            None => self.search_const_pointer(place, ty, name, in_scope),
+        }
+    }
+
+    /// rustc's last try at a step, for a `*mut T`: the same pointer as a `*const T`, taken by value. It
+    /// is reached only where nothing else was found, so it turns no pick into another.
+    fn search_const_pointer(
+        &mut self,
+        place: Expr,
+        ty: Ty,
+        name: &str,
+        in_scope: &[Method<'src>],
+    ) -> Search<'src>
+        requires {
+            HasExpr self.old.cx place
+            × HasTy self.old.cx ty
+            × All (HasMethod self.old.cx) in_scope.now
+        }
+        ensures {
+            Grows self.old.cx self.new.cx
+            × IfOk result (λ found. IfSome found (HasPick self.new.cx))
+        }
+    {
+        let Some((true, pointee)) = self.cx.as_pointer(ty) else {
+            return Ok(None);
+        };
+        if in_scope.is_empty() {
+            return Ok(None);
+        }
+        let span = self.cx.span(place);
+        let constant = self
+            .cx
+            .make(Head::Pointer { is_mutable: false }, &[], &[pointee]);
+        let inherent = self.cx.inherent_methods(name, constant);
+        let Some((method, self_ty)) =
+            self.probe(constant, Receiver::Value, inherent.as_slice(), in_scope)?
+        else {
+            return Ok(None);
+        };
+        let receiver = self.cx.add(ExprKind::Cast(place), constant, span);
+        Ok(Some(Pick {
+            method,
+            self_ty,
+            receiver,
+        }))
     }
 
     fn search_by_value(
@@ -131,6 +177,9 @@ impl<'src> Checker<'src> {
             return self.search_library_references(place, name, inherent, in_scope);
         }
 
+        // rustc pins nothing for a lookup. The dialect still does, but not before it dereferences.
+        let pins_none = self.cx.settings().unpinned_pointers
+            && (self.referent(ty).is_some() || self.candidate(LangItem::Deref, ty).is_some());
         for access in [
             Access::Shared,
             Access::Unique,
@@ -138,6 +187,9 @@ impl<'src> Checker<'src> {
             Access::Owning,
             Access::OwningPinned,
         ] {
+            if pins_none && matches!(access, Access::Pinned | Access::OwningPinned) {
+                continue;
+            }
             if let Some((method, self_ty)) = self.probe(
                 ty,
                 Receiver::Reference(access),
@@ -295,11 +347,27 @@ impl<'src> Checker<'src> {
             }));
         }
 
+        // The library implements some traits for `&[T]` that Rust has on `[T]`, such as `Ord`. rustc finds
+        // those at the shared borrow of the slice, before a unique one. A trait of the program's own that
+        // is implemented for `&[T]` is not found there by rustc, so it stays after the unique borrow.
+        let late = self.probe_all_but_clone(ty, in_scope)?;
+        if let Some((method, self_ty)) = late
+            && method.item.is_in_library()
+        {
+            self.share_array_under(place);
+            let receiver = self.borrow(Access::Shared, shared);
+            return Ok(Some(Pick {
+                method,
+                self_ty,
+                receiver,
+            }));
+        }
+
         if let Some(pick) = self.search_lent_uniquely(span, place, name, in_scope)? {
             return Ok(Some(pick));
         }
 
-        match self.probe_all_but_clone(ty, in_scope)? {
+        match late {
             Some((method, self_ty)) => {
                 self.share_array_under(place);
                 let receiver = self.borrow(Access::Shared, shared);

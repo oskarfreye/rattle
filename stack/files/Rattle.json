@@ -1,0 +1,15 @@
+{
+  "name": "files",
+  "version": "0.1.0",
+  "crates": {
+    "files": {"path": ".", "deps": ["std", "http", "server", "datetime", "no_panic"]}
+  },
+  "packages": {
+    "http": {"version": "0.1.0", "path": "../http"},
+    "server": {"version": "0.1.0", "path": "../server"},
+    "datetime": {"version": "0.1.0", "path": "../datetime"},
+    "no_panic": {"version": "0.1.0", "path": "../no-panic"},
+    "http2": {"version": "0.1.0", "path": "../http2"},
+    "runtime": {"version": "0.1.0", "path": "../runtime"}
+  }
+}

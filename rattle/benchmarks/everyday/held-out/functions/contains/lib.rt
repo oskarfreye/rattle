@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Says whether a list has a value in it: is this user blocked?
+///
+/// The contract in words: the answer is yes if the key is at some place of the list, and only then.
+#[total]
+pub fn contains(values: &[i32], key: i32) -> bool
+    ensures seen { (i : ℕ) → get_elem? values.now i ≡ Some key → result ≡ true }
+    ensures there { result ≡ true → (i : ℕ) × (get_elem? values.now i ≡ Some key) }
+{
+    for &value in values {
+        if value == key {
+            return true;
+        }
+    }
+    false
+}

@@ -215,7 +215,10 @@ fn open_cublas_library() -> Result<*mut c_void, CudaError> {
         ("cublas64_13.dll".to_owned(), false),
         ("cublas64_12.dll".to_owned(), false),
     ];
-    if let Some(cuda_path) = std::env::var_os("CUDA_PATH") {
+    // A relative `CUDA_PATH` would name files under the current directory.
+    if let Some(cuda_path) =
+        std::env::var_os("CUDA_PATH").filter(|path| std::path::Path::new(path).is_absolute())
+    {
         let base = std::path::PathBuf::from(cuda_path);
         for rel in [
             r"bin\x64\cublas64_13.dll",

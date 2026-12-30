@@ -1,0 +1,25 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- PLANTED CASE, must be refused: the calling convention (Convention.antt) claimed for the bytes of `sum` as the compiler of the day wrote them
+-- (SumCode.antt). Those bytes save x19..x22 into the same slot, so x19 is not back; `tools/planted.py` copies this file into a copy of `src/`
+-- and expects `antt` to reject it.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from std.Path use ◌≡◌
+from std.Option use some
+from a64.State use State
+from a64.Proof use runN
+from a64.SumTheorem use Start, Frame, sum42
+from a64.Convention use Convention
+
+pub conv : (b : ℕ) (s : State) → Start b s → (r : State) × (runN (24 + 39 * s.regs 0) s ≡ some r) × Convention s r
+conv b s st = (r, p, record { returns = f.returns; stack = f.stack; kept = λ i l u. omega })
+  where
+    q : (r : State) × (runN (24 + 39 * s.regs 0) s ≡ some r) × Frame s r
+    q = sum42 b s st
+    r : State
+    r = q.0
+    p : runN (24 + 39 * s.regs 0) s ≡ some r
+    p = q.1
+    f : Frame s r
+    f = q.2

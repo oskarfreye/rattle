@@ -28,10 +28,13 @@ import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(1, os.path.dirname(HERE))
 sys.dont_write_bytecode = True  # nothing is written into the tree that holds this tool
 try:
     from . import faults
+    from .. import antt_files
 except ImportError:  # run by its path
+    import antt_files
     import faults
 
 TABLE = os.path.join(HERE, "expected.tsv")
@@ -316,7 +319,7 @@ def copy_plant_build(tree, work, target, jobs, score):
     if built.returncode != 0:
         raise CouldNotRun("the build failed (out/build.log)")
     kept = os.path.join(work, "antt-with-faults")
-    shutil.copy(os.path.join(target, "debug", "antt"), kept)
+    antt_files.copy(os.path.join(target, "debug", "antt"), kept)
     return kept
 
 
@@ -684,14 +687,14 @@ def self_test(tree):
 
 
 def score_a_tree(a, score):
-    work = os.path.abspath(a.work)
+    work = os.path.realpath(a.work)  # as 'main' looked at it
     for made in ("tree", "texts", "out", "target", "antt-with-faults"):
         path = os.path.join(work, made)
-        if os.path.isdir(path):
-            shutil.rmtree(path)
-        elif os.path.exists(path) and os.path.abspath(a.antt or "") != path:
-            os.remove(path)
+        # (--antt may name the program that a run kept, by any way that leads there)
+        if os.path.islink(path) or not a.antt or os.path.realpath(a.antt) != path:
+            antt_files.clear(path)
     os.makedirs(os.path.join(work, "out"))
+    a.prepared = os.path.join(work, "out")  # from here on the last line is filed too
     texts, files = read_texts()
     table = Table(TABLE)
     wrong = whole(table, texts, files)
@@ -712,7 +715,7 @@ def score_a_tree(a, score):
             antt, score.given = os.path.abspath(a.antt), True
         else:
             antt = copy_plant_build(
-                os.path.abspath(a.tree), work, target, a.jobs, score
+                os.path.realpath(a.tree), work, target, a.jobs, score
             )
         run_and_judge(antt, work, a.jobs, table, texts, score)
     finally:
@@ -781,7 +784,7 @@ def main():
             p.error(
                 "DIR must lie outside TREE and this tool: a run empties DIR/tree, DIR/texts, DIR/out and DIR/target"
             )
-    score = Score()
+    score, a.prepared = Score(), None
     try:
         score_a_tree(a, score)
     except CouldNotRun as e:
@@ -793,16 +796,14 @@ def main():
         score.why = "this script failed (the traceback above)"
     line = score.line()
     print(line, flush=True)
-    try:  # written last and whole: whoever reads the file never sees half a line
-        out = os.path.join(os.path.abspath(a.work), "out")
-        os.makedirs(out, exist_ok=True)
-        open(os.path.join(out, "line.txt.part"), "w", encoding="utf-8").write(
-            line + "\n"
-        )
-        os.replace(os.path.join(out, "line.txt.part"), os.path.join(out, "line.txt"))
-    except OSError:
-        traceback.print_exc(file=sys.stderr)
-        return max(score.word()[1], 3) if score.word()[1] != 2 else 2
+    if a.prepared:  # written last and whole: whoever reads the file never sees half a line
+        try:
+            antt_files.write(os.path.join(a.prepared, "line.txt"), line + "\n")
+        except OSError:
+            traceback.print_exc(file=sys.stderr)
+            return max(score.word()[1], 3) if score.word()[1] != 2 else 2
+    else:
+        antt_files.stale_line(a.work, "STATEMENT-FAULTS ", line)
     return score.word()[1]
 
 

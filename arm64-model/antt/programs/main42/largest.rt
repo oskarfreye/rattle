@@ -1,0 +1,6 @@
+#[inline(never)]
+fn largest(a: u64, b: u64) -> u64 {
+    if a < b { b } else { a }
+}
+
+fn main() -> u8 { largest(7, 9) as u8 }

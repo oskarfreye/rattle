@@ -14,7 +14,7 @@ To see how much of your own Rust project builds with Rattle before you port anyt
 |---|---|
 | `Cargo.toml` | `Rattle.json`. `cargo-rattle init` in a Cargo package adds one around your files, named after the folder. It does not read `Cargo.toml`, so the edition and the dependencies are not taken over. |
 | A crate from crates.io | None can be used yet. Packages written in Rattle can: `cargo-rattle search NAME --index https://maraca.dev/rattle-index/` looks through those of [maraca](https://maraca.dev), a registry that other people run, and `cargo-rattle add NAME` with the same `--index` takes one. For a package in a folder there is `cargo-rattle add --path DIR`. |
-| `cargo test` | `cargo-rattle test` runs only the tests of a Bazel module. In a package from `new`, `prove` proves your `#[test]` functions like all others, and nothing runs them. Call your examples from `main`, and use `run`. |
+| `cargo test` | `cargo-rattle test` runs the `#[test]` functions of a package, in `src/` and `tests/`. It tries inputs and proves nothing. `prove` proves the test functions too, so a test has to keep the `requires` of what it calls. |
 | Overflow and a bad index panic in a debug build | They do in every build with no proof, also with `--release`. `--unchecked` leaves the checks out, and then a sum wraps around and an index past the end reads other memory. In plain Rattle, which `new` writes, `prove` asks you to show that neither can happen, and the program that it makes has no such check. In the Rust dialect (`#![dialect(Rust)]` at the top of the file, or a `.rs` file) a proved program keeps them and may still panic. |
 | A panic prints `thread 'main' panicked at file:line` and exits with 101 | The program ends with `SIGILL`. A build with no proof, and the Rust dialect, print the message with the file, line and column. In a proved program in plain Rattle the library's panics print their text only, and `panic!` prints nothing. |
 | `==`, `&&`, `||`, `!`, `==>` in a contract | A contract is written in AnTT: `a ≡ b`, `×` for "and", `⊎` for "or", `¬` for "not", `→` for "implies". |
@@ -189,7 +189,7 @@ max = record { returns = λ known. elim known.if-x-y.branch [ inl way ↦ grind_
 - **The proof**: `elim` is like `match`, with one arm for each branch of the `if`. Each arm calls `grind_qf`, a tactic that searches for a proof using equalities and arithmetic.
 - **Boilerplate**: Proof files like this one start with the same first two lines, and each proof passes along `{𝓁}`. The name after `mod` is `proofs` in `Lib.antt`, and usually the file's own name elsewhere. The `a` in `Rattle.a.crate.needs` is the crate's name.
 
-When `cargo rattle prove` refuses a goal and the tactic printed numbers that break it, it says them in your own names under the place of the function, as in `a = 2147483648, b = 2147483648` for the sum in `midpoint`. The numbers are a hint that the code is wrong there, or that an invariant or a `requires` is missing. `prove` does not run your code by itself. With `--run-values` it runs the function on the numbers, where it can, and says what came back: `I ran distance(0, 1), and it panics`. [The README of cargo-rattle](../../stack/cargo-rattle/README.md) has the details.
+When a goal is refused, the compiler looks for values that break it. If it finds some, it says them in your own names under the goal, as in `all that is known holds, and the goal fails, at v.now = [7, 9], result = 9`. If it finds none, the goal can still be false. `cargo rattle prove` repeats them under the place of the function. The values are a hint that the code is wrong there, or that an invariant or a `requires` is missing. `prove` does not run your code by itself. With `--run-values` it runs the function on the values, where it can, and says what came back: `I ran distance(0, 1), and it panics`. [The README of cargo-rattle](../../stack/cargo-rattle/README.md) has the details.
 
 You can write `?` for any part of a proof that you haven't finished, and the build will print what it needs there. You can also set [a default tactic](../compiler/proving/derivation/README.md#answers) in `proofs/Lib.antt`, which tries every goal that you haven't proven yourself.
 
@@ -208,6 +208,8 @@ left + right
 This adds a goal named `prove`, and later goals can use it as `known.prove`. It never runs and isn't part of the function's contract.
 
 To prove something about a loop, you give it an invariant, which is a fact that holds on every iteration. To prove that a loop or recursive function terminates, you give it a measure, which is a number that always decreases. Both go in [`proofs/Invariants.antt`](../tests/programs/vec/app/proofs/Invariants.antt), and the reference has [a full example](REFERENCE.md#a-loop).
+
+For a simple loop, `cargo rattle prove --fill` can guess the invariant, and `cargo rattle strength` says whether the contract of a `pub fn` allows only one result ([your first proof](FIRST-PROOF.md#5-a-loop-and-its-invariant) shows both).
 
 Code that uses raw pointers needs [a handwritten proof](BY_HAND.md) in separation logic, which is much more work. For now, this is also true of [some safe code](../compiler/proving/derivation/README.md#when-you-prove-by-hand).
 
@@ -262,7 +264,7 @@ To add a destructor, implement `fn drop(&mut self) { .. }`. The compiler drops e
 
 ### Panics abort
 
-There is no unwinding, so a panic kills the process with `SIGILL` without running any destructors. Most of the library's panics print a message to standard error, but `panic!` and `assert!` generally only do so in crates that use the Rust dialect. A stack overflow silently kills the process with `SIGTRAP`. A build that proves nothing, such as `cargo rattle run`, prints them all, in plain Rattle too, with the file and line; a proved build has no check to fail, as its proofs show.
+There is no unwinding, so a panic kills the process with `SIGILL` without running any destructors. Most of the library's panics print a message to standard error, but `panic!` and `assert!` generally only do so in crates that use the Rust dialect. A build that proves nothing, such as `cargo rattle run`, prints them all, in plain Rattle too, with the file and line; a proved build has no check to fail, as its proofs show. A stack overflow kills the process with `SIGTRAP`. An unproved build for Linux usually says so first, unless `rattle build -O3` made it, which `cargo rattle build --release` runs for a package with no foreign code.
 
 ### Monomorphization is optional
 
@@ -303,13 +305,21 @@ See the READMEs for [`core`](../library/core/README.md) and [`std`](../library/s
 
 ## What is missing
 
+<<<<<<< HEAD
 - **Language features**: There is no `union`, `repr(packed)`, `repr(C)` on enums with fields, `asm!` or `core::arch`. We also don't have procedural macros or build scripts. `cargo rattle` packs crates into archives, but there is no full package manager with an index and dependency resolution yet.
 - **A full standard library**: The library has most of the usual types, but it lacks their rarer methods. `os::linux` only has some system calls, and it doesn't have `mmap` or `io_uring`.
+||||||| 12ee6de17
+- **Language features**: There is no `union`, `repr(packed)`, `repr(C)` on enums with fields, `asm!` or `core::arch`. We also don't have procedural macros or build scripts. `cargo rattle` packs crates into archives, but there is no full package manager with an index and dependency resolution yet.
+- **A full standard library**: The library has most of the usual types, but it lacks their rarer methods and can't start a process. `os::linux` only has some system calls, and it doesn't have `mmap` or `io_uring`.
+=======
+- **Language features**: There is no `union`, `asm!` or `core::arch`. We also don't have procedural macros or build scripts. `cargo rattle` adds, locks and updates packages, but there is no index of our own yet: you name one that somebody runs.
+- **A full standard library**: The library has most of the usual types, but it lacks their rarer methods, and only a build with `--unproved` can start a process. `os::linux` only has some system calls, and it doesn't have `mmap` or `io_uring`.
+>>>>>>> f15bb4b430c8
 - **Library contracts**: All but a few modules of the library are proven safe, but most of it doesn't have functional contracts yet. For example, you can't prove anything that depends on what some iterators yield.
-- **Verified FFI**: Calling [a foreign function](../compiler/backend/abi/ffi/README.md#with-a-verdict) takes its contract as an axiom, and no theorem covers the resulting executable. A program that foreign code calls into needs `proved = False`.
+- **Verified FFI**: Calling [a foreign function](../compiler/backend/abi/ffi/README.md#with-a-verdict) takes its contract as an axiom, and no theorem covers the resulting executable. A program that foreign code calls into needs `proved = False`. [Calling a proved Rattle function from Rust](RUST.md) shows the incremental step that works today, with its limits stated.
 - **Complete proof generation**: The compiler can't generate proofs for [some safe code](../compiler/proving/proof-terms/README.md#what-is-unsupported), and for some valid functions it generates a proof that doesn't check. Very large functions and crates can also exceed AnTT's step limit.
 - **Compile-time checks for generic types**: A type that is too large, nests too deeply or contains itself may compile and then abort at run time, even in a verified program.
-- **Debug information**: Executables have function names but no line or unwind tables, and an inlined function shows up under its caller's name in profiles and debuggers.
+- **Debug information**: Executables have function names. For Linux, `rattle build --unproved -g` adds the line of each function that it compiles, and unwind tables for code that isn't optimized, but not the lines inside a function ([Debugging](DEBUGGING.md)). An inlined function shows up under its caller's name in profiles and debuggers.
 - **Windows**: The compiler runs on Windows, and builds programs for it, only as an unproved preview that you build yourself. [Rattle on Windows](windows.md) says how, and what does not work.
 - **macOS.** The [Apple silicon preview](macos.md) builds whole programs. No theorem covers the ARM64 executable.
 

@@ -1,0 +1,35 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// A letter grade.
+#[derive(Clone, Copy, Debug)]
+pub enum Grade {
+    A,
+    B,
+    C,
+    F,
+}
+
+/// The letter grade of a test score.
+///
+/// The contract in words: from 90 to 100 is an A, from 75 a B, from 50 a C and below that an F. A score above 100 is no score.
+#[total]
+pub fn grade(score: u32) -> Option<Grade>
+    ensures a { 90 ≤ score → score ≤ 100 → result ≡ Some types.A }
+    ensures b { 75 ≤ score → score < 90 → result ≡ Some types.B }
+    ensures c { 50 ≤ score → score < 75 → result ≡ Some types.C }
+    ensures f { score < 50 → result ≡ Some types.F }
+    ensures none { 100 < score → result ≡ None }
+{
+    if score > 100 {
+        None
+    } else if score >= 90 {
+        Some(Grade::A)
+    } else if score >= 75 {
+        Some(Grade::B)
+    } else if score >= 50 {
+        Some(Grade::C)
+    } else {
+        Some(Grade::F)
+    }
+}

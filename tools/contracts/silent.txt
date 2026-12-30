@@ -17,10 +17,7 @@ alloc::object::unproved::downcast!::<Box<dyn Any + $bound + 'b>>::downcast: resu
 alloc::object::unproved::into_parts: result
 alloc::vec::<Vec<T, A> as Extend<T>>::extend: self
 alloc::vec::<Vec<T, A>>::allocator: result
-alloc::vec::bounds::<Vec<T> as Index<usize>>::index: result
-alloc::vec::bounds::<Vec<T> as IndexMut<usize>>::index_mut: result, self
 alloc::vec::extending::<Vec<T, A> as Extend<&'a T>>::extend: self
-alloc::vec::growing::<Vec<[T; N]>>::into_flattened: result
 alloc::vec::unproved::<Vec<T, A>>::spare_capacity_mut: result, self
 arena::<Arena<P> as Deref>::deref: result
 arena::<Arena<P>>::new_in: result
@@ -39,13 +36,17 @@ core::any::downcasts!::<&'a(dyn Any + $bound + 'b)>::downcast_ref: result
 core::any::downcasts!::<&'a(dyn Any + $bound + 'b)>::is: result
 core::any::outline::Outline::of: result
 core::any::outline::unproved::Outline::is: result
-core::array::from_mut: result, item
+core::any::spelling::Spelled::spelled_fingerprint: result  # The Any witness has no model of the compiler's fingerprint.
+core::any::spelling::Spelled::spelled_name: result, out  # The Any witness has no model of the compiler's name template.
 core::array::iter::<IntoIter<T, N> as Clone>::clone: result
 core::array::repeat: result
 core::cell::<UnsafeCell<T>>::get_mut: result, self
 core::cell::<UnsafeCell<T>>::raw_get: result
 core::cell::lazy_cell::<LazyCell<T, F> as Deref>::deref: result
 core::cell::lazy_cell::<LazyCell<T, F>>::force: result
+core::cell::lazy_cell::<LazyCell<T, F>>::force_mut: result, this  # a lazy value's state is behind a cell, which no clause sees
+core::cell::lazy_cell::<LazyCell<T, F>>::get: result  # a lazy value's state is behind a cell, which no clause sees
+core::cell::lazy_cell::<LazyCell<T, F>>::get_mut: result, this  # a lazy value's state is behind a cell, which no clause sees
 core::cell::lazy_cell::<LazyCell<T, F>>::new: result
 core::cell::once_cell::<OnceCell<T>>::get: result
 core::cell::once_cell::<OnceCell<T>>::get_mut: result, self
@@ -90,8 +91,6 @@ core::cell::traits::<OnceCell<T> as Default>::default: result
 core::cell::traits::<OnceCell<T> as From<T>>::from: result
 core::cell::traits::<RefCell<T> as Default>::default: result
 core::cell::traits::<RefCell<T> as From<T>>::from: result
-core::char::char::encode_utf8: buffer
-core::char::convert::ParseCharError::was_empty: result
 core::char::unicode::<CaseMapping as ExactSizeIterator>::len: result
 core::char::unicode::is_escaped: result
 core::char::unicode::is_final_sigma: result
@@ -100,7 +99,7 @@ core::convert::fallible::<TryFromSliceError as From<Infallible>>::from: result
 core::convert::fallible::by_from!::<$To as TryFrom<$From>>::try_from: result
 core::convert::references::AsMut::as_mut: result, self
 core::convert::references::AsMutSlice::as_mut: result, self
-core::convert::references::AsRef::as_ref: result
+core::convert::references::objects::dyn_views!::<&(dyn AsRef<T> + $marker + '_) as AsRef<T>>::as_ref: result  # a `dyn` hides which impl it is
 core::convert::references::objects::dyn_views!::<&(dyn AsSlice<T> + $marker + '_) as AsSlice<T>>::as_ref: result
 core::convert::references::objects::dyn_views!::<&(dyn AsStr + $marker + '_) as AsStr>::as_ref: result
 core::default::<() as Default>::default: result
@@ -145,25 +144,11 @@ core::mem::unproved::<ManuallyDrop<T>>::drop: slot
 core::mem::unproved::<ManuallyDrop<T>>::take: result, slot
 core::mem::unproved::<MaybeUninit<T>>::assume_init_read: result
 core::mem::unproved::<MaybeUninit<T>>::zeroed: result
-core::num::float_parts::float_parts!::<$T>::abs_sub: result
-core::num::float_parts::float_parts!::<$T>::algebraic_add: result
-core::num::float_parts::float_parts!::<$T>::algebraic_div: result
-core::num::float_parts::float_parts!::<$T>::algebraic_mul: result
-core::num::float_parts::float_parts!::<$T>::algebraic_rem: result
-core::num::float_parts::float_parts!::<$T>::algebraic_sub: result
-core::num::float_parts::float_parts!::<$T>::is_normal: result
-core::num::float_parts::float_parts!::<$T>::is_subnormal: result
 core::num::float_parts::float_parts!::<$T>::to_int_unchecked: result
 core::num::floats::floats!::<$T>::to_degrees: result
 core::num::floats::floats!::<$T>::to_radians: result
 core::num::limits::functions!::<$T>::max_value: result
 core::num::limits::functions!::<$T>::min_value: result
-core::num::nonzero::unsigned::unsigned!::<NonZero<$T>>::isolate_highest_one: result
-core::num::nonzero::unsigned::unsigned!::<NonZero<$T>>::isolate_lowest_one: result
-core::num::signed::ones::ones!::<$T>::isolate_highest_one: result
-core::num::signed::ones::ones!::<$T>::isolate_lowest_one: result
-core::num::unsigned::ones::ones!::<$T>::isolate_highest_one: result
-core::num::unsigned::ones::ones!::<$T>::isolate_lowest_one: result
 core::num::wrappers::bitwise!::<$Wrapper<T> as Not>::not: result
 core::object::calls::calls!::<&'a mut(dyn FnMut<A, Output = R> + Unconditional + Drop + $marker + 'b) as FnMut<A>>::call_mut: result, self
 core::object::calls::calls!::<&'a(dyn Fn<A, Output = R> + Unconditional + Drop + $marker + 'b) as Fn<A>>::call: result
@@ -180,7 +165,6 @@ core::object::unproved::address_of_hidden: result
 core::ops::index::DerefUnsizedMut::deref_mut: result, self
 core::option::deref::to_targets!::<$outer as $crate::option::ToTarget>::to_target: result
 core::panicking::Location::text: result
-core::panicking::LocationText::as_bytes: result
 core::panicking::caller: result
 core::patterns::discriminant_with: result
 core::patterns::open: room
@@ -196,6 +180,9 @@ core::ptr::non_null::<NonNull<T>>::from_mut: result, value
 core::ptr::non_null::<NonNull<T>>::from_ref: result
 core::ptr::references::<NonNull<T> as From<&T>>::from: result
 core::ptr::references::<NonNull<T> as From<&mut T>>::from: result
+core::ptr::unproved::<*const T>::read_volatile: result  # on purpose: a volatile access may see what a device or another process changed, so no clause may promise the last write
+core::ptr::unproved::<*mut T>::read_volatile: result  # on purpose: a volatile access may see what a device or another process changed, so no clause may promise the last write
+core::ptr::unproved::read_volatile: result  # on purpose: a volatile access may see what a device or another process changed, so no clause may promise the last write
 core::simd::vector::<Simd<T, N> as Default>::default: result
 core::slice::disjoint::unproved::<MutSlice<'a, T>>::align_to_mut: result
 core::slice::disjoint::unproved::<RefSlice<'a, T>>::align_to: result
@@ -253,7 +240,6 @@ std::collections::binary_heap::<BinaryHeap<T> as Debug>::fmt: result, f
 std::collections::binary_heap::<BinaryHeap<T> as Extend<&'a T>>::extend: self
 std::collections::binary_heap::<BinaryHeap<T> as Extend<T>>::extend: self
 std::collections::binary_heap::drain::<Drain<'_, T> as Debug>::fmt: result, f
-std::collections::binary_heap::methods::<BinaryHeap<T>>::retain: self
 std::collections::btree_map::<BTreeMap<K, V> as Debug>::fmt: result, f
 std::collections::btree_map::iter::shows!::<$Name<'_, K, V> as Debug>::fmt: result, f
 std::collections::btree_map::raw_entry::<Entry<'a, K, V>>::and_modify: result
@@ -263,17 +249,10 @@ std::collections::btree_map::raw_entry::<Entry<'a, K, V>>::or_default: result
 std::collections::btree_map::raw_entry::<Entry<'a, K, V>>::or_insert: result
 std::collections::btree_map::raw_entry::<Entry<'a, K, V>>::or_insert_with: result
 std::collections::btree_map::raw_entry::<Entry<'a, K, V>>::or_insert_with_key: result
-std::collections::btree_map::raw_entry::<OccupiedEntry<'a, K, V>>::get: result
-std::collections::btree_map::raw_entry::<OccupiedEntry<'a, K, V>>::get_mut: result, self
-std::collections::btree_map::raw_entry::<OccupiedEntry<'a, K, V>>::insert: result, self
-std::collections::btree_map::raw_entry::<OccupiedEntry<'a, K, V>>::into_mut: result
-std::collections::btree_map::raw_entry::<OccupiedEntry<'a, K, V>>::key: result
 std::collections::btree_map::raw_entry::<OccupiedEntry<'a, K, V>>::remove: result
 std::collections::btree_map::raw_entry::<OccupiedEntry<'a, K, V>>::remove_entry: result
 std::collections::btree_map::raw_entry::<VacantEntry<'a, K, V>>::insert: result
 std::collections::btree_map::raw_entry::<VacantEntry<'a, K, V>>::insert_entry: result
-std::collections::btree_map::raw_entry::<VacantEntry<'a, K, V>>::into_key: result
-std::collections::btree_map::raw_entry::<VacantEntry<'a, K, V>>::key: result
 std::collections::btree_set::<BTreeSet<K> as Debug>::fmt: result, f
 std::collections::btree_set::<Iter<'_, K> as Debug>::fmt: result, f
 std::collections::btree_set::<Range<'_, K> as Debug>::fmt: result, f
@@ -284,20 +263,12 @@ std::collections::hash_map::loose::<Entry<'a, K, V>>::and_modify: result
 std::collections::hash_map::loose::<Entry<'a, K, V>>::or_default: result
 std::collections::hash_map::loose::<Entry<'a, K, V>>::or_insert: result
 std::collections::hash_map::loose::<Entry<'a, K, V>>::or_insert_with: result
-std::collections::hash_map::loose::<OccupiedEntry<'a, K, V>>::get: result
-std::collections::hash_map::loose::<OccupiedEntry<'a, K, V>>::get_mut: result, self
-std::collections::hash_map::loose::<OccupiedEntry<'a, K, V>>::insert: result, self
-std::collections::hash_map::loose::<OccupiedEntry<'a, K, V>>::key: result
-std::collections::hash_map::loose::<OccupiedEntry<'a, K, V>>::remove: result
-std::collections::hash_map::loose::<VacantEntry<'a, K, V>>::insert: result
-std::collections::hash_map::loose::<VacantEntry<'a, K, V>>::key: result
 std::collections::hash_map::map::<HashMap<K, V, S> as Debug>::fmt: result, f
 std::collections::hash_map::map::<HashMap<K, V, S>>::hasher: result
 std::collections::hash_map::map::<HashMap<K, V, S>>::try_reserve: result
 std::collections::hash_map::methods::<Entry<'a, K, V>>::insert_entry: result
 std::collections::hash_map::methods::<Entry<'a, K, V>>::key: result
 std::collections::hash_map::methods::<Entry<'a, K, V>>::or_insert_with_key: result
-std::collections::hash_map::methods::<ExtractIf<'_, K, V, F> as Iterator>::next: result, self
 std::collections::hash_map::methods::<VacantEntry<'a, K, V>>::into_key: result
 std::collections::hash_map::random_state::<BuildHasherDefault<H> as Debug>::fmt: result, f
 std::collections::hash_map::random_state::<FoldState as Debug>::fmt: result, f
@@ -346,8 +317,6 @@ std::error::unproved::DowncastMut::downcast_mut: result
 std::error::unproved::DowncastRef::downcast_ref: result
 std::error::unproved::DowncastRef::is: result
 std::ffi::c_string::<CString as Debug>::fmt: result, f
-std::ffi::c_string::<CString as DerefUnsized<'a>>::deref: result
-std::ffi::c_string::<CowCStr<'b> as DerefUnsized<'a>>::deref: result
 std::ffi::c_string::<FromVecWithNulError as Debug>::fmt: result, f
 std::ffi::c_string::<IntoStringError as Debug>::fmt: result, f
 std::ffi::c_string::<RefCStr<'_> as Debug>::fmt: result, f
@@ -356,7 +325,6 @@ std::ffi::c_string::<RefCStr<'b> as DerefUnsized<'a>>::deref: result
 std::ffi::c_string::<crate::io::Error as From<NulError>>::from: result
 std::ffi::os_string::<Display<'_> as Debug>::fmt: result, f
 std::ffi::os_string::<OsString as Debug>::fmt: result, f
-std::ffi::os_string::<OsString as DerefUnsized<'a>>::deref: result
 std::ffi::os_string::<RefOsStr<'_> as Debug>::fmt: result, f
 std::ffi::os_string::<RefOsStr<'a>>::display: result
 std::ffi::os_string::<RefOsStr<'b> as DerefUnsized<'a>>::deref: result
@@ -490,10 +458,8 @@ std::fs::directory::<Names<'a> as Iterator>::next: result, self
 std::fs::directory::<Names<'a>>::new: result
 std::fs::directory::<ReadDir as Debug>::fmt: result, f
 std::fs::directory::<ReadDir as Iterator>::next: result, self
-std::fs::directory::DirEntry::file_name: result
 std::fs::directory::DirEntry::file_type: result
 std::fs::directory::DirEntry::metadata: result
-std::fs::directory::DirEntry::path: result
 std::fs::directory::DirEntryExt::ino: result
 std::fs::directory::read_dir: result
 std::fs::file::<File as Debug>::fmt: result, f
@@ -826,7 +792,12 @@ std::os::unix::process::ExitStatusExt::into_raw: result
 std::os::unix::process::ExitStatusExt::signal: result
 std::os::unix::process::ExitStatusExt::stopped_signal: result
 std::os::unproved::execve: result
+<<<<<<< HEAD
 std::os::unproved::exit_group_at_once: result  # answers only if the call fails, and no proof covers this module
+||||||| 12ee6de17
+=======
+std::os::unproved::exit_group_at_once: result  # it gives an answer only if it fails: a call that works does not come back
+>>>>>>> f15bb4b430c8
 std::os::unproved::fork: result
 std::os::unproved::kill: result
 std::os::unproved::set_signal_action: result
@@ -845,19 +816,15 @@ std::panic::location::<Location<'a>>::line: result
 std::path::<RefPath<'_> as Debug>::fmt: result, f
 std::path::<RefPath<'a>>::display: result
 std::path::<RefPath<'a>>::file_prefix: result
-std::path::<RefPath<'a>>::to_string_lossy: result
 std::path::<RefPath<'b> as DerefUnsized<'a>>::deref: result
 std::path::boxed::<BoxPath as Debug>::fmt: result, f
-std::path::boxed::<BoxPath as DerefUnsized<'a>>::deref: result
 std::path::buffer::<PathBuf as Debug>::fmt: result, f
-std::path::buffer::<PathBuf as DerefUnsized<'a>>::deref: result
 std::path::buffer::<PathBuf as Extend<P>>::extend: self
 std::path::buffer::PathBuf::capacity: result
 std::path::components::<Ancestors<'_> as Debug>::fmt: result, f
 std::path::components::<Component<'_> as Debug>::fmt: result, f
 std::path::components::<Components<'_> as Debug>::fmt: result, f
 std::path::components::<Iter<'_> as Debug>::fmt: result, f
-std::path::cow::<CowPath<'b> as DerefUnsized<'a>>::deref: result
 std::path::is_separator: result
 std::path::queries::<RefPath<'_>>::canonicalize: result
 std::path::queries::<RefPath<'_>>::exists: result
@@ -871,7 +838,6 @@ std::path::queries::<RefPath<'_>>::symlink_metadata: result
 std::path::queries::<RefPath<'_>>::try_exists: result
 std::path::queries::absolute: result
 std::path::shared::shared_path!::<$Path as Debug>::fmt: result, f
-std::path::shared::shared_path!::<$Path as DerefUnsized<'a>>::deref: result
 std::path::shared::shared_path!::<$Path>::ptr_eq: result
 std::path::shared::shared_path!::<$Path>::strong_count: result
 std::process::<ExitCode as Debug>::fmt: result, f
@@ -888,26 +854,9 @@ std::process::child::Child::kill: result, self
 std::process::child::Child::try_wait: result, self
 std::process::child::Child::wait: result, self
 std::process::child::Child::wait_with_output: result
-std::process::command::<CommandArgs<'a> as Iterator>::next: result, self
-std::process::command::<CommandEnvs<'a> as Iterator>::next: result, self
-std::process::command::Command::arg: result, self
-std::process::command::Command::args: result, self
-std::process::command::Command::current_dir: result, self
 std::process::command::Command::env: result, self
-std::process::command::Command::env_clear: result, self
 std::process::command::Command::env_remove: result, self
 std::process::command::Command::envs: result, self
-std::process::command::Command::get_args: result
-std::process::command::Command::get_current_dir: result
-std::process::command::Command::get_envs: result
-std::process::command::Command::get_program: result
-std::process::command::Command::new: result
-std::process::command::Command::stderr: result, self
-std::process::command::Command::stdin: result, self
-std::process::command::Command::stdout: result, self
-std::process::command::Stdio::inherit: result
-std::process::command::Stdio::null: result
-std::process::command::Stdio::piped: result
 std::process::id: result
 std::process::launch::Command::output: result, self
 std::process::launch::Command::spawn: result, self
@@ -952,12 +901,6 @@ std::string::<String as Extend<String>>::extend: self
 std::string::<String as Extend<char>>::extend: self
 std::string::FromUtf8Error::utf8_error: result
 std::string::box_str::<String as Extend<BoxStr>>::extend: self
-std::string::byte_order::String::from_utf16be: result
-std::string::byte_order::String::from_utf16be_lossy: result
-std::string::byte_order::String::from_utf16le: result
-std::string::byte_order::String::from_utf16le_lossy: result
-std::string::decoding::String::from_utf16: result
-std::string::decoding::String::from_utf16_lossy: result
 std::string::drain::<Drain<'_> as Debug>::fmt: result, f
 std::string::unproved::String::as_mut_vec: result, self
 std::sync::arc::object::counts::unproved::downcast!::<Arc<dyn Any + $bound + 'b>>::downcast: result
@@ -992,6 +935,9 @@ std::sync::barrier::BarrierWaitResult::is_leader: result
 std::sync::lazy_lock::<LazyLock<T, F> as Debug>::fmt: result, f
 std::sync::lazy_lock::<LazyLock<T, F> as Deref>::deref: result
 std::sync::lazy_lock::<LazyLock<T, F>>::force: result
+std::sync::lazy_lock::<LazyLock<T, F>>::force_mut: result, this  # a lazy value's state is behind a cell, which no clause sees
+std::sync::lazy_lock::<LazyLock<T, F>>::get: result  # a lazy value's state is behind a cell, which no clause sees
+std::sync::lazy_lock::<LazyLock<T, F>>::get_mut: result, this  # a lazy value's state is behind a cell, which no clause sees
 std::sync::lazy_lock::<LazyLock<T, F>>::new: result
 std::sync::mutex::<Mutex<T, L> as Debug>::fmt: result, f
 std::sync::mutex::<Mutex<T, L>>::into_inner: result
@@ -1010,8 +956,10 @@ std::sync::mutex::object::<RefMutex<'a, D>>::lock: result
 std::sync::mutex::object::<RefMutex<'a, D>>::try_lock: result
 std::sync::mutex::object::<RefMutex<'b, D> as DerefUnsized<'a>>::deref: result
 std::sync::once::<Once as Debug>::fmt: result, f
+std::sync::once::<OnceState as Debug>::fmt: result, f  # a Once is a futex word, and no clause sees it
 std::sync::once::Once::is_completed: result
 std::sync::once::Once::new: result
+std::sync::once::OnceState::is_poisoned: result  # a Once is a futex word, and no clause sees it
 std::sync::once_lock::<OnceLock<T> as Clone>::clone: result
 std::sync::once_lock::<OnceLock<T> as Debug>::fmt: result, f
 std::sync::once_lock::<OnceLock<T> as Default>::default: result
@@ -1049,9 +997,6 @@ std::task::raw::RawWaker::new: result
 std::task::raw::RawWakerVTable::new: result
 std::third_party::equivalent::traits::LooseComparable::compare: result
 std::third_party::equivalent::traits::LooseEquivalent::equivalent: result
-std::thread::builder::Builder::name: result
-std::thread::builder::Builder::new: result
-std::thread::builder::Builder::stack_size: result
 std::thread::current::<Thread as Debug>::fmt: result, f
 std::thread::current::Thread::id: result
 std::thread::current::Thread::name: result

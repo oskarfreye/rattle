@@ -171,15 +171,10 @@ pub(super) fn empty_comparison(clause: &str, values: &[(&str, TypeRef<'_>)]) -> 
 
 #[never_panics]
 fn without_comments(text: &str) -> String {
-    let mut code = String::new();
-    for piece in text.split("{-") {
-        let outside = piece.split_once("-}").map_or(piece, |(_, it)| it);
-        for line in outside.lines() {
-            code.push_str(line.split_once("--").map_or(line, |(it, _)| it));
-            code.push('\n');
-        }
-    }
-    code
+    let kept = syntax::antt_without_comments(text.as_bytes());
+
+    // A comment is made of whole characters, so this is always text.
+    String::from_utf8(kept).unwrap_or_else(|_| String::from(text))
 }
 
 /// That of a path like `x.now.count`, or of as much of it as the declared types show. It comes with the structs

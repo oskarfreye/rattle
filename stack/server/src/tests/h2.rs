@@ -139,8 +139,9 @@ impl Client {
 
     /// Answered over bytes a few at a time and over all at once: the same.
     fn answer(&self, router: &Router<Handler>) -> Out {
-        let slow = self.run(router, 7);
-        let fast = self.run(router, usize::MAX);
+        // The two runs may fall in different seconds.
+        let slow = self.run(router, 7).undated();
+        let fast = self.run(router, usize::MAX).undated();
         // The frames may come in another order, and the windows be given back in other pieces.
         assert_eq!(format!("{:?}", slow.replies), format!("{:?}", fast.replies));
         assert_eq!(slow.goaway, fast.goaway);
@@ -223,6 +224,14 @@ impl Out {
         &mut self.replies.iter_mut().find(|(id, _)| *id == stream).unwrap().1
     }
 
+    /// Without the `date` fields, which say when the test ran.
+    fn undated(mut self) -> Out {
+        for (_, reply) in &mut self.replies {
+            reply.fields.retain(|(name, _)| name != "date");
+        }
+        self
+    }
+
     fn on(&self, stream: u32) -> &Reply {
         &self.replies.iter().find(|(id, _)| *id == stream).unwrap_or_else(|| panic!("no frame on stream {stream}: {:?}", self.frames)).1
     }
@@ -253,7 +262,7 @@ fn a_read_that_a_signal_interrupts_is_made_again_in_http2() {
     for step in [7, usize::MAX] {
         let mut stream = Signals::new(&client.sent, step, true);
         handle(&mut stream, &router).unwrap();
-        assert_eq!(format!("{:?}", Out::new(&stream.pipe.output).replies), format!("{:?}", expected.replies), "{step}");
+        assert_eq!(format!("{:?}", Out::new(&stream.pipe.output).undated().replies), format!("{:?}", expected.replies), "{step}");
     }
 }
 
@@ -273,6 +282,15 @@ fn a_get_gets_its_response_over_http2() {
     assert!(reply.ended && reply.reset.is_none());
     // Nothing is left to say when the client has gone.
     assert_eq!(out.goaway, None);
+}
+
+#[test]
+fn an_answer_over_http2_has_one_date() {
+    let (_, router) = counted();
+    let out = Client::new().get(1, "/hi").run(&router, usize::MAX);
+    let reply = out.on(1);
+    let dates: Vec<&str> = reply.fields.iter().filter(|(name, _)| name == "date").map(|(_, value)| value.as_str()).collect();
+    assert!(matches!(dates[..], [date] if date.len() == 29 && date.ends_with(" GMT")), "{dates:?}");
 }
 
 #[test]
@@ -404,6 +422,12 @@ fn malformed() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         ("an empty content-length", with(&[("content-length", "")])),
         ("two content-lengths that differ", with(&[("content-length", "0"), ("content-length", "1")])),
         ("a content-length that the body does not fill", with(&[("content-length", "3")])),
+        // CONNECT has an :authority and no :scheme or :path (section 8.5).
+        ("a CONNECT with :scheme", vec![(":method", "CONNECT"), (":scheme", "http"), (":authority", "a:1")]),
+        ("a CONNECT with :path", vec![(":method", "CONNECT"), (":authority", "a:1"), (":path", "/hi")]),
+        ("a CONNECT with no :authority", vec![(":method", "CONNECT")]),
+        ("a CONNECT with no :authority but a host", vec![(":method", "CONNECT"), ("host", "a:1")]),
+        ("a CONNECT whose :authority is not a host", vec![(":method", "CONNECT"), (":authority", "u@a:1")]),
     ]
 }
 
@@ -492,6 +516,35 @@ fn a_request_with_too_many_fields_is_answered_431_and_connect_501() {
 }
 
 #[test]
+fn an_early_answer_to_head_has_no_body() {
+    let (calls, router) = counted();
+    let names: Vec<String> = (0..120).map(|i| format!("x-{i}")).collect();
+    let length = (MAX_BODY + 1).to_string();
+    for method in ["GET", "HEAD"] {
+        let fields = [(":method", method), (":scheme", "http"), (":path", "/hi"), (":authority", "a")];
+        let mut many = fields.to_vec();
+        many.extend(names.iter().map(|n| (n.as_str(), "v")));
+        let mut client = Client::new();
+        client.headers(1, &many, true);
+        client.headers(3, &[&fields[..], &[("content-length", &length)]].concat(), false);
+        // Not promised: the answer comes as the body passes the limit.
+        client.headers(5, &fields, false);
+        for _ in 0..=MAX_BODY / 16_384 {
+            client.data(5, &[b'x'; 16_384], false);
+        }
+        let out = client.run(&router, usize::MAX);
+        for (stream, status, text) in [(1, 431, "too many header fields"), (3, 413, "body too large"), (5, 413, "body too large")] {
+            let reply = out.on(stream);
+            assert_eq!((reply.status, reply.ended), (status, true), "{method} {stream}");
+            assert_eq!(reply.text(), if method == "HEAD" { "" } else { text }, "{method} {stream}");
+            // The fields are the same for both.
+            assert_eq!(reply.field("content-length"), Some(text.len().to_string().as_str()), "{method} {stream}");
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn a_client_that_breaks_the_protocol_gets_goaway_and_nothing_more() {
     let (calls, router) = counted();
     // DATA on stream 0, and a request after it that is not answered.
@@ -532,10 +585,13 @@ fn the_server_answers_errors_as_over_http_1() {
     client.get(1, "/nope").get(3, "/echo/x").get(5, "/boom").get(7, "/hi");
     client.headers(9, &[(":method", "HEAD"), (":scheme", "http"), (":path", "/hi"), (":authority", "a")], true);
     client.get(11, "/nocontent").get(13, "/unchanged");
+    client.headers(15, &[(":method", "PUT"), (":scheme", "http"), (":path", "/hi"), (":authority", "a")], true);
     let out = client.answer(&router);
     assert_eq!(out.on(1).status, 404);
     assert_eq!(out.on(3).status, 405);
     assert_eq!(out.on(3).field("allow"), Some("POST"));
+    assert_eq!(out.on(15).status, 405);
+    assert_eq!(out.on(15).field("allow"), Some("GET, HEAD"));
     // The panic is a 500 on its stream, and the connection goes on.
     assert_eq!(out.on(5).status, 500);
     assert_eq!(out.on(7).text(), "hi");
@@ -594,6 +650,17 @@ fn a_streamed_body_is_sent_as_it_comes_and_a_failing_one_is_cut() {
     assert_eq!(out.on(13).status, 501);
     assert_eq!(out.on(15).text(), "hi");
     assert_eq!(out.goaway, None);
+}
+
+#[test]
+fn an_interim_status_from_a_handler_is_answered_501() {
+    let router = Router::new()
+        .route("GET", "/101", Box::new(|_: &Call| Response::new(101)) as Handler)
+        .route("GET", "/103", Box::new(|_: &Call| Response::new(103)) as Handler);
+    let out = Client::new().get(1, "/101").get(3, "/103").answer(&router);
+    for stream in [1, 3] {
+        assert_eq!((out.on(stream).status, out.on(stream).ended), (501, true), "{stream}");
+    }
 }
 
 #[test]

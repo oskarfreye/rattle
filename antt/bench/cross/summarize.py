@@ -13,7 +13,9 @@ start-up, library loading and prelude checking cancel. run.sh names that case "b
 run_negpath.sh names it "<system>_base" and its cases "<system>_<form>_<n>", and each case is
 matched to the base of its own kind, so the two runners' files may be summarized together. A row
 where every repetition failed says why instead of giving a number; a row where some failed gives
-the median of the rest and counts the failures. Output: a markdown table per quantity on stdout.
+the median of the rest and counts the failures. If the matching base is missing or every
+repetition of it failed, non-base rows report the raw wall time marked as unsubtracted instead of
+subtracting zero. Output: a markdown table per quantity on stdout.
 """
 
 import csv
@@ -36,8 +38,7 @@ def load(paths):
     return rows
 
 
-def main():
-    rows = load(sys.argv[1:])
+def summarize(rows):
     by = defaultdict(list)
     for r in rows:
         by[(r["system"], r["case"])].append(r)
@@ -88,19 +89,19 @@ def main():
                 kinds.add("failed (exit %s)" % r["exit"])
         return "/".join(sorted(kinds))
 
-    print(
-        "### Wall time per test definition, seconds: median(case) − median(base); [min–max of case] over n runs\n"
-    )
-    print("| case | " + " | ".join(systems) + " |")
-    print("|---|" + "---|" * len(systems))
+    lines = [
+        "### Wall time per test definition, seconds: median(case) − median(base); [min–max of case] over n runs\n",
+        "| case | " + " | ".join(systems) + " |",
+        "|---|" + "---|" * len(systems),
+    ]
 
     # run.sh's cases subtract the case "base"; run_negpath.sh's ("<family>_<form>_<n>") subtract
     # "<family>_base", family being the case's own prefix (antt_nf_1000 → antt_base)
     negpath_case = re.compile(r"^([a-z]+)_(base|nf|conv|elab)(_|$)")
 
-    def base_of(s, c):
+    def base_name(c):
         m = negpath_case.match(c)
-        return stats(s, m.group(1) + "_base") if m else stats(s, "base")
+        return m.group(1) + "_base" if m else "base"
 
     for c in cases:
         cells = []
@@ -111,21 +112,37 @@ def main():
             elif st["bad"] and not st["n"]:
                 cells.append(fail_text(st))
             else:
-                bs = base_of(s, c)
                 is_base = c == "base" or c.endswith("_base")
-                b = bs["med"] if (bs and bs["med"] is not None and not is_base) else 0.0
-                cell = (
-                    f"{st['med'] - b:.3f} [{st['lo']:.2f}–{st['hi']:.2f}] n={st['n']}"
-                )
+                notes = []
+                if is_base:
+                    cell = (
+                        f"{st['med']:.3f} [{st['lo']:.2f}–{st['hi']:.2f}] n={st['n']}"
+                    )
+                else:
+                    bn = base_name(c)
+                    bs = stats(s, bn)
+                    if bs is not None and bs["med"] is not None:
+                        cell = (
+                            f"{st['med'] - bs['med']:.3f} [{st['lo']:.2f}–{st['hi']:.2f}] n={st['n']}"
+                        )
+                    else:
+                        notes.append(
+                            f"{bn}: {fail_text(bs)}" if bs is not None else f"no {bn}"
+                        )
+                        cell = (
+                            f"raw {st['med']:.3f} [{st['lo']:.2f}–{st['hi']:.2f}] n={st['n']}"
+                        )
                 if st["bad"]:
-                    cell += f" ({len(st['bad'])}× {fail_text(st)})"
+                    notes.append(f"{len(st['bad'])}× {fail_text(st)}")
+                if notes:
+                    cell += f" ({'; '.join(notes)})"
                 cells.append(cell)
-        print(f"| {c} | " + " | ".join(cells) + " |")
-    print(
+        lines.append(f"| {c} | " + " | ".join(cells) + " |")
+    lines.append(
         "\n### Peak resident memory of the whole process, MB (median over successful runs)\n"
     )
-    print("| case | " + " | ".join(systems) + " |")
-    print("|---|" + "---|" * len(systems))
+    lines.append("| case | " + " | ".join(systems) + " |")
+    lines.append("|---|" + "---|" * len(systems))
     for c in cases:
         cells = []
         for s in systems:
@@ -133,7 +150,12 @@ def main():
             cells.append(
                 "—" if st is None or st["rss"] is None else f"{st['rss'] / 1024:.0f}"
             )
-        print(f"| {c} | " + " | ".join(cells) + " |")
+        lines.append(f"| {c} | " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    sys.stdout.write(summarize(load(sys.argv[1:])))
 
 
 if __name__ == "__main__":

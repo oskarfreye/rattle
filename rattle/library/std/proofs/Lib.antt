@@ -1,4 +1,5 @@
 -- Copyright 2026 Anthropic PBC
+-- Modified by the Open Rattle contributors, 2026.
 -- SPDX-License-Identifier: Apache-2.0
 
 mod proofs {𝓁} where
@@ -15,6 +16,7 @@ pub mod Joining
 pub mod Laws
 pub mod Splicing
 pub mod Text
+pub mod Utf16
 pub from Rattle.std.crate.proofs.Collections.Rows.Holding {𝓁} use
     in_rows as collections-btree_map-row-impl-default_tactic
 pub from Rattle.std.crate.proofs.Agreeing {𝓁} use
@@ -127,7 +129,8 @@ pub from Rattle.std.crate.proofs.System.Time {𝓁} use
     time-system-impl-SystemTime-try_elapsed-io-returns,
     time-system-impl-SystemTime-try_elapsed-io-returns-in_err-try_realtime
 pub from Rattle.std.crate.proofs.System.Path.Components {𝓁} use
-    path-impl-RefPath-a-2-strip_prefix, path-split_at_first
+    path-impl-RefPath-a-2-strip_prefix, path-name-prefix-returns, path-name-prefix-returns-else-split_at_first,
+    path-split_at_first
 pub from Rattle.std.crate.proofs.System.Fs.Paths {𝓁} use
     fs-file-impl-File-create-io-by_hand, fs-file-impl-File-open-io-by_hand, fs-file-open-io-by_hand
 pub from Rattle.std.crate.proofs.System.Fs.Access {𝓁} use
@@ -165,6 +168,14 @@ pub from Rattle.std.crate.proofs.Collections.HeapFacts {𝓁} use
     collections-binary_heap-BinaryHeap-facts-by_hand
 pub from Rattle.std.crate.proofs.Collections.Deque.Facts {𝓁} use
     collections-vec_deque-VecDeque-facts-by_hand
+pub from Rattle.std.crate.proofs.Utf16 {𝓁} use
+    string-byte_order-units_of-loop-byte-preserved, string-byte_order-units_of-returns,
+    string-decoding-impl-String-from_utf16-loop-decoded-init,
+    string-decoding-impl-String-from_utf16-loop-decoded-preserved,
+    string-decoding-impl-String-from_utf16-returns,
+    string-decoding-impl-String-from_utf16_lossy-loop-decoded-init,
+    string-decoding-impl-String-from_utf16_lossy-loop-decoded-preserved,
+    string-decoding-impl-String-from_utf16_lossy-returns
 pub from Rattle.std.crate.proofs.Text.Facts {𝓁} use string-String-facts-by_hand
 pub from Rattle.std.crate.proofs.System.Fs.Strings {𝓁} use
     fs-path-impl-Terminated-of-loop-rest-preserved,
@@ -294,7 +305,8 @@ pub from Rattle.std.crate.proofs.System.Linux.Wrappers {𝓁} use
     os-linux-ioprio_get-io-by_hand, os-linux-sched_getparam-by_hand,
     os-linux-sched_getparam-io-by_hand, os-linux-sched_getscheduler-by_hand,
     os-linux-sched_getscheduler-io-by_hand, os-linux-sched_getattr-by_hand,
-    os-linux-sched_getattr-io-by_hand, os-linux-sched_getaffinity-by_hand,
+    os-linux-sched_getattr-io-by_hand, os-linux-sched_setaffinity-by_hand,
+    os-linux-sched_setaffinity-io-by_hand, os-linux-sched_getaffinity-by_hand,
     os-linux-sched_getaffinity-io-by_hand, os-linux-sched_rr_get_interval-by_hand,
     os-linux-sched_rr_get_interval-io-by_hand, os-linux-sched_get_priority_max-by_hand,
     os-linux-sched_get_priority_max-io-by_hand, os-linux-sched_get_priority_min-by_hand,
@@ -458,6 +470,7 @@ pub from Rattle.std.crate.proofs.Concurrency.RwLock.ObjectWriter {𝓁} use
     sync-rw_lock-object-impl-DerefUnsizedMut-a-for-RwLockWriteGuardDyn-b-D-deref_mut-by_hand,
     sync-rw_lock-object-impl-Drop-for-RwLockWriteGuardDyn-D-drop-by_hand
 pub from Rattle.std.crate.proofs.Concurrency.Sync.Condvar {𝓁} use
+    sync-mutex-condvar-timed-impl-MutexGuard-T-wait_at_most-by_hand,
     sync-mutex-impl-MutexGuard-T-wait-by_hand
 pub from Rattle.std.crate.proofs.Concurrency.Sync.Promises {𝓁} use
     sync-promise-impl-Brand-B-with_level-by_hand, sync-promise-impl-Condvar-promise-by_hand,
@@ -549,15 +562,13 @@ pub from Rattle.std.crate.proofs.Concurrency.Thread.Waiting {𝓁} use thread-wa
 pub from Rattle.std.crate.proofs.Collections.Vec.Answers {𝓁} use slice-impl-ToVec-for-a-T-to_vec
 pub from Rattle.alloc.specs.Lemmas.Rules use
     joining as slice-copies-default_tactic, joining as slice-impl-Concat-default_tactic,
-    joining as slice-owned_parts-default_tactic,
-    zeroing as vec-reusing-default_tactic
+    joining as slice-owned_parts-default_tactic, zeroing as vec-reusing-default_tactic
 pub from Rattle.std.crate.proofs.System.Io.Filling {𝓁} use
     io-filling-read-by_hand, io-filling-read-io-by_hand
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 pub from Rattle.std.crate.proofs.Collections.Deque.Elements use
+    on_positions as collections-vec_deque-ring-default_tactic,
     on_rings as collections-vec_deque-default_tactic
-pub from Rattle.std.crate.proofs.Collections.Deque.Elements use
-    on_positions as collections-vec_deque-ring-default_tactic
 pub from Rattle.std.crate.proofs.Collections.Ordered.Walks.Ranges {𝓁} use
     on_walks as collections-btree_map-iter-default_tactic,
     on_walks as collections-btree_map-ranges-default_tactic,

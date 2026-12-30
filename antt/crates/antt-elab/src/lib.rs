@@ -57,6 +57,7 @@ mod habits;
 pub mod hash;
 pub mod ide;
 pub mod incr;
+pub mod input;
 pub mod interface;
 pub mod items;
 mod judged;

@@ -1,0 +1,17 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+ghost { from native.List use get_elem? };
+
+/// Wrong on purpose: the range starts at 1.
+#[total]
+pub fn squares(n: u32) -> Vec<u64>
+    ensures size { length result ≡ n }
+    ensures each { (i : ℕ) → i < n → get_elem? result i ≡ Some (i * i) }
+{
+    let mut list = Vec::new();
+    for i in 1..n {
+        list.push(i as u64 * i as u64);
+    }
+    list
+}

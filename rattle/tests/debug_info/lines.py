@@ -11,6 +11,7 @@ needs no binutils.
     lines.py unloaded FILE         the .debug_* sections; fails if a segment shows one, or one is missing
     lines.py line FILE SYMBOL      the file, line and column of the row at the function SYMBOL's address
     lines.py symbols FILE          each function symbol and its address
+    lines.py framed FILE SYMBOL    yes or no: whether .debug_frame has an entry at the function SYMBOL
 """
 
 import hashlib
@@ -21,7 +22,7 @@ PAGE = 4096
 PT_LOAD = 1
 SHF_ALLOC = 2
 STT_FUNC = 2
-DEBUG_SECTIONS = [".debug_abbrev", ".debug_info", ".debug_line"]
+DEBUG_SECTIONS = [".debug_abbrev", ".debug_info", ".debug_line", ".debug_frame"]
 
 
 class Elf:
@@ -240,6 +241,19 @@ def main(arguments):
         for name, address, _ in elf.functions():
             if name == arguments[2]:
                 print(line_at(elf, address))
+                return
+        sys.exit(f"no function is named {arguments[2]}")
+    elif command == "framed":
+        data, _ = elf.section(".debug_frame")
+        starts, at = set(), 0
+        while at < len(data):
+            length, common = struct.unpack_from("<II", data, at)
+            if common != 0xFFFFFFFF:
+                starts.add(struct.unpack_from("<Q", data, at + 8)[0])
+            at += 4 + length
+        for name, address, _ in elf.functions():
+            if name == arguments[2]:
+                print("yes" if address in starts else "no")
                 return
         sys.exit(f"no function is named {arguments[2]}")
     elif command == "symbols":

@@ -1,0 +1,64 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Straight-line code: `exes ws t` is the state after running the words `ws` one after another (each by the model's own `exec`), and
+-- `runBlock` says that `runN` takes that many steps and ends there, if the code map holds the words and each word is "straight":
+-- it runs on every state, moves the pc on by 4 and leaves the code map alone. That is checked for each word by `refl` in the module that
+-- uses it, so nothing about a word is taken on trust.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌, ap, ◌∙◌
+from a64.Word use Word, wadd
+from a64.State use State
+from a64.Decode use decode
+from a64.Step use step, stepDecoded, SpOk
+from a64.Proof use runN, length, stepAt
+
+abbrev pub fromSome : Option State → State → State
+fromSome none d = d
+fromSome (some r) d = r
+
+-- The state after the word `w`, or `t` if `w` does not run (then the proof obligations below cannot be met).
+abbrev pub exe : ℕ → State → State
+exe w t = fromSome (stepDecoded t (decode w)) t
+
+abbrev pub exes : List ℕ → State → State
+exes [] t = t
+exes (w ∷ ws) t = exes ws (exe w t)
+
+abbrev pub Straight : ℕ → Type 0
+Straight w = (t : State) → (stepDecoded t (decode w) ≡ some (exe w t)) × ((exe w t).pc ≡ wadd t.pc 4) × ((exe w t).code ≡ t.code)
+
+-- No word of the block faults on the state it runs on: `SpOk` for each word, on the state before it.
+abbrev pub AlignedAlong : List ℕ → State → Type 0
+AlignedAlong [] t = Unit
+AlignedAlong (w ∷ ws) t = SpOk (decode w) t × AlignedAlong ws (exe w t)
+
+-- The code map `c` holds the words at p, p+4, ... and each is straight.
+abbrev pub Fit : List ℕ → ℕ → (ℕ → Option ℕ) → Type 0
+Fit [] p c = Unit
+Fit (w ∷ ws) p c = (c p ≡ some w) × Straight w × Fit ws (p + 4) c
+
+abbrev pub BlockRes : List ℕ → ℕ → State → (ℕ → Option ℕ) → Type 0
+BlockRes ws p t c = (runN (length ws) t ≡ some (exes ws t)) × ((exes ws t).pc ≡ p + 4 * length ws) × ((exes ws t).code ≡ c)
+
+-- The facts that one straight word gives.
+pub wordPc : (w p : ℕ) (t : State) → t.pc ≡ p → Straight w → p + 4 < 18446744073709551616 → (exe w t).pc ≡ p + 4
+wordPc w p t hp st hb = (st t).1 ∙ ap (λ x. wadd x 4) hp ∙ omega
+
+pub wordCode : (w : ℕ) (t : State) (c : ℕ → Option ℕ) → t.code ≡ c → Straight w → (exe w t).code ≡ c
+wordCode w t c hc st = (st t).2 ∙ hc
+
+pub blockCons : (w : ℕ) (ws : List ℕ) (p : ℕ) (t : State) (c : ℕ → Option ℕ) → t.pc ≡ p → t.code ≡ c → (c p ≡ some w) → Straight w
+  → SpOk (decode w) t → BlockRes ws (p + 4) (exe w t) c → BlockRes (w ∷ ws) p t c
+blockCons w ws p t c hp hc m st ok ih = (rw (stepEq) ih.0, rw (ih.1) omega, ih.2)
+  where
+    stepEq : step t ≡ some (exe w t)
+    stepEq = stepAt t p w hp (ap (λ f. f p) hc ∙ m) ok ∙ (st t).0
+
+pub runBlock : (ws : List ℕ) (p : ℕ) (t : State) (c : ℕ → Option ℕ) → t.pc ≡ p → t.code ≡ c → Fit ws p c → AlignedAlong ws t
+  → p + 4 * length ws < 18446744073709551616 → BlockRes ws p t c
+runBlock [] p t c hp hc hf al hb = (refl, rw hp omega, hc)
+runBlock (w ∷ ws) p t c hp hc hf al hb = blockCons w ws p t c hp hc hf.0 hf.1 al.0
+  (runBlock ws (p + 4) (exe w t) c (wordPc w p t hp hf.1 omega) (wordCode w t c hc hf.1) hf.2 al.1 omega)

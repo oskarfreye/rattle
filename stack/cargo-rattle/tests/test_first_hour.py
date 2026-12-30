@@ -88,19 +88,15 @@ class RunEnd(Base):
 
 
 class TestCommand(Base):
-    def test_in_a_package_it_says_what_is_missing_and_what_to_do_instead(self):
+    def test_in_a_package_it_is_not_sent_to_bazel(self):
         folder = self.project()
-        code, _, err = self.run_in(folder, "test")
-        self.assertEqual(code, 1)
-        self.assertIn("runs the tests of a Bazel module, and this package has none", err)
-        self.assertIn("`cargo rattle prove` proves them", err)
-        self.assertIn("`cargo rattle run`", err)
+        _, _, err = self.run_in(folder, "test")
+        self.assertNotIn("MODULE.bazel", err)
 
     def test_outside_a_package_the_old_sentence_stays(self):
         code, _, err = self.run_in(self.work, "test")
         self.assertEqual(code, 1)
         self.assertIn("no MODULE.bazel in", err)
-        self.assertNotIn("this package has none", err)
 
 
 class CargoFolder(Base):
@@ -192,6 +188,7 @@ class OverflowGoal(ProveBase):
         self.assertEqual(code, 101, err)
         self.assertIn("help: a goal that starts `overflow_` or `in_bounds-`", err)
         self.assertIn("#![dialect(Rust)]", err)
+        self.assertIn("at the top of src/lib.rt", err)  # a library has no src/main.rt
 
     def test_the_rust_dialect_gets_no_such_line(self):
         code, _, err = self.refused("#![dialect(Rust)]\nfn double(x: u32) -> u32 { x * 2 }\n")

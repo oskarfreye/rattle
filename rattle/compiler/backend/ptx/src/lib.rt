@@ -16,7 +16,8 @@
 //! - `aggregates`: the arrays and structs that lie in memory.
 //! - `registers`: what a register holds, and its name.
 //! - `names`: what items are called.
-//! - `builtins`: the foreign functions that stand for a thread's index, the shared memory, the barrier and atomics.
+//! - `builtins`: the foreign functions that stand for a thread's index, the shared memory, the barrier, atomics,
+//!   warp shuffles, half-precision conversion, 8-bit `dp4a`, and fast approximate math.
 //!
 //! Every address is generic, as in CUDA's own compilers: one pointer type leads to the device's memory, which the host
 //! passes, and to a thread's own, where the variables are that have an address.

@@ -12,6 +12,7 @@ else. No CI job runs it, since none has a GPU.
 from __future__ import annotations
 
 import ctypes as C
+import math
 import os
 import random
 import struct
@@ -322,6 +323,221 @@ def compare(gpu: Gpu, cpu: str, kernel: str, pairs: list, failures: list) -> int
     return count * RESULTS
 
 
+def vec_aggregates(gpu: Gpu, random_numbers: random.Random, failures: list) -> int:
+    count = 4096
+    f4_vals = [
+        tuple(struct.unpack("<f", f32(random_numbers.uniform(-1000.0, 1000.0)))[0] for _ in range(4))
+        for _ in range(count)
+    ]
+    d2_vals = [(random_numbers.uniform(-1e6, 1e6), random_numbers.uniform(-1e6, 1e6)) for _ in range(count)]
+    f2_vals = [
+        tuple(struct.unpack("<f", f32(random_numbers.uniform(-1000.0, 1000.0)))[0] for _ in range(2))
+        for _ in range(count)
+    ]
+    f4_in = gpu.buffer(16 * count, b"".join(struct.pack("<4f", *row) for row in f4_vals))
+    d2_in = gpu.buffer(16 * count, b"".join(struct.pack("<2d", *row) for row in d2_vals))
+    f2_in = gpu.buffer(8 * count, b"".join(struct.pack("<2f", *row) for row in f2_vals))
+    f4_out, d2_out, f2_out = gpu.buffer(16 * count), gpu.buffer(16 * count), gpu.buffer(8 * count)
+    gpu.launch(
+        "vec_aggregates",
+        [f4_in, f4_out, d2_in, d2_out, f2_in, f2_out, C.c_uint32(count)],
+        (count + THREADS - 1) // THREADS,
+        THREADS,
+    )
+    exp_f4 = b"".join(
+        f32(a + 1.0) + f32(b * 2.0) + f32(c - 3.0) + f32(d + a) for a, b, c, d in f4_vals
+    )
+    exp_d2 = b"".join(struct.pack("<2d", a + b, a - b) for a, b in d2_vals)
+    exp_f2 = b"".join(f32(b) + f32(a + 0.5) for a, b in f2_vals)
+    check("vec_aggregates Float4", exp_f4, gpu.read(f4_out, 16 * count), failures)
+    check("vec_aggregates Double2", exp_d2, gpu.read(d2_out, 16 * count), failures)
+    check("vec_aggregates Float2", exp_f2, gpu.read(f2_out, 8 * count), failures)
+    return 8 * count
+
+
+def mixed_aggregate(gpu: Gpu, random_numbers: random.Random, failures: list) -> int:
+    count = 4096
+    rows = [
+        (
+            random_numbers.uniform(-1e6, 1e6),
+            struct.unpack("<f", f32(random_numbers.uniform(-1000.0, 1000.0)))[0],
+            struct.unpack("<f", f32(random_numbers.uniform(-1000.0, 1000.0)))[0],
+        )
+        for _ in range(count)
+    ]
+    given = gpu.buffer(16 * count, b"".join(struct.pack("<dff", a, b, c) for a, b, c in rows))
+    out = gpu.buffer(16 * count)
+    gpu.launch("mixed_aggregate", [given, out, C.c_uint32(count)], (count + THREADS - 1) // THREADS, THREADS)
+    expected = b"".join(struct.pack("<d", a + b) + f32(c + 1.5) + f32(b - 2.25) for a, b, c in rows)
+    check("mixed_aggregate", expected, gpu.read(out, 16 * count), failures)
+    return 3 * count
+
+
+def warp_shuffles(gpu: Gpu, random_numbers: random.Random, failures: list) -> int:
+    count = 4 * THREADS
+    # Small integers so every 32-lane sum is exact in any reduction order.
+    values = [float(random_numbers.randrange(-50, 51)) for _ in range(count)]
+    given = gpu.buffer(4 * count, b"".join(map(f32, values)))
+    down, xor_sum = gpu.buffer(4 * count), gpu.buffer(4 * count)
+    checked = 0
+    for delta in (1, 3, 7):
+        gpu.launch("warp_shuffles", [given, down, xor_sum, C.c_uint32(delta)], count // THREADS, THREADS)
+        expected_down = []
+        expected_sum = []
+        for base in range(0, count, 32):
+            warp = values[base : base + 32]
+            total = sum(warp)
+            for lane in range(32):
+                expected_down.append(warp[lane + delta] if lane + delta < 32 else warp[lane])
+                expected_sum.append(total)
+        check(f"warp_shuffles down (delta={delta})", b"".join(map(f32, expected_down)), gpu.read(down, 4 * count), failures)
+        check(f"warp_shuffles xor_sum (delta={delta})", b"".join(map(f32, expected_sum)), gpu.read(xor_sum, 4 * count), failures)
+        checked += 2 * count
+    return checked
+
+
+def f16_to_f32(gpu: Gpu, failures: list) -> int:
+    count = 65536
+    bits = struct.pack(f"<{count}H", *range(count))
+    given, out = gpu.buffer(len(bits), bits), gpu.buffer(4 * (count + 1))
+    gpu.launch("f16_to_f32", [given, out, C.c_uint32(count)], count // THREADS, THREADS)
+    got = struct.unpack(f"<{count + 1}I", gpu.read(out, 4 * (count + 1)))
+    for h in range(count):
+        if (h & 0x7FFF) > 0x7C00:
+            if not is_nan(got[h], 32):
+                failures.append(f"f16_to_f32: {h:#06x} gave {got[h]:#010x}, not a NaN")
+                break
+        else:
+            want = struct.unpack("<I", struct.pack("<f", struct.unpack("<e", struct.pack("<H", h))[0]))[0]
+            if got[h] != want:
+                failures.append(f"f16_to_f32: {h:#06x} gave {got[h]:#010x}, not {want:#010x}")
+                break
+    one = struct.unpack("<I", struct.pack("<f", 1.0))[0]
+    if got[count] != one:
+        failures.append(f"f16_to_f32 constant 0x3c00: gave {got[count]:#010x}, not {one:#010x}")
+    return count + 1
+
+
+def dp4a(gpu: Gpu, random_numbers: random.Random, failures: list) -> int:
+    edge_bytes = [0x00, 0x01, 0x7F, 0x80, 0xFF]
+    edge_words = [
+        (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+        for b0 in edge_bytes
+        for b1 in edge_bytes
+        for b2, b3 in [(0x00, 0xFF), (0x7F, 0x80)]
+    ]
+    a_vals = [w for w in edge_words for _ in range(2)]
+    b_vals = [edge_words[(i * 7 + 3) % len(edge_words)] for i in range(len(a_vals))]
+    c_vals = [0 if i % 2 == 0 else -(1 << 31) + i for i in range(len(a_vals))]
+    for _ in range(4096):
+        a_vals.append(random_numbers.getrandbits(32))
+        b_vals.append(random_numbers.getrandbits(32))
+        c_vals.append(signed(random_numbers.getrandbits(32), 32))
+    count = len(a_vals)
+    a_buf = gpu.buffer(4 * count, struct.pack(f"<{count}I", *a_vals))
+    b_buf = gpu.buffer(4 * count, struct.pack(f"<{count}I", *b_vals))
+    c_buf = gpu.buffer(4 * count, struct.pack(f"<{count}i", *c_vals))
+    signed_out, mixed_out = gpu.buffer(4 * count), gpu.buffer(4 * count)
+    gpu.launch("dp4a", [a_buf, b_buf, c_buf, signed_out, mixed_out, C.c_uint32(count)], (count + THREADS - 1) // THREADS, THREADS)
+
+    expected_signed = []
+    expected_mixed = []
+    for a, b, c in zip(a_vals, b_vals, c_vals):
+        s_acc, m_acc = c, c
+        for shift in (0, 8, 16, 24):
+            ab = (a >> shift) & 0xFF
+            bb = signed((b >> shift) & 0xFF, 8)
+            s_acc += signed(ab, 8) * bb
+            m_acc += ab * bb
+        expected_signed.append(signed(s_acc, 32))
+        expected_mixed.append(signed(m_acc, 32))
+    check("dp4a_s32", struct.pack(f"<{count}i", *expected_signed), gpu.read(signed_out, 4 * count), failures)
+    check("dp4a_u32_s32", struct.pack(f"<{count}i", *expected_mixed), gpu.read(mixed_out, 4 * count), failures)
+    return 2 * count
+
+
+def fast_math(gpu: Gpu, random_numbers: random.Random, failures: list) -> int:
+    values = [
+        0.25, 0.5, 1.0, 2.0, 4.0, 9.0, 16.0, 100.0, 200.0, -200.0,
+        1e-10, 1e10, 0.0, -0.0, -1.0, float("inf"), float("-inf"), float("nan"),
+        # The subnormal results of `ex2`, and the last ones before overflow.
+        -126.5, -130.0, -149.0, 127.75,
+    ]
+    values += [struct.unpack("<f", f32(2.0 ** random_numbers.uniform(-20.0, 20.0)))[0] for _ in range(512)]
+    values += [struct.unpack("<f", f32(random_numbers.uniform(-100.0, 100.0)))[0] for _ in range(512)]
+    count = len(values)
+    x_buf = gpu.buffer(4 * count, b"".join(map(f32, values)))
+    rsqrt_buf, ex2_buf = gpu.buffer(4 * count), gpu.buffer(4 * count)
+    gpu.launch("fast_math", [x_buf, rsqrt_buf, ex2_buf, C.c_uint32(count)], (count + THREADS - 1) // THREADS, THREADS)
+    got_rsqrt = struct.unpack(f"<{count}f", gpu.read(rsqrt_buf, 4 * count))
+    got_ex2 = struct.unpack(f"<{count}f", gpu.read(ex2_buf, 4 * count))
+
+    checked = 0
+    for x, r, e in zip(values, got_rsqrt, got_ex2):
+        # rsqrt.approx.f32
+        if math.isnan(x) or x < 0.0:
+            checked += 1
+            if not math.isnan(r):
+                failures.append(f"rsqrt_approx_f32({x}): got {r}, expected NaN")
+                break
+        elif x == 0.0:
+            checked += 1
+            if not (math.isinf(r) and math.copysign(1.0, r) == math.copysign(1.0, x)):
+                failures.append(f"rsqrt_approx_f32({x}): got {r}, expected signed inf")
+                break
+        elif math.isinf(x):
+            checked += 1
+            if r != 0.0 or math.copysign(1.0, r) != 1.0:
+                failures.append(f"rsqrt_approx_f32(+inf): got {r}, expected +0.0")
+                break
+        else:
+            checked += 1
+            want_r = 1.0 / math.sqrt(x)
+            if not math.isfinite(r) or abs(r - want_r) > 1e-6 * want_r:
+                failures.append(f"rsqrt_approx_f32({x}): got {r}, expected {want_r}")
+                break
+
+        # ex2.approx.f32
+        if math.isnan(x):
+            checked += 1
+            if not math.isnan(e):
+                failures.append(f"ex2_approx_f32(NaN): got {e}, expected NaN")
+                break
+        elif math.isinf(x):
+            checked += 1
+            if (x > 0 and not (math.isinf(e) and e > 0)) or (x < 0 and e != 0.0):
+                failures.append(f"ex2_approx_f32({x}): got {e}")
+                break
+        elif x >= 128.0:
+            checked += 1
+            if not (math.isinf(e) and e > 0):
+                failures.append(f"ex2_approx_f32({x}): got {e}, expected +inf")
+                break
+        elif x <= -150.0:
+            checked += 1
+            if e != 0.0:
+                failures.append(f"ex2_approx_f32({x}): got {e}, expected 0.0")
+                break
+        elif -126.0 <= x <= 127.5:
+            checked += 1
+            want_e = 2.0**x
+            if not math.isfinite(e) or abs(e - want_e) > 1e-6 * want_e:
+                failures.append(f"ex2_approx_f32({x}): got {e}, expected {want_e}")
+                break
+        elif x < -126.0:
+            checked += 1
+            if not (math.isfinite(e) and 0.0 <= e <= 2.0**-125):
+                failures.append(f"ex2_approx_f32({x}): got {e}, expected subnormal or 0.0")
+                break
+        else:
+            checked += 1
+            want_e = 2.0**x
+            if not ((math.isinf(e) and e > 0) or (math.isfinite(e) and abs(e - want_e) <= 1e-5 * want_e)):
+                failures.append(f"ex2_approx_f32({x}): got {e}, expected {want_e} or +inf")
+                break
+    return checked
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
@@ -336,6 +552,12 @@ def main() -> int:
     compared += fields(gpu, random_numbers, failures)
     compared += block_sums(gpu, random_numbers, failures)
     compared += atomics(gpu, random_numbers, failures)
+    compared += vec_aggregates(gpu, random_numbers, failures)
+    compared += mixed_aggregate(gpu, random_numbers, failures)
+    compared += warp_shuffles(gpu, random_numbers, failures)
+    compared += f16_to_f32(gpu, failures)
+    compared += dp4a(gpu, random_numbers, failures)
+    compared += fast_math(gpu, random_numbers, failures)
     numbers = integers(random_numbers)
     for ty in ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64"]:
         compared += compare(gpu, cpu, f"of_{ty}", numbers, failures)

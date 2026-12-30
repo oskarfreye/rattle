@@ -1,10 +1,13 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::time::Duration;
+use std::time::Instant;
 use std::{env, fs, io, process};
 
 use json::Value;
@@ -14,8 +17,9 @@ use crate::commands;
 use crate::goals::{answer, hover, read, Insert, Status};
 use crate::lexer::{lex, Kind};
 use crate::lookup::{completions, definitions, Found};
-use crate::place::{path_of, uri_of, Lines};
+use crate::place::{may_look, path_of, uri_of, windows_path, windows_uri, Lines};
 use crate::report::{problems, Place};
+#[cfg(unix)]
 use crate::shadow::Shadow;
 use crate::source::Source;
 use crate::symbols::{symbols, Symbol};
@@ -113,9 +117,54 @@ fn columns_count_utf_16_units() {
     assert_eq!(lines.place(text, z), (1, 3));
     assert_eq!(lines.offset(text, 1, 3), z);
     assert_eq!(lines.line(text, 0), "a");
+    // Both bytes of CRLF are at the end of the same line.
+    assert_eq!(lines.place(text, 2), (0, 1));
     // Past the end of a line, and of the file.
     assert_eq!(lines.offset(text, 0, 99), 1);
     assert_eq!(lines.offset(text, 99, 0), text.len());
+}
+
+#[test]
+fn line_endings_keep_comments_and_positions_on_the_same_line() {
+    let text = "// heading\rfn f() {}\r\né𝄞z\n\r";
+    let lines = Lines::new(text);
+    let z = text.find('z').unwrap();
+    assert_eq!(lines.place(text, z), (2, 3));
+    assert_eq!(lines.offset(text, 2, 3), z);
+    assert_eq!(lines.line(text, 1), "fn f() {}");
+    assert_eq!(lines.offset(text, 3, 1), text.len() - 1);
+    assert_eq!(lines.place(text, text.len()), (4, 0));
+    let source = "// old file\rstruct P {\r    a: u8,\r}\rfn f() { <|>P; }";
+    let matches = found(&[("src/lib.rt", source)]);
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].code, "struct P {\n    a: u8,\n}");
+}
+
+#[test]
+fn an_incomplete_escape_stops_at_the_end_of_its_line() {
+    for end in ["\r", "\n", "\r\n"] {
+        for start in ["'\\x", "'\\"] {
+            let text = format!("{start}{end}struct P;");
+            let lexed = lex(&text);
+            let words: Vec<&str> = lexed.tokens.iter().filter(|t| t.kind == Kind::Word).map(|t| &text[t.start..t.end]).collect();
+            assert_eq!(words, ["struct", "P"], "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_hover_counts_lines_separated_by_cr() {
+    for fields in [38, 39] {
+        let mut item = String::from("struct P {\r");
+        for i in 0..fields {
+            item.push_str(&format!("    field{i}: u8,\r"));
+        }
+        item.push('}');
+        let text = format!("{item}\rfn f() {{ <|>P; }}");
+        let matches = found(&[("src/lib.rt", &text)]);
+        let wanted = if fields == 38 { item.replace('\r', "\n") } else { String::from("struct P") };
+        assert_eq!(matches[0].code, wanted);
+    }
 }
 
 #[test]
@@ -124,9 +173,155 @@ fn a_uri_and_its_path_give_each_other() {
     assert_eq!(uri_of(path).unwrap(), "file:///a%20b/%C3%BC%25.rt");
     assert_eq!(path_of("file:///a%20b/%C3%BC%25.rt").unwrap(), path);
     assert_eq!(path_of("file://localhost/a/./b/../c").unwrap(), Path::new("/a/c"));
-    for bad in ["http://a/b", "file://host/a", "file:///%2", "file:///%+1", "file:///%FF", "untitled:1"] {
+    // Only on Windows is a server's name a part of a path.
+    assert_eq!(path_of("file://host/a").is_none(), !cfg!(windows));
+    for bad in ["http://a/b", "file:///%2", "file:///%+1", "file:///%FF", "untitled:1"] {
         assert_eq!(path_of(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn a_windows_uri_and_its_path_give_each_other() {
+    // As an editor sends it, and the path that it names.
+    for (uri, server, path, named) in [
+        ("file:///c%3A/a%20b/%C3%BC%25%23.rt", "", "/c:/a b/ü%#.rt", "C:\\a b\\ü%#.rt"),
+        ("file:///z%3A/", "", "/z:/", "Z:\\"),
+        ("file://server/share/a%20b.rt", "server", "/share/a b.rt", "\\\\server\\share\\a b.rt"),
+    ] {
+        assert_eq!(windows_path(server, path).as_deref(), Some(named), "{uri}");
+        assert_eq!(windows_uri(named).as_deref(), Some(uri));
+    }
+    // The letter of a drive and a server's name count once, however they are written.
+    assert_eq!(windows_path("", "/C:/x"), windows_path("", "/c:/x"));
+    assert_eq!(windows_path("Server", "/s/x"), windows_path("", "//server/s/x"));
+    // What resolving links gives.
+    assert_eq!(windows_uri("\\\\?\\C:\\a\\b.rt").as_deref(), Some("file:///c%3A/a/b.rt"));
+    assert_eq!(windows_uri("\\\\?\\UNC\\Server\\share\\b.rt").as_deref(), Some("file://server/share/b.rt"));
+}
+
+#[test]
+fn a_windows_uri_names_no_other_place_than_it_says() {
+    for (server, path) in [
+        // Relative to a drive's current folder.
+        ("", "/c:x/a.rt"),
+        // A later name that would start again on a drive.
+        ("", "/c:/a/d:/b.rt"),
+        ("", "/c:/a/d:b.rt"),
+        ("", "/a/c:/b.rt"),
+        ("server", "/share/c:/b.rt"),
+        // Devices and verbatim paths.
+        ("?", "/C:/a.rt"),
+        (".", "/pipe/a"),
+        ("", "//?/C:/a.rt"),
+        ("", "//./pipe/a"),
+        // A server with no share, and a name that holds a `\`.
+        ("server", "/"),
+        ("a\\b", "/share/x"),
+        ("server", "/../x"),
+        // `\??\`, which Windows reads as `\\?\`, as written or left by `..` and `.`.
+        ("", "/??/UNC/other/share/x"),
+        ("", "/./??/UNC/other/share/x"),
+        ("", "/c/../??/UNC/other/share/x"),
+    ] {
+        assert_eq!(windows_path(server, path), None, "{server} {path}");
+    }
+    for path in ["c:x", "a\\b", "\\\\server"] {
+        assert_eq!(windows_uri(path), None, "{path}");
+    }
+}
+
+#[test]
+fn a_share_that_is_not_the_workspaces_is_not_looked_into() {
+    let roots = ["\\\\Server\\Share\\w", "\\\\?\\UNC\\server\\share\\w"];
+    for path in ["\\\\server\\share\\x", "\\\\SERVER\\SHARE\\w\\x", "\\\\?\\unc\\server\\share\\x", "C:\\x", "\\\\?\\C:\\x", "\\??\\C:\\x", "a\\b"] {
+        assert!(may_look(path, &roots), "{path}");
+    }
+    for path in [
+        "\\\\other\\share\\x",
+        "\\\\server\\other\\x",
+        "//other/share/x",
+        "\\\\?\\UNC\\other\\share\\x",
+        "\\\\.\\UNC\\server\\share\\x",
+        "\\\\?\\GLOBALROOT\\Device\\Mup\\other\\share",
+        "\\\\server",
+        "\\??\\UNC\\other\\share\\x",
+        "/??/UNC/other/share/x",
+        "\\??\\GLOBALROOT\\Device\\Mup\\other\\share",
+    ] {
+        assert!(!may_look(path, &roots), "{path}");
+        assert!(!may_look(path, &["C:\\w", "\\\\?\\C:\\w"]), "{path}");
+    }
+}
+
+/// On Windows, what an editor sends names a whole path, and `..` in it, however
+/// it is written, stays on its drive or in its share.
+#[cfg(windows)]
+#[test]
+fn dots_in_a_windows_uri_stay_on_the_drive_or_share() {
+    for (uri, path) in [
+        ("file:///c%3A/a/b.rt", "C:\\a\\b.rt"),
+        ("file:///C:/w/../../../x.rt", "C:\\x.rt"),
+        ("file:///c%3A/w/%2E%2E/x.rt", "C:\\x.rt"),
+        ("file:///c%3A/w%5C..%5Cx.rt", "C:\\x.rt"),
+        ("file:///d%3A/x.rt", "D:\\x.rt"),
+        ("file://server/share/w/../../../x.rt", "\\\\server\\share\\x.rt"),
+    ] {
+        assert_eq!(path_of(uri).unwrap().to_str(), Some(path), "{uri}");
+    }
+    assert_eq!(path_of("file:///c%3Ax/a.rt"), None);
+    assert_eq!(path_of("file:///%3F%3F/UNC/other/share/x"), None);
+    let mut workspace = Workspace::default();
+    workspace.root = env::temp_dir();
+    assert!(workspace.may_read(&workspace.root.join("a.rt")));
+    assert!(!workspace.may_read(Path::new(r"\\host.invalid\share\a.rt")));
+}
+
+/// The server is asked as an editor asks it, about a file that is not open.
+#[test]
+fn a_file_that_is_not_open_is_read_from_the_disk() {
+    let mut editor = Editor::new(&[], &[("src/lib.rt", "mod part;\nuse part::{go};\nfn f() { go(); }"), ("src/part.rt", "pub fn go() {}")]);
+    let (lib, part) = (editor.folder.uri("src/lib.rt"), editor.folder.uri("src/part.rt"));
+    editor.open("src/lib.rt", "mod part;\nuse part::{go};\nfn f() { go(); }");
+    let place = format!(r#"{{"textDocument":{{"uri":"{lib}"}},"position":{{"line":2,"character":9}}}}"#);
+    let answer = editor.ask("textDocument/definition", &place);
+    assert!(answer.contains(&format!(r#""uri":"{part}""#)), "{answer}");
+}
+
+/// What lies outside the workspace is not read for a request on Windows either:
+/// behind a junction, which is a link to a folder that anyone may make, on
+/// another drive or in a share.
+#[cfg(windows)]
+#[test]
+fn a_junction_drive_or_share_out_of_the_workspace_is_not_read() {
+    let outside = Folder::new(&[("part.rt", "pub fn go() {}")]);
+    let text = "fn f() { go(); }";
+    let mut editor = Editor::new(&[], &[("src/lib.rt", text)]);
+    // (`mklink` reads no `\\?\` path)
+    let plainly = |path: &Path| path.to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
+    let (link, to) = (plainly(&editor.folder.0.join("src").join("out")), plainly(&outside.0));
+    let made = process::Command::new("cmd").args(["/c", "mklink", "/J", &link, &to]).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let lib = editor.folder.uri("src/lib.rt");
+    let ask = |editor: &mut Editor, method: &str, uri: &str| {
+        editor.ask(&format!("textDocument/{method}"), &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":0,"character":9}}}}"#))
+    };
+    assert!(!ask(&mut editor, "documentSymbol", &lib).contains(r#""result":null"#));
+    let out = [
+        outside.uri("part.rt"),
+        editor.folder.uri("src/out/part.rt"),
+        format!("{lib}/../out/part.rt"),
+        "file:///q%3A/part.rt".to_owned(),
+        "file://host.invalid/share/part.rt".to_owned(),
+    ];
+    for method in ["hover", "definition", "references", "completion", "documentSymbol"] {
+        for uri in &out {
+            let answer = ask(&mut editor, method, uri);
+            assert!(answer.contains(r#""result":null"#), "{method} {uri}: {answer}");
+        }
+    }
+    let answer = ask(&mut editor, "definition", &lib);
+    assert!(!answer.contains("part.rt"), "{answer}");
+    fs::remove_dir(&link).unwrap();
 }
 
 #[test]
@@ -178,6 +373,44 @@ fn a_variable_is_the_closest_one_that_is_live() {
 }
 
 #[test]
+fn a_type_parameter_is_local_to_its_item() {
+    for (text, line) in [
+        ("fn id<T>(x: <|>T) -> T { x }", 1),
+        ("struct Wrap<T> {\nvalue: <|>T }", 1),
+        ("enum Either<L, R> {\nRight(<|>R) }", 1),
+        ("type List<T> = Vec<<|>T>;", 1),
+        ("trait Read<T> {\nfn read(&self) -> <|>T; }", 1),
+        ("impl<T> Wrap<<|>T> {}", 1),
+        ("impl<T> Wrap<T> {\nfn f<U>(&self, x: U) -> &<|>T { &self.value } }", 1),
+        ("impl<T> Wrap<T> {\nfn f<U>(&self, x: U)\nwhere T: Copy, <|>U: Clone {} }", 2),
+        ("impl<T> Wrap<T> {\nfn f<T>(&self) -> <|>T {} }", 2),
+        ("fn f<T: Trait>() {\n<|>T::run(); }", 1),
+        ("fn f<t>() {\nlet t = 0;\n<|>t; }", 2),
+        ("fn f<'a, T: Map<A, B>, const N: usize,\nU: Fn(T) -> T, V>(v: <|>V) {}", 2),
+        ("struct B;\nfn f<T: Map<A, B>>(x: <|>B) {}", 1),
+        ("struct T;\nfn f<T>(x: crate::<|>T) {}", 1),
+        ("struct T;\nfn f<T>() {}\nfn g(x: <|>T) {}", 1),
+        ("struct T;\nfn f<\nT>(x: <|>T) -> T { x }", 3),
+    ] {
+        assert_eq!(line_of(text), line, "{text}");
+    }
+}
+
+#[test]
+fn a_type_parameter_and_a_struct_do_not_share_edits() {
+    let text = "pub struct T;\npub fn id<T>(arg: <|>T) -> T { arg }";
+    let files = [("lib.rt", text)];
+    assert_eq!(used(&files), ["lib.rt:2!", "lib.rt:2", "lib.rt:2"]);
+    assert!(renamed(&files, "Other").is_err());
+    let item = "pub struct <|>T;\npub fn id<T>(arg: T) -> T { arg }";
+    assert_eq!(used(&[("lib.rt", item)]), ["lib.rt:1!"]);
+    // The last T is a value, even though the type parameter is in scope.
+    let value = "pub struct <|>T;\npub fn make<T>() -> crate::T { T }";
+    assert!(renamed(&[("lib.rt", value)], "Other").is_err());
+    assert!(renamed(&[("lib.rt", "fn f<t>(<|>t: t) -> t { t }")], "other").is_err());
+}
+
+#[test]
 fn a_name_of_antt_is_not_taken_for_one_of_the_program() {
     for text in [
         "fn f(x: u8) requires { <|>x-new } {}",
@@ -190,6 +423,11 @@ fn a_name_of_antt_is_not_taken_for_one_of_the_program() {
     }
 }
 
+/// A message or a path as the tests write it: with `/`, also where the system's separator is `\`.
+fn slashed(text: String) -> String {
+    if cfg!(windows) { text.replace('\\', "/") } else { text }
+}
+
 /// The lines, from 1, of each place that the cursor's name has, with `!` at a declaration.
 fn used(files: &[(&str, &str)]) -> Vec<String> {
     at_cursor(files, |workspace, path, offset| {
@@ -199,7 +437,7 @@ fn used(files: &[(&str, &str)]) -> Vec<String> {
         };
         let uses = references(workspace, path, offset);
         let shown = uses.iter().map(|u| {
-            let name = u.path.strip_prefix(&workspace.root).unwrap().display().to_string();
+            let name = slashed(u.path.strip_prefix(&workspace.root).unwrap().display().to_string());
             format!("{name}:{}{}", line(workspace, &u.path, u.at.start), if u.is_declaration { "!" } else { "" })
         });
         shown.collect()
@@ -229,7 +467,7 @@ fn references_are_the_places_that_mean_the_same() {
 /// The files after the cursor's name is changed to `new`, or why it is not.
 fn renamed(files: &[(&str, &str)], new: &str) -> Result<Vec<String>, String> {
     at_cursor(files, |workspace, path, offset| {
-        let edits = rename(workspace, path, offset, Some(new))?;
+        let edits = rename(workspace, path, offset, Some(new)).map_err(slashed)?;
         let mut texts = Vec::new();
         for (path, _) in files.iter().filter(|(path, _)| !path.ends_with(".antt")) {
             let path = workspace.root.join(path);
@@ -427,7 +665,7 @@ fn any_text_can_be_read() {
     let text = include_str!("source.rs");
     let odd = "fn f( { let x = ; match { => } } impl for { struct A { x: , } enum B { , | |a| } ) ] } let é = 'a mod";
     // Every start of a text, as when it is typed, and every end.
-    for text in [&text[..4000], odd] {
+    for text in [&text[..4000], odd, "impl<T: Map<A, B>> Wrap<T> { fn f<'a, U>(&self, x: U) where T: Copy {} }"] {
         for (at, _) in text.char_indices() {
             for part in [&text[..at], &text[at..]] {
                 let source = crate::source::Source::new(part.to_owned());
@@ -547,11 +785,13 @@ impl Editor {
         self.tell("textDocument/didOpen", path, &format!(r#","text":{text}}}"#));
     }
 
+    #[cfg(unix)]
     fn change(&mut self, path: &str, text: &str) {
         let text = json::encode(&Value::String(text.to_owned()));
         self.tell("textDocument/didChange", path, &format!(r#"}},"contentChanges":[{{"text":"no"}},{{"text":{text}}}]"#));
     }
 
+    #[cfg(unix)]
     /// Starts the check that is due.
     fn start(&mut self) {
         assert_eq!(self.server.tick(self.now), [], "nothing starts before the pause");
@@ -559,6 +799,7 @@ impl Editor {
         self.server.tick(self.now);
     }
 
+    #[cfg(unix)]
     /// What the check that is due led to, as text.
     fn check(&mut self) -> Vec<String> {
         self.now += PAUSE + Duration::from_secs(1);
@@ -850,7 +1091,9 @@ fn a_rename_goes_by_the_unsaved_text_of_a_proof() {
     assert!(ask_rename(&mut editor, &lib, 3).contains(r#""newText":"new""#));
     fs::write(editor.folder.0.join("specs/Lib.antt"), "a = b").unwrap();
     editor.open("specs/Lib.antt", "a = b\nb = go");
-    assert!(ask_rename(&mut editor, &lib, 3).contains("specs/Lib.antt:2 a proof or spec has it"));
+    // (the answer is JSON, which writes Windows' `\` twice)
+    let answer = ask_rename(&mut editor, &lib, 3).replace(r"\\", "/");
+    assert!(answer.contains("specs/Lib.antt:2 a proof or spec has it"), "{answer}");
 }
 
 #[test]
@@ -981,11 +1224,28 @@ fn goal_line(file: &str, line: usize, column: usize, status: &str, name: &str, a
     )
 }
 
+#[cfg(unix)]
 fn finished(verdict: &str) -> String {
     format!(r#"{{"reason":"prove-finished","version":1,"verdict":"{verdict}","exit_status":0,"goals":0,"errors":0,"message":null}}"#)
 }
 
+#[cfg(unix)]
 const LIB: &str = "fn f(a: u8) -> u8 {\n    a + 1\n}\n";
+
+#[cfg(unix)]
+#[test]
+fn a_cut_list_of_errors_is_named_and_nobody_takes_it_for_all() {
+    let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", LIB), ("goals.jsonl", "")], "{}");
+    let cut = finished("refused").replace(r#""message":null"#, r#""message":null,"errors_found":316,"errors_listed":100"#);
+    let goals = format!("{}\n{cut}\n", goal_line("src/lib.rt", 2, 5, "open", "overflow_add-result", true));
+    write(&editor, "goals.jsonl", &goals);
+    editor.open("src/lib.rt", LIB);
+    editor.tell("textDocument/didSave", "src/lib.rt", "}");
+    let messages = run_ends(&mut editor);
+    for method in ["window/logMessage", "window/showMessage"] {
+        assert!(messages.iter().any(|m| m.contains(method) && m.contains("at least 1 open goals") && m.contains("found 316 errors and printed 100")), "{method}: {messages:?}");
+    }
+}
 
 /// A stand-in for `cargo rattle prove --message-format json`: it counts its runs and prints `goals.jsonl`.
 #[cfg(unix)]
@@ -1240,6 +1500,37 @@ fn a_proof_that_is_done_or_that_did_not_say_clears_the_goals_and_says_why() {
 
 #[cfg(unix)]
 #[test]
+fn a_successful_proof_says_what_was_taken_on_trust_and_what_was_proved_alone() {
+    let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", LIB)], "{}");
+    let mut run = |fields: &str| {
+        let line = finished("proved").replace(r#""message":null"#, &format!(r#""message":null{fields}"#));
+        write(&editor, "goals.jsonl", &line);
+        editor.tell("textDocument/didSave", "src/lib.rt", "}");
+        run_ends(&mut editor).join("\n")
+    };
+    let all = run(r#","assumed":["getpid","write"],"assumed_may_lack":true,"alone":["spare"]"#);
+    assert!(all.contains("proved up to assumptions") && all.contains("getpid, write"), "{all}");
+    assert!(all.contains("may omit foreign functions") && all.contains("Libraries proved alone: spare"), "{all}");
+    assert!(!all.contains("everything is proved"), "{all}");
+
+    let named = run(r#","assumed":["getpid"]"#);
+    assert!(named.contains("Foreign functions taken on trust: getpid.") && !named.contains("may omit"), "{named}");
+    // A macro can hide every foreign function, so there need not be any names.
+    let hidden = run(r#","assumed_may_lack":true"#);
+    assert!(hidden.contains("may omit foreign functions") && !hidden.contains("getpid"), "{hidden}");
+    let library = run(r#","alone":["spare","low"]"#);
+    assert!(library.contains("spare, low") && library.contains("only on a whole program"), "{library}");
+    assert!(!library.contains("assumptions"), "{library}");
+    for fields in [r#","assumed":[null]"#, r#","assumed_may_lack":"true""#, r#","alone":"spare""#] {
+        let bad = run(fields);
+        assert!(bad.contains("did not tell what is proved"), "{fields}: {bad}");
+    }
+    let plain = run("");
+    assert!(plain.contains("The proof run ended: proved (") && !plain.contains("taken on trust"), "{plain}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_goal_that_is_outside_the_workspace_or_has_no_text_is_not_shown() {
     let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", LIB), ("goals.jsonl", "")], "{}");
     let lines = [
@@ -1266,6 +1557,20 @@ fn a_goal_that_is_outside_the_workspace_or_has_no_text_is_not_shown() {
 
 #[cfg(unix)]
 #[test]
+fn a_goal_after_a_lone_cr_reaches_the_editor() {
+    let text = "fn f() {}\rfn g() {}";
+    let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", text), ("goals.jsonl", "")], "{}");
+    let goals = format!("{}\n{}\n", goal_line("src/lib.rt", 2, 4, "open", "second", false), finished("refused"));
+    write(&editor, "goals.jsonl", &goals);
+    editor.open("src/lib.rt", text);
+    editor.tell("textDocument/didSave", "src/lib.rt", "}");
+    let shown = run_ends(&mut editor).into_iter().find(|m| m.contains("publishDiagnostics")).unwrap();
+    assert!(shown.contains(r#""code":"second""#), "{shown}");
+    assert!(shown.contains(r#""range":{"start":{"line":1,"character":3},"end":{"line":1,"character":9}}"#), "{shown}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_column_counts_characters_and_the_protocol_units() {
     let text = "fn f(a: u8) -> u8 {\n    let 𝄞 = a + 1;\n}\n";
     let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", text), ("goals.jsonl", "")], "{}");
@@ -1284,13 +1589,14 @@ fn the_lines_of_the_page_are_read_and_what_is_not_understood_is_counted() {
     let example = page.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
     let report = read(example);
     assert_eq!(report.skipped, 0);
-    assert_eq!(report.end, Some(("refused".to_owned(), None)));
+    assert_eq!(report.end, Some(crate::goals::Verdict::Refused));
     let [goal] = report.goals.as_slice() else { panic!("{report:?}") };
     assert_eq!((goal.status, goal.declaration.as_str(), goal.name.as_str()), (Status::Refused, "midpoint", "overflow_add-result"));
     assert_eq!((goal.file.as_str(), goal.line, goal.column), ("src/main.rt", 8, 5));
     assert_eq!(goal.facts[0], ("this-call".to_owned(), "ThisCall".to_owned()));
     assert_eq!(goal.facts.len(), 4);
-    assert!(goal.notes[0].contains("does not follow"));
+    assert!(goal.notes[0].ends_with("the goal fails, at a = 2147483648, b = 2147483648"));
+    assert!(goal.notes[1].contains("does not follow"));
     assert_eq!(goal.paste[0].purpose, "answer");
     assert!(goal.paste[0].text.ends_with("midpoint-overflow_add-result known = grind_qf\n"));
 
@@ -1340,6 +1646,36 @@ fn hover_has_the_goal_the_facts_and_what_the_compiler_said() {
 }
 
 #[test]
+fn hover_distinguishes_values_at_a_goal_from_a_run_of_the_program() {
+    let page = include_str!("../../cargo-rattle/PROVE-JSON.md");
+    let example = page.split("```json\n").nth(1).unwrap().lines().next().unwrap();
+    let shown = hover(&read(example).goals[0]);
+    assert!(shown.contains("Values from the prover (no run to report)"), "{shown}");
+    assert!(shown.contains("a = 2147483648, b = 2147483648") && shown.contains("an invariant or a `requires` is missing"), "{shown}");
+
+    let line = goal_line("src/lib.rt", 2, 5, "refused", "returns", false);
+    let show = |entry: &str| {
+        let with_values = format!(r#"{},"broken_by":{entry}}}"#, line.strip_suffix('}').unwrap());
+        hover(&read(&with_values).goals[0])
+    };
+    for (outcome, holds, expected) in [
+        ("returned", "false", "failed for this call"),
+        ("returned", "true", "held for this call"),
+        ("returned", "null", "could not be evaluated"),
+        ("panicked", "null", "call panicked"),
+        ("ended", "null", "call ended with a failure"),
+    ] {
+        let shown = show(&format!(r#"{{"how":"ran","ran":{{"outcome":"{outcome}","holds":{holds}}},"text":"I ran `f(0)`."}}"#));
+        assert!(shown.contains(expected) && shown.contains("`` I ran `f(0)`. ``"), "{shown}");
+        assert!(!shown.contains("no run to report"), "{shown}");
+    }
+    let plain = hover(&read(&line).goals[0]);
+    for entry in ["null", r#"{"how":"ran","ran":null,"text":"no run"}"#, r#"{"how":"unknown","text":"unknown"}"#] {
+        assert_eq!(show(entry), plain);
+    }
+}
+
+#[test]
 fn the_words_after_lsp_are_goals_and_a_check() {
     let words = |text: &str| text.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
     let both = |text: &str| commands(&words(text));
@@ -1352,4 +1688,37 @@ fn the_words_after_lsp_are_goals_and_a_check() {
         // `--goals a b c rattle` has no `--`, so all of it is the command: it is the only one of these that is read.
         assert_eq!(got.is_err(), bad != "--goals a b c rattle", "{bad}: {got:?}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_open_file_that_a_link_leads_out_is_read_alone() {
+    use std::os::unix::fs::symlink;
+    let other = Folder::new(&[("lib.rt", "mod b;"), ("b.rt", "pub fn stay() {}")]);
+    let mut editor = Editor::new(&[], &[("src/lib.rt", "")]);
+    symlink(&other.0, editor.folder.0.join("linked")).unwrap();
+    let linked = editor.folder.uri("linked/a.rt");
+    let open = format!(r#"{{"method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{linked}","text":"fn go() {{ stay(); }}"}}}}}}"#);
+    editor.server.read(open.as_bytes());
+    let of_stay = format!(r#"{{"textDocument":{{"uri":"{linked}"}},"position":{{"line":0,"character":12}}}}"#);
+    for method in ["hover", "definition"] {
+        let answer = editor.ask(&format!("textDocument/{method}"), &of_stay);
+        assert!(answer.contains(r#""result":null"#), "{method}: {answer}");
+    }
+}
+
+#[test]
+fn a_raw_string_with_very_many_marks_is_read_at_once() {
+    let text = format!("r{}\"{}", "#".repeat(200_000), "\"".repeat(200_000));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(Source::new(text).tokens.len()));
+    assert_eq!(receiver.recv_timeout(std::time::Duration::from_secs(20)), Ok(1));
+}
+
+#[test]
+fn the_members_of_a_block_share_its_name() {
+    let source = Source::new("trait T { fn a(); fn b(); }\nimpl S { fn c() {} fn d() {} }\nenum E { F, G }".to_owned());
+    let owners: Vec<_> = source.decls.iter().filter_map(|decl| decl.owner.clone()).collect();
+    let shared = owners.chunks(2).filter(|two| std::rc::Rc::ptr_eq(&two[0], &two[1])).count();
+    assert_eq!((owners.len(), shared), (6, 3), "{owners:?}");
 }

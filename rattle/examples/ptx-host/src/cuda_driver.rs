@@ -16,6 +16,10 @@
 //! trusted. Safe wrappers enforce context lifetime ordering via `Rc`, single-threaded
 //! affinity (no `Send`/`Sync` impls), overflow-checked byte counts, non-zero buffer
 //! checks before kernel launch, and exclusive `&mut` access to output buffers.
+//!
+//! What the wrappers cannot check is left to the caller, as `unsafe` functions:
+//! the PTX given to [`CudaContext::load_ptx`], and the host memory of a queued
+//! [`PinnedBuffer`] copy.
 
 use std::error::Error;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString, NulError};
@@ -31,7 +35,7 @@ use crate::launch::{
     DeviceSliceSpec, LaunchConfig, LaunchError, MatmulDims, MATMUL_TILE_SIZE,
     MAX_THREADS_PER_BLOCK,
 };
-use crate::ptx;
+use crate::ptx::{self, KernelKind};
 
 /// CUDA Driver API status code (`0` = `CUDA_SUCCESS`).
 pub type CUresult = c_int;
@@ -98,6 +102,8 @@ pub enum CudaError {
     ContextMismatch,
     /// A PTX source string or symbol name contained an interior NUL byte.
     InteriorNul,
+    /// A launch helper was called on a kernel other than the one it passes parameters for.
+    KernelMismatch { expected: KernelKind },
 }
 
 impl fmt::Display for CudaError {
@@ -120,6 +126,9 @@ impl fmt::Display for CudaError {
                 write!(f, "CUDA resource belongs to a different CUDA context")
             }
             Self::InteriorNul => write!(f, "string contained an interior NUL byte"),
+            Self::KernelMismatch { expected } => {
+                write!(f, "this launch needs the kernel `{}`", expected.name())
+            }
         }
     }
 }
@@ -154,17 +163,14 @@ pub(crate) mod platform {
     use super::*;
 
     pub const DRIVER_LIB: &[u8] = b"nvcuda.dll\0";
-    const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+    const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    /// The application's folder, `System32` and folders added with `AddDllDirectory`:
+    /// neither the current directory nor `PATH`.
+    const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
 
     #[link(name = "kernel32")]
     extern "system" {
-        /// # Soundness
-        ///
-        /// A1 platform axiom: `lp_lib_file_name` must point to a valid
-        /// NUL-terminated ASCII/ANSI module name. Returns `NULL` on failure,
-        /// or a module handle that must be released with `FreeLibrary`.
-        fn LoadLibraryA(lp_lib_file_name: *const c_char) -> *mut c_void;
-
         /// # Soundness
         ///
         /// A1 platform axiom: `lp_lib_file_name` must point to a valid
@@ -180,38 +186,42 @@ pub(crate) mod platform {
         /// # Soundness
         ///
         /// A1 platform axiom: `h_module` must be a live handle returned by
-        /// `LoadLibraryA` / `LoadLibraryExA`, and `lp_proc_name` must be a
+        /// `LoadLibraryExA`, and `lp_proc_name` must be a
         /// valid NUL-terminated exported symbol name. Returns `NULL` if absent.
         fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
 
         /// # Soundness
         ///
         /// A1 platform axiom: `h_module` must be a live handle returned by
-        /// `LoadLibraryA` / `LoadLibraryExA` and must not be used after
+        /// `LoadLibraryExA` and must not be used after
         /// `FreeLibrary` returns.
         fn FreeLibrary(h_module: *mut c_void) -> c_int;
     }
 
+    fn load(name: &CStr, flags: u32) -> *mut c_void {
+        // SAFETY: `name` is NUL-terminated, `h_file` is NULL, the callers' flags are valid.
+        unsafe { LoadLibraryExA(name.as_ptr(), ptr::null_mut(), flags) }
+    }
+
+    /// With `altered_search_path`, `name` is an absolute path, and the library's own dependencies
+    /// are looked for in its folder and in `System32`. A bare name is looked for in the default
+    /// folders only. Neither searches the current directory or `PATH`.
     pub(crate) fn open_library(name: &CStr, altered_search_path: bool) -> *mut c_void {
         if altered_search_path {
-            // SAFETY: `name` is NUL-terminated, `h_file` is NULL, flag is valid.
-            unsafe {
-                LoadLibraryExA(
-                    name.as_ptr(),
-                    ptr::null_mut(),
-                    LOAD_WITH_ALTERED_SEARCH_PATH,
-                )
-            }
+            load(
+                name,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
         } else {
-            // SAFETY: `name` is NUL-terminated.
-            unsafe { LoadLibraryA(name.as_ptr()) }
+            load(name, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
         }
     }
 
     pub fn open_driver() -> Result<*mut c_void, CudaError> {
         let name = CStr::from_bytes_with_nul(DRIVER_LIB)
             .map_err(|_| CudaError::DriverUnavailable("invalid library name".to_owned()))?;
-        let handle = open_library(name, false);
+        // The display driver installs `nvcuda.dll` in `System32`.
+        let handle = load(name, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if handle.is_null() {
             return Err(CudaError::DriverUnavailable(
                 "could not load nvcuda.dll".to_owned(),
@@ -696,7 +706,22 @@ impl CudaContext {
     }
 
     /// Compiles and loads a PTX module into this context using `cuModuleLoadData`.
-    pub fn load_ptx(&self, ptx_source: &str) -> Result<CudaModule, CudaError> {
+    ///
+    /// # Safety
+    ///
+    /// A kernel is native code on the GPU, and nothing here reads it. Every `.entry` in
+    /// `ptx_source` that is launched must access only the memory of the buffers passed to it,
+    /// within the given counts. One named like a [`KernelKind`] must also have the parameters
+    /// and launch geometry of the kernel that [`KernelKind::emit`] makes: the launch helpers
+    /// rely on it. The output of [`KernelKind::emit`] satisfies this.
+    ///
+    /// ```compile_fail,E0133
+    /// use ptx_host::cuda_driver::CudaContext;
+    /// fn load(ctx: &CudaContext, ptx: &str) {
+    ///     let _ = ctx.load_ptx(ptx);
+    /// }
+    /// ```
+    pub unsafe fn load_ptx(&self, ptx_source: &str) -> Result<CudaModule, CudaError> {
         let image = ptx::to_c_string(ptx_source)?;
         self.inner.make_current()?;
 
@@ -1084,10 +1109,20 @@ impl<T: DeviceElement> PinnedBuffer<T> {
 
     /// Enqueues an asynchronous host-to-device copy on `stream`.
     ///
-    /// **A1 synchronization contract:** Call `stream.sync()` (or synchronize an
-    /// event recorded after this copy) before mutating or dropping `self` or
-    /// relying on completion.
-    pub fn copy_to_device_async(
+    /// # Safety
+    ///
+    /// The GPU reads `self` after this returns, and the borrow of `self` does not last that
+    /// long. Until `stream.sync()` (or the synchronization of an event recorded after this
+    /// copy) has returned, do not write `self`, or queue a copy into it on another stream.
+    /// Dropping it is allowed: that waits for the context.
+    ///
+    /// ```compile_fail,E0133
+    /// use ptx_host::cuda_driver::{CudaStream, DeviceBuffer, PinnedBuffer};
+    /// fn copy(host: &PinnedBuffer<f32>, dst: &mut DeviceBuffer<f32>, stream: &CudaStream) {
+    ///     let _ = host.copy_to_device_async(dst, stream);
+    /// }
+    /// ```
+    pub unsafe fn copy_to_device_async(
         &self,
         dst: &mut DeviceBuffer<T>,
         stream: &CudaStream,
@@ -1120,9 +1155,20 @@ impl<T: DeviceElement> PinnedBuffer<T> {
 
     /// Enqueues an asynchronous device-to-host copy on `stream`.
     ///
-    /// **A1 synchronization contract:** Call `stream.sync()` (or synchronize an
-    /// event recorded after this copy) before reading, mutating, or dropping `self`.
-    pub fn copy_from_device_async(
+    /// # Safety
+    ///
+    /// The GPU writes `self` after this returns, and the borrow of `self` does not last that
+    /// long. Until `stream.sync()` (or the synchronization of an event recorded after this
+    /// copy) has returned, do not read or write `self`, or queue a copy of it on another
+    /// stream. Dropping it is allowed: that waits for the context.
+    ///
+    /// ```compile_fail,E0133
+    /// use ptx_host::cuda_driver::{CudaStream, DeviceBuffer, PinnedBuffer};
+    /// fn copy(host: &mut PinnedBuffer<f32>, src: &DeviceBuffer<f32>, stream: &CudaStream) {
+    ///     let _ = host.copy_from_device_async(src, stream);
+    /// }
+    /// ```
+    pub unsafe fn copy_from_device_async(
         &mut self,
         src: &DeviceBuffer<T>,
         stream: &CudaStream,
@@ -1158,6 +1204,12 @@ impl<T: DeviceElement> Drop for PinnedBuffer<T> {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
             let _ = self.ctx.make_current();
+            // A queued copy may still use the memory.
+            // SAFETY: the context of `self.ctx` is current.
+            let waited = unsafe { (self.ctx.api.cu_ctx_synchronize)() };
+            if waited != CUDA_SUCCESS {
+                return; // Leak it: the GPU may not be done with it.
+            }
             // SAFETY: `self.ptr` was allocated by `cuMemHostAlloc` in `self.ctx`
             // and is freed exactly once here.
             let _ = unsafe { (self.ctx.api.cu_mem_free_host)(self.ptr.cast()) };
@@ -1189,6 +1241,9 @@ pub struct CudaModule {
 
 impl CudaModule {
     /// Looks up a `.visible .entry` kernel by name within this module.
+    ///
+    /// The launch helpers of [`CudaFunction`] each accept the kernel of one [`KernelKind`],
+    /// told by this name.
     pub fn function(&self, name: &str) -> Result<CudaFunction, CudaError> {
         let cname = CString::new(name)?;
         self.inner.ctx.make_current()?;
@@ -1212,7 +1267,16 @@ impl CudaModule {
         Ok(CudaFunction {
             module: Rc::clone(&self.inner),
             func,
+            kind: KernelKind::parse(name),
         })
+    }
+}
+
+fn check_kernel(actual: Option<KernelKind>, expected: KernelKind) -> Result<(), CudaError> {
+    if actual == Some(expected) {
+        Ok(())
+    } else {
+        Err(CudaError::KernelMismatch { expected })
     }
 }
 
@@ -1221,6 +1285,9 @@ impl CudaModule {
 pub struct CudaFunction {
     module: Rc<CudaModuleInner>,
     func: CUfunction,
+    /// The kernel that the entry's name says this is. It fixes the parameters that
+    /// `cuLaunchKernel` reads from the host, so each helper checks it.
+    kind: Option<KernelKind>,
 }
 
 impl CudaFunction {
@@ -1270,6 +1337,10 @@ impl CudaFunction {
             ctx.api.check("cuCtxSynchronize", sync_rc)?;
         }
         Ok(())
+    }
+
+    fn check_kernel(&self, expected: KernelKind) -> Result<(), CudaError> {
+        check_kernel(self.kind, expected)
     }
 
     fn check_buffer_ctx<T: DeviceElement>(&self, buf: &DeviceBuffer<T>) -> Result<(), CudaError> {
@@ -1326,6 +1397,7 @@ impl CudaFunction {
         block_size: u32,
         sync: bool,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::VectorAdd)?;
         self.check_buffer_ctx(a)?;
         self.check_buffer_ctx(b)?;
         self.check_buffer_ctx(out)?;
@@ -1386,6 +1458,7 @@ impl CudaFunction {
         block_size: u32,
         sync: bool,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::VectorScale)?;
         self.check_buffer_ctx(a)?;
         self.check_buffer_ctx(out)?;
         let cfg = LaunchConfig::for_elementwise(count, block_size)?;
@@ -1449,6 +1522,7 @@ impl CudaFunction {
         cfg: LaunchConfig,
         sync: bool,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::VectorAxpy)?;
         self.check_buffer_ctx(a)?;
         self.check_buffer_ctx(b)?;
         self.check_buffer_ctx(out)?;
@@ -1481,6 +1555,7 @@ impl CudaFunction {
         cfg: LaunchConfig,
         stream: &CudaStream,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::VectorAdd)?;
         self.check_stream_ctx(stream)?;
         self.check_buffer_ctx(a)?;
         self.check_buffer_ctx(b)?;
@@ -1533,6 +1608,7 @@ impl CudaFunction {
         cfg: LaunchConfig,
         stream: &CudaStream,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::VectorAddV4)?;
         self.check_stream_ctx(stream)?;
         self.check_buffer_ctx(a)?;
         self.check_buffer_ctx(b)?;
@@ -1568,6 +1644,7 @@ impl CudaFunction {
         cfg: LaunchConfig,
         stream: &CudaStream,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::VectorAddV4)?;
         self.check_stream_ctx(stream)?;
         self.check_buffer_ctx(a)?;
         self.check_buffer_ctx(b)?;
@@ -1601,6 +1678,7 @@ impl CudaFunction {
         cfg: LaunchConfig,
         stream: &CudaStream,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::ReduceSumF32)?;
         self.check_stream_ctx(stream)?;
         self.check_buffer_ctx(input)?;
         self.check_buffer_ctx(partial_out)?;
@@ -1632,6 +1710,7 @@ impl CudaFunction {
         dims: MatmulDims,
         stream: &CudaStream,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::MatmulTiledF32)?;
         let cfg = LaunchConfig::for_matmul_2d(dims.m, dims.n, MATMUL_TILE_SIZE)?;
         self.launch_matmul_common(a, b, c, dims, cfg, stream)
     }
@@ -1647,6 +1726,7 @@ impl CudaFunction {
         cfg: LaunchConfig,
         stream: &CudaStream,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::ReduceSumV4F32)?;
         self.check_stream_ctx(stream)?;
         self.check_buffer_ctx(input)?;
         self.check_buffer_ctx(partial_out)?;
@@ -1678,6 +1758,7 @@ impl CudaFunction {
         dims: MatmulDims,
         stream: &CudaStream,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::MatmulRegtiledF32)?;
         let cfg = LaunchConfig::for_matmul_regtiled(dims.m, dims.n)?;
         self.launch_matmul_common(a, b, c, dims, cfg, stream)
     }
@@ -1695,6 +1776,7 @@ impl CudaFunction {
         dims: MatmulDims,
         stream: &CudaStream,
     ) -> Result<(), CudaError> {
+        self.check_kernel(KernelKind::MatmulTf32Tc)?;
         let cfg = LaunchConfig::for_matmul_tf32_tc(dims.m, dims.n)?;
         self.launch_matmul_common(a, b, c, dims, cfg, stream)
     }
@@ -1732,5 +1814,49 @@ impl CudaFunction {
             ptr::addr_of_mut!(k_arg).cast(),
         ];
         self.launch_raw_on_stream(cfg, &mut params, stream.as_raw(), false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_launch_helper_accepts_only_its_own_kernel() {
+        let tiled = KernelKind::parse("matmul_tiled_f32");
+        assert_eq!(check_kernel(tiled, KernelKind::MatmulTiledF32), Ok(()));
+        for actual in [tiled, KernelKind::parse("my_kernel")] {
+            let expected = KernelKind::VectorAdd;
+            assert_eq!(
+                check_kernel(actual, expected),
+                Err(CudaError::KernelMismatch { expected })
+            );
+        }
+    }
+
+    /// A library in the current directory is not the driver.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_dll_in_the_current_directory_is_not_loaded() {
+        let windows = std::env::var_os("SystemRoot").expect("SystemRoot");
+        let dir = std::env::temp_dir().join(format!("ptx-host-dll-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fresh folder");
+        let planted = "ptx_host_planted.dll";
+        let source = std::path::PathBuf::from(windows).join(r"System32\version.dll");
+        std::fs::copy(source, dir.join(planted)).expect("copy a library");
+        let before = std::env::current_dir().expect("current directory");
+        std::env::set_current_dir(&dir).expect("enter");
+        let handle = platform::open_library(c"ptx_host_planted.dll", false);
+        std::env::set_current_dir(before).expect("leave");
+        if !handle.is_null() {
+            // SAFETY: `handle` is live and not used afterwards.
+            unsafe { platform::close_library(handle) };
+        }
+        std::fs::remove_file(dir.join(planted)).ok();
+        std::fs::remove_dir(&dir).ok();
+        assert!(
+            handle.is_null(),
+            "a library was loaded from the current directory"
+        );
     }
 }

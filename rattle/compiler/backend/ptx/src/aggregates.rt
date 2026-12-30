@@ -16,15 +16,41 @@ use mir::{IntTy, Intrinsic, Local, Operand, Place, Rvalue, Ty};
 enum At {
     /// So many bytes into `values`.
     Slot(u64),
-    /// At a generic address.
-    Address(String),
+    /// At a generic address plus a constant byte offset.
+    Address(String, i64),
 }
 
 impl<'a, 'm, 'c> Writer<'a, 'm, 'c> {
     fn after(&mut self, at: &At, bytes: u64) -> At {
         match at {
             At::Slot(offset) => At::Slot(*offset + bytes),
-            At::Address(address) => At::Address(self.sum(address, &format!("{bytes}"))),
+            At::Address(address, offset) => At::Address(address.clone(), offset.wrapping_add(bytes as i64)),
+        }
+    }
+
+    /// Whether any scalar inside this aggregate is 8 bytes wide, so its register-promoted slots are 8-byte words.
+    fn has_64bit_scalar(&self, shape: ShapeId) -> bool {
+        match self.layouts.kind(shape) {
+            Kind::Scalar(ty) => self.class(ty).ok().flatten().is_some_and(|class| class.size() == 8),
+            Kind::Array(_) => self.layouts.element(shape).is_some_and(|element| self.has_64bit_scalar(element)),
+            Kind::Instance => {
+                let Some(found) = self.layouts.find_shape(shape) else {
+                    return false;
+                };
+                if found.variant_count() != 1 {
+                    return false;
+                }
+                let Some(count) = found.field_count(0) else {
+                    return false;
+                };
+                for index in 0..count {
+                    if self.layouts.field(shape, 0, index).is_some_and(|field| self.has_64bit_scalar(field)) {
+                        return true;
+                    }
+                }
+                false
+            }
+            _ => false,
         }
     }
 
@@ -103,27 +129,73 @@ impl<'a, 'm, 'c> Writer<'a, 'm, 'c> {
     }
 
     /// Copies an array or a struct of this shape from one address to another.
+    ///
+    /// Uses 128-bit (`v4.u32` / `v2.u64`) and 64-bit (`v2.u32`) vector loads and stores when the type's alignment
+    /// permits them, while keeping each slot access at the width of its scalar fields so `accessed_text` can still
+    /// promote every field to a register.
     fn copy_memory(&mut self, to: &At, from: &At, shape: ShapeId) {
         let layout = self.layouts.layout(shape);
-        let word = match layout.align() {
-            0 | 1 => IntTy::U8,
-            2 => IntTy::U16,
-            4 => IntTy::U32,
-            _ => IntTy::U64,
+        let align = layout.align();
+        let size = layout.size();
+        let wide_scalars = self.has_64bit_scalar(shape);
+        let touches_memory = matches!(from, At::Address(..)) || matches!(to, At::Address(..));
+
+        let (word, lanes): (IntTy, u64) = if touches_memory && align >= 16 && size % 16 == 0 {
+            if wide_scalars { (IntTy::U64, 2) } else { (IntTy::U32, 4) }
+        } else if touches_memory && align >= 8 && size % 8 == 0 && !wide_scalars {
+            (IntTy::U32, 2)
+        } else {
+            let scalar = match align {
+                0 | 1 => IntTy::U8,
+                2 => IntTy::U16,
+                4 => IntTy::U32,
+                _ if wide_scalars => IntTy::U64,
+                _ => IntTy::U32,
+            };
+            (scalar, 1)
         };
+
         let class = Class::Int(word);
-        let step = class.size();
+        let elem_size = class.size();
+        let step = elem_size * lanes;
+        let ty = class.memory_type();
         let mut at = 0;
-        while at < layout.size() {
-            let part = self.fresh(class);
-            let ty = class.memory_type();
+        while at < size {
+            let mut parts = Vec::new();
+            for _ in 0..lanes {
+                parts.push(self.fresh(class));
+            }
             match from {
-                At::Slot(offset) => self.access(true, ty, *offset + at, step, format!("{part}")),
-                At::Address(from) => self.instruction(&format!("ld.{ty} {part}, [{from}+{at}]")),
+                At::Slot(offset) => {
+                    for (lane, part) in parts.iter().enumerate() {
+                        self.access(true, ty, *offset + at + lane as u64 * elem_size, elem_size, format!("{part}"));
+                    }
+                }
+                At::Address(base, base_offset) => {
+                    let mem = self.mem_operand(base, base_offset.wrapping_add(at as i64));
+                    if lanes == 1 {
+                        self.instruction(&format!("ld.{ty} {}, {mem}", parts[0]));
+                    } else {
+                        let regs: Vec<String> = parts.iter().map(|part| format!("{part}")).collect();
+                        self.instruction(&format!("ld.v{lanes}.{ty} {{{}}}, {mem}", regs.join(", ")));
+                    }
+                }
             }
             match to {
-                At::Slot(offset) => self.access(false, ty, *offset + at, step, format!("{part}")),
-                At::Address(to) => self.instruction(&format!("st.{ty} [{to}+{at}], {part}")),
+                At::Slot(offset) => {
+                    for (lane, part) in parts.iter().enumerate() {
+                        self.access(false, ty, *offset + at + lane as u64 * elem_size, elem_size, format!("{part}"));
+                    }
+                }
+                At::Address(base, base_offset) => {
+                    let mem = self.mem_operand(base, base_offset.wrapping_add(at as i64));
+                    if lanes == 1 {
+                        self.instruction(&format!("st.{ty} {mem}, {}", parts[0]));
+                    } else {
+                        let regs: Vec<String> = parts.iter().map(|part| format!("{part}")).collect();
+                        self.instruction(&format!("st.v{lanes}.{ty} {mem}, {{{}}}", regs.join(", ")));
+                    }
+                }
             }
             at += step;
         }
@@ -148,7 +220,10 @@ impl<'a, 'm, 'c> Writer<'a, 'm, 'c> {
         let ty = class.memory_type();
         match to {
             At::Slot(offset) => self.access(false, ty, *offset, class.size(), value),
-            At::Address(address) => self.instruction(&format!("st.{ty} [{address}], {value}")),
+            At::Address(base, base_offset) => {
+                let mem = self.mem_operand(base, *base_offset);
+                self.instruction(&format!("st.{ty} {mem}, {value}"));
+            }
         }
         Ok(())
     }
@@ -199,11 +274,11 @@ impl<'a, 'm, 'c> Writer<'a, 'm, 'c> {
                 Ok(())
             }
             Rvalue::Load(place) => {
-                let (from, _, may_be_unaligned) = self.address(place)?;
+                let (base, offset, _, may_be_unaligned) = self.address_with_offset(place)?;
                 if may_be_unaligned {
                     return Err(String::from("it reads or writes through a pointer that may be unaligned"));
                 }
-                self.copy_memory(&to, &At::Address(from), shape);
+                self.copy_memory(&to, &At::Address(base, offset), shape);
                 Ok(())
             }
             Rvalue::Extract(Operand::Copy(whole), 0, field) => {
@@ -235,19 +310,22 @@ impl<'a, 'm, 'c> Writer<'a, 'm, 'c> {
                 }
                 _ => self.access(true, class.memory_type(), offset, class.size(), String::from(to)),
             },
-            At::Address(address) => self.load("", class, to, &address),
+            At::Address(base, base_offset) => {
+                let mem = self.mem_operand(&base, base_offset);
+                self.load_mem("", class, to, &mem);
+            }
         }
         Ok(())
     }
 
     /// Writes a whole array or struct through a pointer.
     pub fn store_aggregate(&mut self, place: Place<'_>, local: Local, shape: ShapeId) -> Result<(), String> {
-        let (to, _, may_be_unaligned) = self.address(place)?;
+        let (base, offset, _, may_be_unaligned) = self.address_with_offset(place)?;
         if may_be_unaligned {
             return Err(String::from("it reads or writes through a pointer that may be unaligned"));
         }
         let from = self.slot(local, shape)?;
-        self.copy_memory(&At::Address(to), &from, shape);
+        self.copy_memory(&At::Address(base, offset), &from, shape);
         Ok(())
     }
 }

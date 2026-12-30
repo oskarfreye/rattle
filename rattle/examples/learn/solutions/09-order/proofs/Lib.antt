@@ -3,7 +3,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same, swap_permutes
-from Rattle.order.crate.needs use order-returns-clause-same-goal, swap_ends-returns-goal
+from Rattle.order.crate.needs use order-returns-clause-same-goal, swap_ends-returns-clause-same-goal
 from RattleGenerated.Prelude use inl, inr
 from native.List use elements
 from std.List use Perm
@@ -20,7 +20,7 @@ order-returns-clause-same known =
       rw (known.end-readings, way.readings-is, s.4) (swap_permutes known.args.readings.old known.args.low known.args.high s.2 s.3)
   | inr way ↦ rw (known.end-readings, way.readings-is) (Perm.refl _) ]
 
-pub swap_ends-returns {𝓁} : swap_ends-returns-goal {𝓁}
-swap_ends-returns known =
+pub swap_ends-returns-clause-same {𝓁} : swap_ends-returns-clause-same-goal {𝓁}
+swap_ends-returns-clause-same known =
   let s = known.swap.ensures.value in
   rw (known.end-readings, s.4) (swap_permutes known.args.readings.old 0 known.last.result s.2 s.3)

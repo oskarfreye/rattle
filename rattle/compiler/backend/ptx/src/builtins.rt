@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The foreign functions that stand for what only a GPU has: a thread's place, the block's shared memory, its
-//! barrier and atomic operations. A crate declares those that it needs in an `unsafe extern "C"` block, and `emit_ptx`
-//! writes each call as the instruction. A declaration with other types is refused.
+//! barrier, atomic operations, warp shuffles, half-precision conversion, 4-way 8-bit dot products (`dp4a`), and
+//! approximate reciprocal square root and base-2 exponential. A crate declares those that it needs in an
+//! `unsafe extern "C"` block, and `emit_ptx` writes each call as the instruction. A declaration with other types is
+//! refused.
 
 use crate::kernel::{Value, Writer};
 use crate::registers::Class;
@@ -38,6 +40,24 @@ pub enum Builtin {
     /// `rattle_gpu_atomic_OP_TYPE(to: *mut TYPE, ...) -> TYPE`, which gives what was there before. It takes a value,
     /// or for `compare_exchange` the expected value and then the new one.
     Atomic { instruction: &'static str, class: Class, values: usize },
+    /// `rattle_gpu_shfl_down_f32(value: f32, delta: u32) -> f32`, `shfl.sync.down.b32` across all 32 warp lanes.
+    /// Every lane of the warp has to reach the call together.
+    ShflDownF32,
+    /// `rattle_gpu_shfl_xor_f32(value: f32, lane_mask: u32) -> f32`, `shfl.sync.bfly.b32` across all 32 warp lanes.
+    /// Every lane of the warp has to reach the call together.
+    ShflXorF32,
+    /// `rattle_gpu_cvt_f16_to_f32(bits: u16) -> f32`, hardware IEEE-754 binary16-to-binary32 (`cvt.f32.f16`).
+    CvtF16ToF32,
+    /// `rattle_gpu_dp4a_s32(a: u32, b: u32, c: i32) -> i32`, 4-way signed 8-bit dot product with `i32` accumulate
+    /// (`dp4a.s32.s32`, available from `sm_61`, so on `sm_70` and later).
+    Dp4aS32,
+    /// `rattle_gpu_dp4a_u32_s32(a: u32, b: u32, c: i32) -> i32`, 4-way unsigned-by-signed 8-bit dot product with
+    /// `i32` accumulate (`dp4a.u32.s32`, available from `sm_61`, so on `sm_70` and later).
+    Dp4aU32S32,
+    /// `rattle_gpu_rsqrt_approx_f32(x: f32) -> f32`, fast approximate reciprocal square root (`rsqrt.approx.f32`).
+    RsqrtApproxF32,
+    /// `rattle_gpu_ex2_approx_f32(x: f32) -> f32`, fast approximate base-2 exponential (`ex2.approx.f32`).
+    Ex2ApproxF32,
 }
 
 impl Builtin {
@@ -50,6 +70,13 @@ impl Builtin {
         match symbol {
             "rattle_gpu_sync_threads" => Some(Builtin::SyncThreads),
             "rattle_gpu_shared_memory" => Some(Builtin::SharedMemory),
+            "rattle_gpu_shfl_down_f32" => Some(Builtin::ShflDownF32),
+            "rattle_gpu_shfl_xor_f32" => Some(Builtin::ShflXorF32),
+            "rattle_gpu_cvt_f16_to_f32" => Some(Builtin::CvtF16ToF32),
+            "rattle_gpu_dp4a_s32" => Some(Builtin::Dp4aS32),
+            "rattle_gpu_dp4a_u32_s32" => Some(Builtin::Dp4aU32S32),
+            "rattle_gpu_rsqrt_approx_f32" => Some(Builtin::RsqrtApproxF32),
+            "rattle_gpu_ex2_approx_f32" => Some(Builtin::Ex2ApproxF32),
             _ => atomic(symbol.strip_prefix("rattle_gpu_atomic_")?),
         }
     }
@@ -126,6 +153,67 @@ impl<'a, 'm, 'c> Writer<'a, 'm, 'c> {
                 self.module.uses_shared_memory = true;
                 self.instruction(&format!("mov.u64 {to}, {SHARED}"));
                 self.instruction(&format!("cvta.shared.u64 {to}, {to}"));
+            }
+            (Builtin::ShflDownF32, Some((to, Class::Float(Format::Binary32))))
+                if given.len() == 2
+                    && given[0] == Class::Float(Format::Binary32)
+                    && given[1] == Class::Int(IntTy::U32) =>
+            {
+                let input = self.fresh(Class::Int(IntTy::U32));
+                let output = self.fresh(Class::Int(IntTy::U32));
+                self.instruction(&format!("mov.b32 {input}, {}", values[0].text));
+                self.instruction(&format!("shfl.sync.down.b32 {output}, {input}, {}, 31, 0xffffffff", values[1].text));
+                self.instruction(&format!("mov.b32 {to}, {output}"));
+            }
+            (Builtin::ShflXorF32, Some((to, Class::Float(Format::Binary32))))
+                if given.len() == 2
+                    && given[0] == Class::Float(Format::Binary32)
+                    && given[1] == Class::Int(IntTy::U32) =>
+            {
+                let input = self.fresh(Class::Int(IntTy::U32));
+                let output = self.fresh(Class::Int(IntTy::U32));
+                self.instruction(&format!("mov.b32 {input}, {}", values[0].text));
+                self.instruction(&format!("shfl.sync.bfly.b32 {output}, {input}, {}, 31, 0xffffffff", values[1].text));
+                self.instruction(&format!("mov.b32 {to}, {output}"));
+            }
+            (Builtin::CvtF16ToF32, Some((to, Class::Float(Format::Binary32))))
+                if given.len() == 1 && given[0] == Class::Int(IntTy::U16) =>
+            {
+                let half = self.fresh_half();
+                self.instruction(&format!("cvt.u16.u32 {half}, {}", values[0].text));
+                self.instruction(&format!("cvt.f32.f16 {to}, {half}"));
+            }
+            (Builtin::Dp4aS32, Some((to, Class::Int(IntTy::I32))))
+                if given.len() == 3
+                    && given[0] == Class::Int(IntTy::U32)
+                    && given[1] == Class::Int(IntTy::U32)
+                    && given[2] == Class::Int(IntTy::I32) =>
+            {
+                self.instruction(&format!(
+                    "dp4a.s32.s32 {to}, {}, {}, {}",
+                    values[0].text, values[1].text, values[2].text
+                ));
+            }
+            (Builtin::Dp4aU32S32, Some((to, Class::Int(IntTy::I32))))
+                if given.len() == 3
+                    && given[0] == Class::Int(IntTy::U32)
+                    && given[1] == Class::Int(IntTy::U32)
+                    && given[2] == Class::Int(IntTy::I32) =>
+            {
+                self.instruction(&format!(
+                    "dp4a.u32.s32 {to}, {}, {}, {}",
+                    values[0].text, values[1].text, values[2].text
+                ));
+            }
+            (Builtin::RsqrtApproxF32, Some((to, Class::Float(Format::Binary32))))
+                if given.len() == 1 && given[0] == Class::Float(Format::Binary32) =>
+            {
+                self.instruction(&format!("rsqrt.approx.f32 {to}, {}", values[0].text));
+            }
+            (Builtin::Ex2ApproxF32, Some((to, Class::Float(Format::Binary32))))
+                if given.len() == 1 && given[0] == Class::Float(Format::Binary32) =>
+            {
+                self.instruction(&format!("ex2.approx.f32 {to}, {}", values[0].text));
             }
             (Builtin::Atomic { instruction, class, values: count }, Some((to, result)))
                 if result == class

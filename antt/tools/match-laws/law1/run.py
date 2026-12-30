@@ -21,8 +21,12 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from no_links import refuse_links  # noqa: E402
+
 ROOT, SETS, LABEL, BIN = sys.argv[1:5]
 VARS = dict(a.split("=", 1) for a in sys.argv[5:])
+refuse_links(ROOT)
 JOBS = int(os.environ.get("JOBS", "8"))
 LIMIT = int(os.environ.get("LIMIT", "1500"))
 dirs = []

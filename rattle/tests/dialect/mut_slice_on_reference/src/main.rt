@@ -1,0 +1,46 @@
+// Copyright 2026 The Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// A trait that is implemented for `&[i32]` takes `&&[i32]` for a `&self` method, which rustc never
+// tries at the step of the slice. So the slice's own `fill`, and the trait on `[i32]` that takes
+// `&mut self`, are found, and not these.
+trait Fill {
+    fn fill(&self, x: i32) -> i32;
+}
+
+impl Fill for &[i32] {
+    fn fill(&self, _: i32) -> i32 {
+        1
+    }
+}
+
+trait Mine {
+    fn tag(&self) -> &'static str;
+}
+
+impl Mine for &[i32] {
+    fn tag(&self) -> &'static str {
+        "shared, on the reference"
+    }
+}
+
+trait Yours {
+    fn tag(&mut self) -> &'static str;
+}
+
+impl Yours for [i32] {
+    fn tag(&mut self) -> &'static str {
+        "unique, on the slice"
+    }
+}
+
+fn main() {
+    let mut a = [0, 0];
+    let s: &mut [i32] = &mut a;
+    let _ = (*s).fill(7);
+    println!("{:?}", s);
+    println!("{}", (*s).tag());
+    println!("{}", s.tag());
+}

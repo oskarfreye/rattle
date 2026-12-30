@@ -1,0 +1,172 @@
+-- Copyright 2026 Rattle Foundation contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- THEOREM about the bytes of `sum` as the MENDED compiler writes them (SumFixedCode.antt: the same function as SumCode.antt, built with the commit that
+-- cuts numbers to size before an `as`, so that x19 to x22 are saved in four different places): for every start state in `Start`, the model returns to
+-- the address in x30 after 24 + 39 n steps, where n is the argument in x0, with x0 = 1 + 2 + ... + n (modulo 2^64), memory unchanged but for the 240 bytes
+-- below the stack pointer, and the calling convention of Convention.antt holds: sp as before, x19 to x29 as before.
+--
+-- This is the statement that SumTheorem.antt cannot make about the faulty bytes: tools/plants/PlantConv.antt claims the same `Convention` for them,
+-- and antt refuses it. The proof is built from what tools/symexec.py prints (SumFixedProSym, SumFixedPassSym, SumFixedExitSym) and the loop induction
+-- of LoopGen.antt; what a person wrote here is the invariant of the loop head, the room, and the step counts.
+--
+-- NOT SAID: nothing about the compiler (that it wrote these bytes for that source), about how the system starts the program (`Start` has an SP that
+-- is a multiple of 16, `align`, as a premise: the processor faults on a load or store through any other, and the model stops there), about threads,
+-- interrupts or caches, or about any state that fails `Start`. The model was compared with 35 recorded cases and an emulator (qemu) so far, no chip.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use some
+from std.Path use refl, ◌≡◌, ap, sym, ◌∙◌
+from a64.Word use wadd
+from a64.State use State, readMem
+from a64.Proof use runN
+from a64.Replay use nth
+from a64.Seq use runSeq
+from a64.MemLemmas use readMem-agree
+from a64.Convention use Convention
+from a64.LoopGen use eqCases, loopGen, tri, triS, zeroAdd, le0
+from a64.SumFixedCode use sumFixedCodeWords
+from a64.SumFixedProSym use fixedPro0Hyp, fixedPro0S13, fixedPro0Run, fixedPro0Sp13, fixedPro0R19, fixedPro0R20, fixedPro0R21, fixedPro0R29, fixedPro0Kept, fixedPro0Mem, fixedPro0Slotm56, fixedPro0Slotm48, fixedPro0Slotm40, fixedPro0Slotm32, fixedPro0Slotm16, fixedPro0Slotm8
+from a64.SumFixedPassSym use fixedPass0Hyp, fixedPass0S39, fixedPass0Run, fixedPass0Sp39, fixedPass0R20, fixedPass0R21, fixedPass0R29, fixedPass0Kept, fixedPass0Mem
+from a64.SumFixedExitSym use fixedExit0Hyp, fixedExit0S11, fixedExit0Run, fixedExit0Sp11, fixedExit0R0, fixedExit0R19, fixedExit0R20, fixedExit0R21, fixedExit0R22, fixedExit0R29, fixedExit0Pc, fixedExit0Code, fixedExit0MemSame, fixedExit0Kept
+
+-- What the start state must be (b is the address of the first word of SumFixedCode.antt).
+pub record Start (b : ℕ) (s : State) : Type 0 where
+  pub atFn : s.pc ≡ b
+  pub fits : b + 200 < 18446744073709551616
+  pub mapped : (i : ℕ) → i < 50 → s.code (b + 4 * i) ≡ some (nth sumFixedCodeWords i)
+  pub w0 : s.regs 0 < 18446744073709551616
+  pub w19 : s.regs 19 < 18446744073709551616
+  pub w20 : s.regs 20 < 18446744073709551616
+  pub w21 : s.regs 21 < 18446744073709551616
+  pub w22 : s.regs 22 < 18446744073709551616
+  pub w29 : s.regs 29 < 18446744073709551616
+  pub w30 : s.regs 30 < 18446744073709551616
+  pub user : s.sp < 9223372036854775808
+  -- the stack limit (x28) is at least 416 bytes below the stack pointer: 224 for `sum`, 192 for the `add` it calls
+  pub room : s.regs 28 + 416 ≤ s.sp
+  -- the stack pointer is a multiple of 16: the processor faults on a load or store through an SP that is not, and the model stops there
+  -- (`spFault`). Linux starts a program with such an SP, the frames below keep it, and here it is a premise.
+  pub align : s.sp % 16 ≡ 0
+
+pub record Frame (s r : State) : Type 0 where
+  pub result : r.regs 0 ≡ tri (s.regs 0) % 18446744073709551616
+  pub conv : Convention s r
+  pub code : r.code ≡ s.code
+  pub mem : (x : ℕ) → (x < s.sp - 240 ⊎ s.sp ≤ x) → r.mem x ≡ s.mem x
+
+-- What the loop head holds after k passes (s is the state at the start of `sum`).
+pub record LInv (b : ℕ) (s t : State) (k : ℕ) : Type 0 where
+  pub pc : t.pc ≡ b + 56
+  pub code : t.code ≡ s.code
+  pub r19 : t.regs 19 ≡ s.regs 0
+  pub r20 : t.regs 20 ≡ k
+  pub r21 : t.regs 21 ≡ tri k % 18446744073709551616
+  pub r28 : t.regs 28 ≡ s.regs 28
+  pub r29 : t.regs 29 ≡ s.sp - 16
+  pub sp : t.sp ≡ s.sp - 224
+  pub kept : (i : ℕ) → i ≢ 0 → i ≢ 1 → i ≢ 8 → i ≢ 9 → i ≢ 17 → i ≢ 19 → i ≢ 20 → i ≢ 21 → i ≢ 29 → i ≢ 30 → t.regs i ≡ s.regs i
+  pub mem : (x : ℕ) → (x < s.sp - 240 ⊎ s.sp - 224 ≤ x) → t.mem x ≡ (fixedPro0S13 s).mem x
+
+pub passStep : (b : ℕ) (s : State) → Start b s → (k : ℕ) (t : State) → LInv b s t k → k < s.regs 0
+  → (runN 39 t ≡ some (fixedPass0S39 t)) × LInv b s (fixedPass0S39 t) (suc k)
+passStep b s st k t inv lt = (run.0, record { pc = run.1; code = run.2 ∙ inv.code
+  ; r19 = fixedPass0Kept t h 19 omega omega omega omega omega omega omega omega ∙ inv.r19
+  ; r20 = fixedPass0R20 t h ∙ omega (inv.r20, lt, st.w0)
+  ; r21 = fixedPass0R21 t h ∙ omega (inv.r20, inv.r21, lt, st.w0, triS k)
+  ; r28 = fixedPass0Kept t h 28 omega omega omega omega omega omega omega omega ∙ inv.r28
+  ; r29 = fixedPass0R29 t h ∙ inv.r29
+  ; sp = fixedPass0Sp39 t h ∙ inv.sp
+  ; kept = λ i n0 n1 n8 n9 n17 n19 n20 n21 n29 n30. fixedPass0Kept t h i n0 n1 n8 n9 n17 n20 n21 n30 ∙ inv.kept i n0 n1 n8 n9 n17 n19 n20 n21 n29 n30
+  ; mem = λ x w. fixedPass0Mem t h x (omega (inv.sp, w)) ∙ inv.mem x w })
+  where
+    h : fixedPass0Hyp t
+    h = record { halign = omega (inv.sp, st.align); hsp = omega (inv.sp, st.user); hlow = omega (inv.sp, st.room, st.user)
+      ; w19 = omega (inv.r19, st.w0); w20 = omega (inv.r20, lt, st.w0); w21 = omega inv.r21
+      ; w28 = omega (inv.r28, st.room, st.user); w29 = omega (inv.r29, st.user, st.room)
+      ; c3 = omega (inv.r20, inv.r19, lt)
+      ; c9 = omega (inv.r28, inv.sp, st.room, st.user); c9a = omega (inv.sp, st.user, st.room); c9y = omega (inv.r28, st.room, st.user)
+      ; c26 = omega (inv.r28, inv.sp, st.room, st.user); c26a = omega (inv.sp, st.user, st.room); c26y = omega (inv.r28, st.room, st.user) }
+    run : (runN 39 t ≡ some (fixedPass0S39 t)) × ((fixedPass0S39 t).pc ≡ b + 56) × ((fixedPass0S39 t).code ≡ t.code)
+    run = fixedPass0Run b t (omega inv.pc) (λ i hi. ap (λ f. f (b + 4 * i)) inv.code ∙ st.mapped i hi) st.fits h
+
+pub steps : (n : ℕ) → 13 + (39 * n + 11) ≡ 24 + 39 * n
+steps n = omega
+
+pub sumFixed : (b : ℕ) (s : State) → Start b s → (r : State) × (runN (24 + 39 * s.regs 0) s ≡ some r) × Frame s r
+sumFixed b s st = (fixedExit0S11 lp.0, rw (sym (steps (s.regs 0))) (runSeq 13 (39 * s.regs 0 + 11) s (fixedPro0S13 s) (fixedExit0S11 lp.0) pr.0
+    (runSeq (39 * s.regs 0) 11 (fixedPro0S13 s) lp.0 (fixedExit0S11 lp.0) lp.1 ex)), fr)
+  where
+    hP : fixedPro0Hyp s
+    hP = record { halign = st.align; hsp = st.user; hlow = omega (st.room, st.user); w0 = st.w0; w19 = st.w19; w20 = st.w20; w21 = st.w21; w22 = st.w22
+      ; w28 = omega (st.room, st.user); w29 = st.w29; w30 = st.w30
+      ; c3 = omega (st.room, st.user); c3a = omega (st.room, st.user); c3y = omega (st.room, st.user) }
+    pr : (runN 13 s ≡ some (fixedPro0S13 s)) × ((fixedPro0S13 s).pc ≡ b + 56) × ((fixedPro0S13 s).code ≡ s.code)
+    pr = fixedPro0Run b s (omega st.atFn) st.mapped st.fits hP
+    inv0 : LInv b s (fixedPro0S13 s) 0
+    inv0 = record { pc = pr.1; code = pr.2; r19 = fixedPro0R19 s hP; r20 = fixedPro0R20 s hP; r21 = fixedPro0R21 s hP
+      ; r28 = fixedPro0Kept s hP 28 omega omega omega omega omega
+      ; r29 = fixedPro0R29 s hP ∙ omega (st.room, st.user); sp = fixedPro0Sp13 s hP ∙ omega (st.room, st.user)
+      ; kept = λ i n0 n1 n8 n9 n17 n19 n20 n21 n29 n30. fixedPro0Kept s hP i n9 n19 n20 n21 n29
+      ; mem = λ x w. refl }
+    lp : (t : State) × (runN (39 * s.regs 0) (fixedPro0S13 s) ≡ some t) × LInv b s t (0 + s.regs 0)
+    lp = loopGen (s.regs 0) (λ k t. LInv b s t k) fixedPass0S39 (λ k t inv lt. passStep b s st k t inv lt) (s.regs 0) 0 (fixedPro0S13 s) inv0 (le0 (s.regs 0))
+    inv : LInv b s lp.0 (s.regs 0)
+    inv = rw (sym (zeroAdd (s.regs 0))) lp.2
+    t : State
+    t = lp.0
+    rd : (off : ℕ) → off ≤ 216 → readMem t (wadd t.sp off) ≡ readMem (fixedPro0S13 s) (wadd t.sp off)
+    rd off lt = readMem-agree t (fixedPro0S13 s) (s.sp - 240) (s.sp - 224) (wadd t.sp off) inv.mem (omega (inv.sp, lt, st.user, st.room)) (inr (omega (inv.sp, lt, st.user, st.room)))
+    pa : (off : ℕ) → wadd t.sp off ≡ wadd (fixedPro0S13 s).sp off
+    pa off = omega (inv.sp, fixedPro0Sp13 s hP, st.room, st.user)
+    hE : fixedExit0Hyp t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30)
+    hE = record { halign = omega (inv.sp, st.align); hsp = omega (inv.sp, st.user); hlow = omega
+      ; wc21 = st.w21; wc22 = st.w22; wc19 = st.w19; wc20 = st.w20; wc29 = st.w29; wc30 = st.w30
+      ; r29 = omega (inv.r29, inv.sp, st.room, st.user)
+      ; m0 = rd 168 omega ∙ ap (readMem (fixedPro0S13 s)) (pa 168) ∙ fixedPro0Slotm56 s hP
+      ; m1 = rd 176 omega ∙ ap (readMem (fixedPro0S13 s)) (pa 176) ∙ fixedPro0Slotm48 s hP
+      ; m2 = rd 184 omega ∙ ap (readMem (fixedPro0S13 s)) (pa 184) ∙ fixedPro0Slotm40 s hP
+      ; m3 = rd 192 omega ∙ ap (readMem (fixedPro0S13 s)) (pa 192) ∙ fixedPro0Slotm32 s hP
+      ; m4 = rd 208 omega ∙ ap (readMem (fixedPro0S13 s)) (pa 208) ∙ fixedPro0Slotm16 s hP
+      ; m5 = rd 216 omega ∙ ap (readMem (fixedPro0S13 s)) (pa 216) ∙ fixedPro0Slotm8 s hP
+      ; w19 = omega (inv.r19, st.w0); w20 = omega (inv.r20, st.w0); w21 = omega inv.r21
+      ; c3 = omega (inv.r19, inv.r20) }
+    ex : runN 11 t ≡ some (fixedExit0S11 t)
+    ex = fixedExit0Run b t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30) inv.pc
+      (λ i hi. ap (λ f. f (b + 4 * i)) inv.code ∙ st.mapped i hi) st.fits hE
+    memw1 : (x : ℕ) → (x < s.sp - 240 ⊎ s.sp ≤ x) → (x < s.sp - 240 ⊎ s.sp - 224 ≤ x)
+    memw1 x (inl h) = inl h
+    memw1 x (inr h) = inr (omega (h, st.user))
+    memw2 : (x : ℕ) → (x < s.sp - 240 ⊎ s.sp ≤ x) → (x < s.sp - 56 ⊎ s.sp ≤ x)
+    memw2 x (inl h) = inl (omega (h, st.room, st.user))
+    memw2 x (inr h) = inr h
+    keptC : (i : ℕ) → 19 ≤ i → i ≤ 29 → (fixedExit0S11 t).regs i ≡ s.regs i
+    keptC i l u = k19 (eqCases i 19)
+      where
+        k19 : (i ≡ 19) ⊎ (i ≢ 19) → (fixedExit0S11 t).regs i ≡ s.regs i
+        k19 (inl e) = rw e (fixedExit0R19 t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30) hE)
+        k19 (inr n19) = k20 (eqCases i 20)
+          where
+            k20 : (i ≡ 20) ⊎ (i ≢ 20) → (fixedExit0S11 t).regs i ≡ s.regs i
+            k20 (inl e) = rw e (fixedExit0R20 t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30) hE)
+            k20 (inr n20) = k21 (eqCases i 21)
+              where
+                k21 : (i ≡ 21) ⊎ (i ≢ 21) → (fixedExit0S11 t).regs i ≡ s.regs i
+                k21 (inl e) = rw e (fixedExit0R21 t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30) hE)
+                k21 (inr n21) = k22 (eqCases i 22)
+                  where
+                    k22 : (i ≡ 22) ⊎ (i ≢ 22) → (fixedExit0S11 t).regs i ≡ s.regs i
+                    k22 (inl e) = rw e (fixedExit0R22 t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30) hE)
+                    k22 (inr n22) = k29 (eqCases i 29)
+                      where
+                        k29 : (i ≡ 29) ⊎ (i ≢ 29) → (fixedExit0S11 t).regs i ≡ s.regs i
+                        k29 (inl e) = rw e (fixedExit0R29 t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30) hE)
+                        k29 (inr n29) = fixedExit0Kept t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30) hE i omega omega omega omega omega omega omega omega omega
+                          ∙ inv.kept i omega omega omega omega omega omega omega omega omega omega
+    fr : Frame s (fixedExit0S11 t)
+    fr = record { result = fixedExit0R0 t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30) hE ∙ inv.r21
+      ; conv = record { returns = fixedExit0Pc t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30) hE
+          ; stack = fixedExit0Sp11 t (s.regs 21) (s.regs 22) (s.regs 19) (s.regs 20) (s.regs 29) (s.regs 30) hE ∙ omega (inv.sp, st.room, st.user)
+          ; kept = keptC }
+      ; code = fixedExit0Code t ∙ inv.code
+      ; mem = λ x w. ap (λ f. f x) (fixedExit0MemSame t) ∙ inv.mem x (memw1 x w) ∙ fixedPro0Mem s hP x (memw2 x w) }

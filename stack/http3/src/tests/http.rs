@@ -279,6 +279,17 @@ fn malformed_requests_are_refused() {
         ":method=GET|:scheme=https|:authority=a|:path=/|host=b",
         ":method=GET|:scheme=https|:path=/|host=a|host=a",
         ":method=GET|:scheme=https|:path=/|host=",
+        // What is not a host and a port, as for HTTP/1.1 and HTTP/2.
+        ":method=GET|:scheme=https|:authority=a:1:2|:path=/",
+        ":method=GET|:scheme=https|:authority=[[|:path=/",
+        ":method=GET|:scheme=https|:authority=a,b|:path=/",
+        ":method=GET|:scheme=https|:authority=a:b|:path=/",
+        ":method=GET|:scheme=https|:path=/|host=a;b",
+        // CONNECT needs a port.
+        ":method=CONNECT|:authority=a.example",
+        ":method=CONNECT|:authority=a.example:",
+        ":method=CONNECT|:authority=:443",
+        ":method=CONNECT|:authority=[2001:db8::1]",
         // CONNECT has a host and nothing else.
         ":method=CONNECT",
         ":method=CONNECT|:authority=a:1|:path=/",
@@ -292,7 +303,7 @@ fn malformed_requests_are_refused() {
 fn bad_fields_are_refused_in_each_section() {
     for bad in [
         "X=y", "=y", "a b=y", "a:b=y", "é=y",
-        "x=a\nb", "x=a\rb", "x=a\0b", "x= a", "x=a ", "x=\ta",
+        "x=a\nb", "x=a\rb", "x=a\0b", "x=a\x01b", "x=a\x0bb", "x=a\x7fb", "x= a", "x=a ", "x=\ta",
         "connection=close", "keep-alive=1", "proxy-connection=x", "transfer-encoding=chunked", "upgrade=h2c",
         "te=gzip", "content-length=", "content-length=-1", "content-length=+1", "content-length=1, 1",
         "content-length=18446744073709551616", "content-length=1|content-length=2",
@@ -304,6 +315,9 @@ fn bad_fields_are_refused_in_each_section() {
     // `te` is for requests only, and trailers have no pseudo-header field.
     assert!(Response::from_fields(fields(":status=200|te=trailers")).is_err());
     assert!(message::check_trailers(&fields(":status=200")).is_err());
+    // A horizontal tab is the one control character a field value may hold.
+    assert!(Request::from_fields(fields(&format!("{GET}|x=a\tb"))).is_ok());
+    assert!(Response::from_fields(fields(":status=200|x=a\tb")).is_ok());
     assert!(message::check_trailers(&fields("x=\u{e9} b\tc")).is_ok());
 }
 
