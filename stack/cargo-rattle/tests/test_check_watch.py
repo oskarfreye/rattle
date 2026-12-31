@@ -899,11 +899,13 @@ class ProofWordsTests(Case):
         """There `build` makes an `.exe`, and no proof is about that."""
         w = self.after_its_own_proof([{"name": "one", "state": "proved", "why": ""}], dict(self.SUMMARY, **{"proved": 5, "proved-up-to": 0}))
         open_ = self.scanned(dict(self.SUMMARY, unproved=1))
-        for windows, proved, asks in ((True, "PROVED  5 functions for x86_64-linux, not for Windows", " for x86_64-linux"), (False, "PROVED  5 functions", "")):
-            with self.subTest(windows=windows), mock.patch.object(cargo_rattle, "IS_WINDOWS", windows):
+        for windows, mac, proved, asks in ((True, False, "PROVED  5 functions for x86_64-linux, not for Windows", " for x86_64-linux"),
+                                           (False, False, "PROVED  5 functions", ""),
+                                           (False, True, "PROVED  5 functions", " (Linux and Windows only)")):
+            with self.subTest(windows=windows, mac=mac), mock.patch.multiple(cargo_rattle, IS_WINDOWS=windows, IS_MAC=mac):
                 self.assertRegex(w._proof_line(), re.escape(proved) + r"(  \d|$)")
-                self.assertRegex(open_._proof_line(), r"`cargo rattle prove` proves (it|them)%s$" % asks)
-                self.assertTrue(cargo_rattle.not_checked_note().endswith("`cargo rattle prove` proves them%s." % asks))
+                self.assertRegex(open_._proof_line(), r"`cargo rattle prove` proves (it|them)%s$" % re.escape(asks))
+                self.assertTrue(cargo_rattle.not_checked_note().endswith("`cargo rattle prove` proves them%s." % (", on Linux and Windows only" if mac else asks)))
 
     def test_the_proof_of_one_program_of_two_is_not_called_the_proof_of_the_package(self):
         """`watch --prove --bin one`: `prove` found nothing open, and nothing vouches for `two`."""
